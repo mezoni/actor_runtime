@@ -3,8 +3,11 @@ version: 0.1.0
 description: Actor model library with typed behaviors and causal event tracking, inspired by Hewitt, Bishop, Steiger, Clinger, Baker, and Agha.
 homepage: https://github.com/mezoni/actor
 topics:
- - actor
- - behavior
+  - actor
+  - actor-model
+  - behavior
+  - state-machine
+  - concurrency
 environment:
   sdk: '>=3.0.0 <4.0.0'
 dependencies:
