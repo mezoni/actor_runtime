@@ -1,7 +1,7 @@
 import 'dart:async';
 
-import 'package:actor/actors.dart';
-import 'package:actor/extensions/isolate_worker.dart';
+import 'package:actor_runtime/actors.dart';
+import 'package:actor_runtime/extensions/isolate_worker.dart';
 import 'package:test/test.dart';
 
 int _countPrimes(int maxNumber) {

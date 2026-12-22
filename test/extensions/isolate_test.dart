@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:isolate';
 
-import 'package:actor/actors.dart';
-import 'package:actor/extensions/isolate_actor.dart';
+import 'package:actor_runtime/actors.dart';
+import 'package:actor_runtime/extensions/isolate_actor.dart';
 import 'package:test/test.dart';
 
 // ---------------------------------------------------------------------------

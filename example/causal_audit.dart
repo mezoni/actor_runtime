@@ -1,8 +1,8 @@
 import 'dart:async';
 
-import 'package:actor/actors.dart';
-import 'package:actor/extensions/causal_formatters.dart';
-import 'package:actor/extensions/causal_tracer.dart';
+import 'package:actor_runtime/actors.dart';
+import 'package:actor_runtime/extensions/causal_formatters.dart';
+import 'package:actor_runtime/extensions/causal_tracer.dart';
 
 Future<void> main() async {
   final tracer = CausalTracer(maxEvents: 100);

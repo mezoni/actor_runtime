@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:actor/actors.dart';
+import 'package:actor_runtime/actors.dart';
 import 'package:test/test.dart';
 
 void main() {

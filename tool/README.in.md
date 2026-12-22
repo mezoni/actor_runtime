@@ -13,7 +13,7 @@ dart pub add actor
 Import the core runtime:
 
 ```dart
-import 'package:actor/actors.dart';
+import 'package:actor_runtime/actors.dart';
 ```
 
 ## About this software

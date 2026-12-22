@@ -13,7 +13,7 @@ dart pub add actor
 Import the core runtime:
 
 ```dart
-import 'package:actor/actors.dart';
+import 'package:actor_runtime/actors.dart';
 ```
 
 ## About this software
@@ -101,7 +101,7 @@ This example demonstrates asynchronous request-reply communication between two f
 ```dart
 import 'dart:async';
 
-import 'package:actor/actors.dart';
+import 'package:actor_runtime/actors.dart';
 
 // 1. Message protocols.
 sealed class AirlineMsg {}
@@ -274,7 +274,7 @@ This example models a multi-phase client session (`disconnected` -> `connecting`
 ```dart
 import 'dart:async';
 
-import 'package:actor/actors.dart';
+import 'package:actor_runtime/actors.dart';
 
 // 1. Sealed message protocol.
 sealed class SessionMsg {}
@@ -478,8 +478,8 @@ This example implements the exact same session workflow using `FsmBehaviorLogic`
 ```dart
 import 'dart:async';
 
-import 'package:actor/actors.dart';
-import 'package:actor/src/fsm/fsm_behavior_logic.dart';
+import 'package:actor_runtime/actors.dart';
+import 'package:actor_runtime/src/fsm/fsm_behavior_logic.dart';
 
 // 1. States & Messages.
 enum SessionState { disconnected, connecting, authenticated }
@@ -692,10 +692,10 @@ Going one step further, the `Fsm` facade turns an actor into a standalone, react
 ```dart
 import 'dart:async';
 
-import 'package:actor/actors.dart';
-import 'package:actor/extensions/observable.dart';
-import 'package:actor/src/fsm/fsm.dart';
-import 'package:actor/src/fsm/fsm_behavior_logic.dart';
+import 'package:actor_runtime/actors.dart';
+import 'package:actor_runtime/extensions/observable.dart';
+import 'package:actor_runtime/src/fsm/fsm.dart';
+import 'package:actor_runtime/src/fsm/fsm_behavior_logic.dart';
 
 // 1. States, Reactive Data Model & Messages.
 enum SessionState { disconnected, connecting, authenticated }
@@ -947,9 +947,9 @@ This example executes the same CPU-intensive prime-counting computation (`countP
 ```dart
 import 'dart:async';
 
-import 'package:actor/actors.dart';
-import 'package:actor/extensions/isolate_actor.dart';
-import 'package:actor/extensions/isolate_worker.dart';
+import 'package:actor_runtime/actors.dart';
+import 'package:actor_runtime/extensions/isolate_actor.dart';
+import 'package:actor_runtime/extensions/isolate_worker.dart';
 
 Future<void> main() async {
   final system = ActorSystem(onLog: (log) => print('  $log'));
@@ -1118,9 +1118,9 @@ Because `ActorSystem` models every message arrival as a causal `<T, M, A, P>` ev
 ```dart
 import 'dart:async';
 
-import 'package:actor/actors.dart';
-import 'package:actor/extensions/causal_formatters.dart';
-import 'package:actor/extensions/causal_tracer.dart';
+import 'package:actor_runtime/actors.dart';
+import 'package:actor_runtime/extensions/causal_formatters.dart';
+import 'package:actor_runtime/extensions/causal_tracer.dart';
 
 Future<void> main() async {
   final tracer = CausalTracer(maxEvents: 100);

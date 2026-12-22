@@ -1,4 +1,4 @@
-import 'package:actor/extensions/abort_controller.dart';
+import 'package:actor_runtime/extensions/abort_controller.dart';
 import 'package:test/test.dart';
 
 final class _CustomCancelException implements Exception {

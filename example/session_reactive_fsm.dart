@@ -1,9 +1,9 @@
 import 'dart:async';
 
-import 'package:actor/actors.dart';
-import 'package:actor/extensions/observable.dart';
-import 'package:actor/src/fsm/fsm.dart';
-import 'package:actor/src/fsm/fsm_behavior_logic.dart';
+import 'package:actor_runtime/actors.dart';
+import 'package:actor_runtime/extensions/observable.dart';
+import 'package:actor_runtime/src/fsm/fsm.dart';
+import 'package:actor_runtime/src/fsm/fsm_behavior_logic.dart';
 
 // 1. States, Reactive Data Model & Messages.
 enum SessionState { disconnected, connecting, authenticated }

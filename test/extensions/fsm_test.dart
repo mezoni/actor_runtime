@@ -1,12 +1,12 @@
 import 'dart:async';
 
-import 'package:actor/actors.dart';
-import 'package:actor/extensions/abort_controller.dart';
-import 'package:actor/extensions/actor_test_kit.dart';
+import 'package:actor_runtime/actors.dart';
+import 'package:actor_runtime/extensions/abort_controller.dart';
+import 'package:actor_runtime/extensions/actor_test_kit.dart';
 
-import 'package:actor/extensions/observable.dart';
-import 'package:actor/src/fsm/fsm.dart';
-import 'package:actor/src/fsm/fsm_behavior_logic.dart';
+import 'package:actor_runtime/extensions/observable.dart';
+import 'package:actor_runtime/src/fsm/fsm.dart';
+import 'package:actor_runtime/src/fsm/fsm_behavior_logic.dart';
 
 import 'package:test/test.dart';
 

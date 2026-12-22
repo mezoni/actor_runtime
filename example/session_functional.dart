@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:actor/actors.dart';
+import 'package:actor_runtime/actors.dart';
 
 // 1. Sealed message protocol.
 sealed class SessionMsg {}

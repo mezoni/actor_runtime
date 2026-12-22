@@ -1,7 +1,7 @@
 import 'dart:async';
 
-import 'package:actor/actors.dart';
-import 'package:actor/extensions/actor_test_kit.dart';
+import 'package:actor_runtime/actors.dart';
+import 'package:actor_runtime/extensions/actor_test_kit.dart';
 
 import 'package:test/test.dart';
 

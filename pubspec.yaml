@@ -1,7 +1,7 @@
-name: actor
+name: actor_runtime
 version: 0.1.0
 description: Actor model library with typed behaviors and causal event tracking, inspired by Hewitt, Bishop, Steiger, Clinger, Baker, and Agha.
-homepage: https://github.com/mezoni/actor
+homepage: https://github.com/mezoni/actor_runtime
 topics:
   - actor
   - actor-model

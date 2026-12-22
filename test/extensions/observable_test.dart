@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:actor/extensions/observable.dart';
+import 'package:actor_runtime/extensions/observable.dart';
 import 'package:test/test.dart';
 
 void main() {
