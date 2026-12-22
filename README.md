@@ -1,0 +1,1310 @@
+# actor
+
+Actor model library with typed behaviors and causal event tracking, inspired by Hewitt, Bishop, Steiger, Clinger, Baker, and Agha.
+
+## Installation
+
+Add `actor` to your `pubspec.yaml`:
+
+```bash
+dart pub add actor
+```
+
+Import the core runtime:
+
+```dart
+import 'package:actor/actors.dart';
+```
+
+## About this software
+
+This library is the result of close engineering collaboration between human architects and AI assistants. While core architectural vision, domain modeling, API design, and final verification are driven by the developers, AI tools were systematically integrated into the development workflow to elevate code quality and reliability:
+
+* **Architectural Stress-Testing:** Evaluating edge cases in concurrency, lifecycle transitions, and failure recovery.
+* **Formal Verification & Modeling:** Cross-checking state machine invariants, causal event semantics, and supervision semantics.
+* **From Theory to Implementation:** Translating formal actor semantics and conceptual specifications into idiomatic, production-ready Dart code.
+* **Algorithmic & Runtime Optimization:** Refining internal data structures, mailbox scheduling, and causal graph traversal for minimal overhead and higher throughput.
+* **Comprehensive Test Generation:** Expanding unit and integration test coverage across asynchronous scenarios and race conditions.
+* **Documentation & API Refinement:** Polishing public interfaces, naming consistency, and technical specifications.
+
+## Core Architecture & Philosophy
+
+The library provides a pragmatic, type-safe implementation of the Actor Model tailored for Dart's asynchronous execution model.
+
+* **Independent & Lightweight Actor Systems:** Everything lives and executes inside an `ActorSystem`. Systems are completely self-contained and lightweight—you can spin up as many independent actor systems as needed within a single application or test suite without global state collisions.
+* **Behavior-Driven Design:** Actors are not defined by mutable classes, but by declarative `Behavior` descriptions. A behavior defines how an actor reacts to incoming immutable messages and can dynamically transition to a new behavior (`become`) for subsequent messages.
+* **Location-Transparent References:** An actor is exposed externally only as an `ActorRef`—an immutable, lightweight address containing no business logic. Interaction happens strictly via asynchronous message passing.
+* **Contextual Bridge:** During message processing, an actor receives an `ActorContext`. It acts as a dedicated, per-actor bridge to the underlying `ActorSystem`, exposing core primitives (`spawn`, `watch`, `send`, `ask`, `stop`, `scheduleSelf`, etc.) while delegating actual execution and scheduling back to the system.
+
+### Actor Lifecycle & Execution (`ActorCell`)
+
+Under the hood, an actor's runtime state, mailbox, behavior stack, and hierarchy are encapsulated inside an internal `ActorCell`. When a message arrives, the cell dequeues it sequentially, binds the current `ActorContext`, invokes the active `Behavior`, and handles state transitions or unhandled failures—guaranteeing single-threaded execution semantics per actor without locks.
+
+### Causal Event Model
+
+To ensure deterministic observability and debugging across asynchronous boundaries, message delivery is modeled as a causal arrival event `<T, M, A, P>` based on **Clinger's Actor Event Diagram**:
+
+```dart
+const ActorEvent({
+  required this.id,
+  required this.target,      // T: Target actor receiving the message
+  required this.message,     // M: Immutable message payload
+  required this.activatorId, // A: Event that triggered/sent this message
+  required this.precursorId, // P: Previous event processed by the same target
+});
+```
+
+Tracking both the causal activator (`A`) and local precursor (`P`) allows reconstructing the exact partial ordering of events across the entire system.
+
+### Internal System Services
+
+The `ActorSystem` kernel delegates cross-cutting runtime responsibilities to dedicated internal services:
+
+* **`ActorLifecycleService`:** Manages actor creation, hierarchical parent-child registration, graceful shutdowns, and restart cycles.
+* **`DeathWatchService`:** Tracks lifecycle subscriptions (`watch`) and dispatches termination signals (`ActorTerminated`) when watched actors stop.
+* **`EventDispatcherService`:** Coordinates mailbox scheduling, message routing, dead-letter handling, and emission of causal `ActorEvent` records.
+
+### Built for Extensibility
+
+The core library stays minimal by design, exposing clean hooks and context primitives that make it straightforward to build rich extensions on top of it:
+
+**Included extensions:**
+
+* `abort_controller`
+* `causal_tracer` & `causal_formatters`
+* `fsm` & `observable`
+* `isolate_actor` & `isolate_worker`
+* `supervision`
+* `test_kit`
+
+**Planned / possible patterns on top of the core:**
+
+* `circuit_breaker`
+* `event_bus`
+* `persistence`
+* `remote`
+* `routers`
+* `saga`
+* `throttler`
+
+## Examples
+
+### Request-Reply with `replyTo` and Correlation ID
+
+This example demonstrates asynchronous request-reply communication between two functional actors (`airline_service` and `order_service`). Following the classical actor axioms, actors do not store mutable fields—instead, each message handler transforms incoming data and designates the next `Behavior` to process subsequent messages:
+
+* **Typed Protocols:** Messages are modeled as `sealed` class hierarchies (`AirlineMsg` and `OrderMsg`) for exhaustive pattern matching.
+* **Explicit Reply Address (`replyTo`):** `CheckSeatsRequest` carries `ctx.self` so the airline actor knows where to send the response without tight coupling.
+* **Correlation Tracking (`correlationId`):** Because responses arrive asynchronously and potentially out of order, `order_service` tracks in-flight requests in an immutable map keyed by `correlationId`.
+* **Behavior Designation (`become`):** Rather than mutating internal fields, each actor handles a message by transforming its parameters and returning a new `Behavior` instance (or `Behavior.same()` when no change is needed).
+
+```dart
+import 'dart:async';
+
+import 'package:actor/actors.dart';
+
+// 1. Message protocols.
+sealed class AirlineMsg {}
+
+final class CheckSeatsRequest extends AirlineMsg {
+  final String correlationId;
+  final String flightNumber;
+  final ActorRef<OrderMsg> replyTo;
+
+  CheckSeatsRequest({
+    required this.correlationId,
+    required this.flightNumber,
+    required this.replyTo,
+  });
+}
+
+sealed class OrderMsg {}
+
+final class CreateOrder extends OrderMsg {
+  final String orderId;
+  final String flightNumber;
+
+  CreateOrder({required this.orderId, required this.flightNumber});
+}
+
+final class SeatsAvailabilityReply extends OrderMsg {
+  final String correlationId;
+  final bool available;
+
+  SeatsAvailabilityReply({
+    required this.correlationId,
+    required this.available,
+  });
+}
+
+// 2. Functional behaviors.
+
+Behavior<AirlineMsg> airlineBehavior(
+  ActorContext<AirlineMsg> ctx,
+  Map<String, int> seatsByFlight,
+) {
+  return Behavior((msg) {
+    switch (msg) {
+      case CheckSeatsRequest(
+          :final correlationId,
+          :final flightNumber,
+          :final replyTo,
+        ):
+        final seats = seatsByFlight[flightNumber] ?? 0;
+        final available = seats > 0;
+        ctx.system.log(
+          '[Airline] Flight $flightNumber ($correlationId): seats=$seats -> available=$available',
+        );
+
+        ctx.send(
+          replyTo,
+          SeatsAvailabilityReply(
+            correlationId: correlationId,
+            available: available,
+          ),
+        );
+
+        if (available) {
+          final updatedSeats = Map<String, int>.of(seatsByFlight)
+            ..[flightNumber] = seats - 1;
+          return airlineBehavior(ctx, updatedSeats);
+        }
+        return Behavior.same();
+    }
+  });
+}
+
+/// Order service behavior tracking in-flight requests in an immutable map
+/// keyed by `correlationId`.
+Behavior<OrderMsg> orderServiceBehavior(
+  ActorContext<OrderMsg> ctx, {
+  required ActorRef<AirlineMsg> airline,
+  Map<String, String> pendingOrders = const {},
+}) {
+  return Behavior((msg) {
+    switch (msg) {
+      case CreateOrder(:final orderId, :final flightNumber):
+        final correlationId = 'req-$orderId';
+        ctx.system
+            .log('[Orders] Checking flight $flightNumber ($correlationId)...');
+
+        ctx.send(
+          airline,
+          CheckSeatsRequest(
+            correlationId: correlationId,
+            flightNumber: flightNumber,
+            replyTo: ctx.self,
+          ),
+        );
+
+        return orderServiceBehavior(
+          ctx,
+          airline: airline,
+          pendingOrders: {...pendingOrders, correlationId: flightNumber},
+        );
+
+      case SeatsAvailabilityReply(:final correlationId, :final available):
+        final flight = pendingOrders[correlationId];
+        if (flight == null) {
+          return Behavior.ignored();
+        }
+
+        final status = available ? 'CONFIRMED' : 'REJECTED (no seats)';
+        ctx.system.log('[Orders] Order $correlationId for $flight -> $status');
+
+        final updated = Map<String, String>.of(pendingOrders)
+          ..remove(correlationId);
+        return orderServiceBehavior(
+          ctx,
+          airline: airline,
+          pendingOrders: updated,
+        );
+    }
+  });
+}
+
+/// Demonstrates the Request-Reply pattern using `replyTo` and `correlationId`
+/// between two functional actors.
+Future<void> main() async {
+  final system = ActorSystem(onLog: print);
+
+  final airline = system.spawn<AirlineMsg>(
+    'airline_service',
+    (ctx) => airlineBehavior(ctx, {'SU-100': 1, 'SU-200': 0}),
+  );
+
+  final orders = system.spawn<OrderMsg>(
+    'order_service',
+    (ctx) => orderServiceBehavior(ctx, airline: airline),
+  );
+
+  system.send(orders, CreateOrder(orderId: 'abc-123', flightNumber: 'SU-100'));
+  system.send(orders, CreateOrder(orderId: 'def-456', flightNumber: 'SU-100'));
+  system.send(orders, CreateOrder(orderId: 'xyz-789', flightNumber: 'SU-200'));
+
+  await Future<void>.delayed(const Duration(milliseconds: 100));
+  system.terminateAll();
+}
+```
+
+Output:
+
+```txt
+[Orders] Checking flight SU-100 (req-abc-123)...
+[Orders] Checking flight SU-100 (req-def-456)...
+[Orders] Checking flight SU-200 (req-xyz-789)...
+[Airline] Flight SU-100 (req-abc-123): seats=1 -> available=true
+[Airline] Flight SU-100 (req-def-456): seats=0 -> available=false
+[Airline] Flight SU-200 (req-xyz-789): seats=0 -> available=false
+[Orders] Order req-abc-123 for SU-100 -> CONFIRMED
+[Orders] Order req-def-456 for SU-100 -> REJECTED (no seats)
+[Orders] Order req-xyz-789 for SU-200 -> REJECTED (no seats)
+[System] Actor airline_service<NIL, 0> terminated (ForcefullyStopped(manual)).
+[System] Actor order_service<NIL, 1> terminated (ForcefullyStopped(manual)).
+```
+
+### Session Lifecycle: Functional Behavior Style
+
+This example models a multi-phase client session (`disconnected` -> `connecting` -> `authenticated`) using core functional `Behavior` functions (see the next example for the same workflow implemented declaratively with `FsmBehaviorLogic`):
+
+* **Behavior-per-Phase:** Each session phase is represented by a dedicated `Behavior` factory (`disconnectedState`, `connectingState`, `authenticatedState`) that handles only the messages valid for that phase and returns `Behavior.unhandled()` for others.
+* **Ephemeral Child Workers:** During authentication, the actor spawns a short-lived `auth_worker` child actor that validates the token, replies to `ctx.self`, and stops (`Behavior.stopped()`).
+* **Lifecycle Hooks (`onExit` & `onStop`):** Entering `authenticatedState` schedules a self-addressed `_InactivityTimeout` timer (`ctx.scheduleSelf`), which is automatically canceled in `onExit` whenever the behavior is replaced, while `onStop` handles final cleanup on termination.
+
+```dart
+import 'dart:async';
+
+import 'package:actor/actors.dart';
+
+// 1. Sealed message protocol.
+sealed class SessionMsg {}
+
+final class Connect extends SessionMsg {
+  final String token;
+  Connect(this.token);
+}
+
+final class _AuthSucceeded extends SessionMsg {
+  final String userId;
+  _AuthSucceeded(this.userId);
+}
+
+final class _AuthFailed extends SessionMsg {
+  final String reason;
+  _AuthFailed(this.reason);
+}
+
+final class SendCommand extends SessionMsg {
+  final String payload;
+  final ActorRef<String> replyTo;
+  SendCommand(this.payload, {required this.replyTo});
+}
+
+final class _InactivityTimeout extends SessionMsg {}
+
+final class Disconnect extends SessionMsg {}
+
+// 2. Functional states.
+
+/// State 1: Disconnected — only accepts [Connect] or [Disconnect].
+Behavior<SessionMsg> disconnectedState(ActorContext<SessionMsg> ctx) {
+  return Behavior(
+    (msg) {
+      switch (msg) {
+        case Connect(:final token):
+          ctx.system.log('[Session] Connecting with token "$token"...');
+
+          final authWorker = ctx.spawn<String>('auth_worker', (workerCtx) {
+            return Behavior((t) {
+              if (t == 'secret_token') {
+                ctx.send(ctx.self, _AuthSucceeded('user_42'));
+              } else {
+                ctx.send(ctx.self, _AuthFailed('invalid token'));
+              }
+              return Behavior.stopped();
+            });
+          });
+
+          ctx.send(authWorker, token);
+          return connectingState(ctx);
+
+        case Disconnect():
+          return Behavior.stopped();
+
+        default:
+          return Behavior.unhandled();
+      }
+    },
+    onStop: () => ctx.system.log('[Session] Closed from disconnected state.'),
+  );
+}
+
+/// State 2: Connecting — waits for [_AuthSucceeded] or [_AuthFailed].
+Behavior<SessionMsg> connectingState(ActorContext<SessionMsg> ctx) {
+  return Behavior(
+    (msg) {
+      switch (msg) {
+        case _AuthSucceeded(:final userId):
+          ctx.system.log('[Session] Authenticated as $userId.');
+          return authenticatedState(ctx, userId: userId, commandCount: 0);
+
+        case _AuthFailed(:final reason):
+          ctx.system.log(
+              '[Session] Auth failed ($reason). Returning to disconnected.');
+          return disconnectedState(ctx);
+
+        case Disconnect():
+          return Behavior.stopped();
+
+        default:
+          return Behavior.unhandled();
+      }
+    },
+    onStop: () => ctx.system.log('[Session] Socket closed during connection.'),
+  );
+}
+
+/// State 3: Authenticated — handles commands and manages an inactivity timer.
+Behavior<SessionMsg> authenticatedState(
+  ActorContext<SessionMsg> ctx, {
+  required String userId,
+  required int commandCount,
+}) {
+  final idleTimer = ctx.scheduleSelf(
+    _InactivityTimeout(),
+    const Duration(milliseconds: 120),
+  );
+
+  return Behavior(
+    (msg) {
+      switch (msg) {
+        case SendCommand(:final payload, :final replyTo):
+          final nextCount = commandCount + 1;
+          ctx.send(replyTo, 'ACK[$userId #$nextCount]: $payload');
+          return authenticatedState(
+            ctx,
+            userId: userId,
+            commandCount: nextCount,
+          );
+
+        case _InactivityTimeout():
+          ctx.system.log('[Session] Idle timeout for $userId. Disconnecting.');
+          return disconnectedState(ctx);
+
+        case Disconnect():
+          return Behavior.stopped();
+
+        default:
+          return Behavior.unhandled();
+      }
+    },
+    onExit: () {
+      idleTimer.cancel();
+      ctx.system.log('[Session] Cancelled idle timer for $userId.');
+    },
+    onStop: () => ctx.system.log('[Session] Socket closed for $userId.'),
+  );
+}
+
+/// Demonstrates a multi-phase functional actor using state functions, child
+/// workers, lifecycle hooks (`onExit`, `onStop`), and self-scheduled timers.
+Future<void> main() async {
+  final system = ActorSystem(onLog: print);
+
+  final session = system.spawn<SessionMsg>(
+    'session',
+    disconnectedState,
+  );
+
+  final client = system.spawn<String>('client', (_) {
+    return Behavior((reply) {
+      print('Client received -> $reply');
+      return Behavior.same();
+    });
+  });
+
+  // 1. Command before connecting -> logged as unhandled.
+  system.send(session, SendCommand('ping', replyTo: client));
+  await Future<void>.delayed(const Duration(milliseconds: 30));
+
+  // 2. Failed login -> falls back to disconnected.
+  system.send(session, Connect('wrong_token'));
+  await Future<void>.delayed(const Duration(milliseconds: 50));
+
+  // 3. Valid login -> enters authenticated state.
+  system.send(session, Connect('secret_token'));
+  await Future<void>.delayed(const Duration(milliseconds: 50));
+
+  // 4. Send commands -> resets idle timer on each command.
+  system.send(session, SendCommand('fetch_profile', replyTo: client));
+  system.send(session, SendCommand('update_status', replyTo: client));
+
+  // 5. Wait for inactivity timeout -> transitions back to disconnected.
+  await Future<void>.delayed(const Duration(milliseconds: 150));
+
+  system.terminateAll();
+}
+```
+
+Output:
+
+```txt
+[Unhandled] SendCommand was not handled by session<NIL, 0> in its current state.
+[Session] Connecting with token "wrong_token"...
+[System] Actor auth_worker<evt#2, 0> terminated (StoppedGracefully).
+[Session] Auth failed (invalid token). Returning to disconnected.
+[Session] Connecting with token "secret_token"...
+[System] Actor auth_worker<evt#5, 0> terminated (StoppedGracefully).
+[Session] Authenticated as user_42.
+[Session] Cancelled idle timer for user_42.
+[Session] Cancelled idle timer for user_42.
+Client received -> ACK[user_42 #1]: fetch_profile
+Client received -> ACK[user_42 #2]: update_status
+[Session] Idle timeout for user_42. Disconnecting.
+[Session] Cancelled idle timer for user_42.
+[System] Actor session<NIL, 0> terminated (ForcefullyStopped(manual)).
+[Session] Closed from disconnected state.
+[System] Actor client<NIL, 1> terminated (ForcefullyStopped(manual)).
+```
+
+### Session Lifecycle: Declarative FSM (`FsmBehaviorLogic`)
+
+This example implements the exact same session workflow using `FsmBehaviorLogic` (materialized into a standard `Behavior` via `.toBehavior()`), replacing manual behavior swapping and timer tracking with structured state machine primitives:
+
+* **Explicit State Enum & Pattern Matching:** States are modeled via `SessionState` and handled cleanly with Dart record pattern matching (`switch ((state.value, message))`), including global transitions like `(_, Disconnect())`.
+* **Declarative Transitions (`switchState`):** State changes trigger scoped `entry`, `action`, and `exit` hooks automatically without duplicating cleanup logic across message branches.
+* **State-Scoped Async Tasks (`invoke` & `AbortSignal`):** Both the authentication check and the inactivity watchdog run inside `invoke((signal) async { ... })`—meaning any pending async work or timer is automatically aborted and cleaned up the moment the actor leaves that state or stops.
+
+```dart
+import 'dart:async';
+
+import 'package:actor/actors.dart';
+import 'package:actor/src/fsm/fsm_behavior_logic.dart';
+
+// 1. States & Messages.
+enum SessionState { disconnected, connecting, authenticated }
+
+sealed class SessionMsg {}
+
+final class Connect extends SessionMsg {
+  final String token;
+  Connect(this.token);
+}
+
+final class _AuthSucceeded extends SessionMsg {
+  final String userId;
+  _AuthSucceeded(this.userId);
+}
+
+final class _AuthFailed extends SessionMsg {
+  final String reason;
+  _AuthFailed(this.reason);
+}
+
+final class SendCommand extends SessionMsg {
+  final String payload;
+  final ActorRef<String> replyTo;
+  SendCommand(this.payload, {required this.replyTo});
+}
+
+final class _InactivityTimeout extends SessionMsg {}
+
+final class Disconnect extends SessionMsg {}
+
+// 2. FSM Behavior Logic (used directly as an internal actor Behavior).
+final class SessionFsmLogic
+    extends FsmBehaviorLogic<SessionMsg, String?, SessionState> {
+  String? _userId;
+  int _commandCount = 0;
+
+  SessionFsmLogic(ActorContext<SessionMsg> ctx)
+      : super(context: ctx, initialState: SessionState.disconnected);
+
+  @override
+  String? get data => _userId;
+
+  @override
+  void onStop() {
+    context.system.log('[SessionFSM] Socket closed (final user=$_userId).');
+  }
+
+  @override
+  Behavior<SessionMsg> process(SessionMsg message) {
+    switch ((message, state.value)) {
+      // Global transition valid from any state.
+      case (Disconnect(), _):
+        return Behavior.stopped();
+
+      // State: disconnected.
+      case (Connect(:final token), SessionState.disconnected):
+        _startConnecting(token);
+        return Behavior.same();
+
+      // State: connecting.
+      case (_AuthSucceeded(:final userId), SessionState.connecting):
+        _enterAuthenticated(userId);
+        return Behavior.same();
+
+      case (_AuthFailed(:final reason), SessionState.connecting):
+        context.system.log('[SessionFSM] Auth failed ($reason).');
+        switchState(SessionState.disconnected);
+        return Behavior.same();
+
+      // State: authenticated.
+      case (
+          SendCommand(:final payload, :final replyTo),
+          SessionState.authenticated
+        ):
+        _commandCount++;
+        context.send(replyTo, 'ACK[$_userId #$_commandCount]: $payload');
+        _enterAuthenticated(_userId!);
+        return Behavior.same();
+
+      case (_InactivityTimeout(), SessionState.authenticated):
+        context.system
+            .log('[SessionFSM] Idle timeout for $_userId. Disconnecting.');
+        _userId = null;
+        _commandCount = 0;
+        switchState(SessionState.disconnected);
+        return Behavior.same();
+
+      default:
+        return Behavior.unhandled();
+    }
+  }
+
+  void _startConnecting(String token) {
+    switchState(
+      SessionState.connecting,
+      entry: () =>
+          context.system.log('[SessionFSM] Connecting with token "$token"...'),
+      action: () {
+        // State-scoped async task: automatically aborted if state changes or actor stops.
+        invoke((signal) async {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          if (signal.isAborted) return;
+
+          if (token == 'secret_token') {
+            sendToSelf(_AuthSucceeded('user_42'));
+          } else {
+            sendToSelf(_AuthFailed('invalid token'));
+          }
+        });
+      },
+    );
+  }
+
+  void _enterAuthenticated(String userId) {
+    switchState(
+      SessionState.authenticated,
+      entry: () {
+        _userId = userId;
+        context.system.log('[SessionFSM] Authenticated as $userId.');
+      },
+      action: () {
+        // Inactivity watchdog bound strictly to the lifetime of this state entry.
+        invoke((signal) async {
+          final timer = Timer(const Duration(milliseconds: 120), () {
+            if (!signal.isAborted) {
+              sendToSelf(_InactivityTimeout());
+            }
+          });
+          signal.listen(timer.cancel);
+        });
+      },
+      exit: () =>
+          context.system.log('[SessionFSM] Leaving authenticated state.'),
+    );
+  }
+}
+
+/// Demonstrates authoring an actor with [FsmBehaviorLogic] materialized via
+/// [FsmBehaviorLogic.toBehavior] for state-scoped lifecycle hooks and [invoke].
+Future<void> main() async {
+  final system = ActorSystem(onLog: print);
+
+  // Materialize FsmBehaviorLogic directly as a standard actor Behavior.
+  final session = system.spawn<SessionMsg>(
+    'session_fsm',
+    (ctx) => SessionFsmLogic(ctx).toBehavior(),
+  );
+
+  final client = system.spawn<String>('client', (_) {
+    return Behavior((reply) {
+      print('Client received -> $reply');
+      return Behavior.same();
+    });
+  });
+
+  // 1. Command before connecting -> unhandled.
+  system.send(session, SendCommand('ping', replyTo: client));
+  await Future<void>.delayed(const Duration(milliseconds: 40));
+
+  // 2. Invalid token -> returns to disconnected.
+  system.send(session, Connect('wrong_token'));
+  await Future<void>.delayed(const Duration(milliseconds: 60));
+
+  // 3. Valid token -> enters authenticated.
+  system.send(session, Connect('secret_token'));
+  await Future<void>.delayed(const Duration(milliseconds: 60));
+
+  // 4. Commands reset the state-scoped inactivity timer.
+  system.send(session, SendCommand('fetch_profile', replyTo: client));
+  await Future<void>.delayed(const Duration(milliseconds: 60));
+  system.send(session, SendCommand('update_status', replyTo: client));
+
+  // 5. Inactivity timeout fires -> transitions back to disconnected.
+  await Future<void>.delayed(const Duration(milliseconds: 160));
+
+  system.terminateAll();
+}
+```
+
+Output:
+
+```txt
+[Unhandled] SendCommand was not handled by session_fsm<NIL, 0> in its current state.
+[SessionFSM] Connecting with token "wrong_token"...
+[SessionFSM] Auth failed (invalid token).
+[SessionFSM] Connecting with token "secret_token"...
+[SessionFSM] Authenticated as user_42.
+[SessionFSM] Leaving authenticated state.
+[SessionFSM] Authenticated as user_42.
+Client received -> ACK[user_42 #1]: fetch_profile
+[SessionFSM] Leaving authenticated state.
+[SessionFSM] Authenticated as user_42.
+Client received -> ACK[user_42 #2]: update_status
+[SessionFSM] Idle timeout for user_42. Disconnecting.
+[SessionFSM] Leaving authenticated state.
+[System] Actor session_fsm<NIL, 0> terminated (ForcefullyStopped(manual)).
+[SessionFSM] Socket closed (final user=null).
+[System] Actor client<NIL, 1> terminated (ForcefullyStopped(manual)).
+```
+
+### Reactive State Machine Facade (`Fsm` + `Observable`)
+
+Going one step further, the `Fsm` facade turns an actor into a standalone, reactive state machine (`Fsm.spawn`) ideal for UI layers and application controllers—no `replyTo` boilerplate or intermediate client actors required:
+
+* **High-Level `Fsm` Facade:** Instead of dealing with raw `ActorRef` addresses, callers interact with a dedicated `Fsm` handle exposing `fsm.send(...)`, `fsm.stop()`, and direct synchronous access to `fsm.state` and `fsm.data`.
+* **Reactive `Observable` Model:** Both the machine's current state (`fsm.state`) and fine-grained fields inside `SessionData` (`userId`, `commandCount`, `lastError`) are `Observable` values that notify UI listeners synchronously upon transitions.
+* **State-Bound Async Tasks (`invoke`):** Executes async work inside a state and maps its result (`onDone`) or failure (`onError`) to self-sent messages; if the state changes or the machine stops, `signal` is triggered and neither `onDone` nor `onError` will execute.
+
+```dart
+import 'dart:async';
+
+import 'package:actor/actors.dart';
+import 'package:actor/extensions/observable.dart';
+import 'package:actor/src/fsm/fsm.dart';
+import 'package:actor/src/fsm/fsm_behavior_logic.dart';
+
+// 1. States, Reactive Data Model & Messages.
+enum SessionState { disconnected, connecting, authenticated }
+
+final class SessionData {
+  final MutableObservable<String?> _userId = MutableObservable<String?>(null);
+  final MutableObservable<int> _commandCount = MutableObservable<int>(0);
+  final MutableObservable<String?> _lastError =
+      MutableObservable<String?>(null);
+
+  Observable<String?> get userId => _userId;
+  Observable<int> get commandCount => _commandCount;
+  Observable<String?> get lastError => _lastError;
+
+  void _setConnecting() {
+    _lastError.value = null;
+  }
+
+  void _setAuthenticated(String user) {
+    _userId.value = user;
+    _commandCount.value = 0;
+    _lastError.value = null;
+  }
+
+  void _incrementCommands() {
+    _commandCount.value = _commandCount.value + 1;
+  }
+
+  void _setDisconnected([String? error]) {
+    _userId.value = null;
+    _commandCount.value = 0;
+    _lastError.value = error;
+  }
+
+  void _dispose() {
+    _userId.dispose();
+    _commandCount.dispose();
+    _lastError.dispose();
+  }
+}
+
+sealed class SessionMsg {}
+
+final class Connect extends SessionMsg {
+  final String token;
+  Connect(this.token);
+}
+
+final class _AuthSucceeded extends SessionMsg {
+  final String userId;
+  _AuthSucceeded(this.userId);
+}
+
+final class _AuthFailed extends SessionMsg {
+  final String reason;
+  _AuthFailed(this.reason);
+}
+
+final class ExecuteCommand extends SessionMsg {
+  final String command;
+  ExecuteCommand(this.command);
+}
+
+final class _InactivityTimeout extends SessionMsg {}
+
+final class Disconnect extends SessionMsg {}
+
+// 2. State Machine Logic.
+final class SessionStateMachine
+    extends FsmBehaviorLogic<SessionMsg, SessionData, SessionState> {
+  final SessionData _data = SessionData();
+
+  SessionStateMachine(ActorContext<SessionMsg> ctx)
+      : super(context: ctx, initialState: SessionState.disconnected);
+
+  @override
+  SessionData get data => _data;
+
+  @override
+  void onStop() {
+    _data._dispose();
+  }
+
+  @override
+  Behavior<SessionMsg> process(SessionMsg message) {
+    switch ((message, state.value)) {
+      case (Disconnect(), _):
+        return Behavior.stopped();
+
+      case (Connect(:final token), SessionState.disconnected):
+        _connect(token);
+        return Behavior.same();
+
+      case (_AuthSucceeded(:final userId), SessionState.connecting):
+        _authenticate(userId);
+        return Behavior.same();
+
+      case (_AuthFailed(:final reason), SessionState.connecting):
+        switchState(
+          SessionState.disconnected,
+          entry: () => _data._setDisconnected(reason),
+        );
+        return Behavior.same();
+
+      case (ExecuteCommand(:final command), SessionState.authenticated):
+        context.system.log(
+          '[SessionSM] Executing "$command" for ${_data.userId.value}',
+        );
+        _data._incrementCommands();
+        _authenticate(_data.userId.value!);
+        return Behavior.same();
+
+      case (_InactivityTimeout(), SessionState.authenticated):
+        switchState(
+          SessionState.disconnected,
+          entry: () =>
+              _data._setDisconnected('Session expired due to inactivity'),
+        );
+        return Behavior.same();
+
+      default:
+        return Behavior.unhandled();
+    }
+  }
+
+  void _connect(String token) {
+    switchState(
+      SessionState.connecting,
+      entry: _data._setConnecting,
+      action: () {
+        invoke<String>(
+          (signal) async {
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+            signal.throwIfAborted();
+            if (token != 'secret_token') {
+              throw const FormatException('Invalid credentials');
+            }
+
+            return 'user_42';
+          },
+          onDone: (userId) => sendToSelf(_AuthSucceeded(userId)),
+          onError: (error, _) => sendToSelf(_AuthFailed(error.toString())),
+        );
+      },
+    );
+  }
+
+  void _authenticate(String userId) {
+    switchState(
+      SessionState.authenticated,
+      entry: () {
+        if (_data.userId.value != userId) {
+          _data._setAuthenticated(userId);
+        }
+      },
+      action: () {
+        invoke((signal) async {
+          final timer = Timer(const Duration(milliseconds: 120), () {
+            if (!signal.isAborted) {
+              sendToSelf(_InactivityTimeout());
+            }
+          });
+          signal.listen(timer.cancel);
+        });
+      },
+    );
+  }
+}
+
+/// Demonstrates using the [Fsm] public facade as a reactive state machine with
+/// synchronous state inspection, state listeners, and nested [Observable] data.
+Future<void> main() async {
+  final system = ActorSystem(onLog: print);
+
+  // Spawn via Fsm facade instead of raw ActorSystem.spawn.
+  final fsm = Fsm.spawn<SessionMsg, SessionData, SessionState>(
+    system,
+    'session_sm',
+    SessionStateMachine.new,
+  );
+
+  // External UI / controller subscribes synchronously to state & data observables.
+  final unsubState = fsm.state.listen(
+    (s) => print('[UI] State changed -> $s (user=${fsm.data.userId.value})'),
+    fireImmediately: true,
+  );
+  final unsubCount = fsm.data.commandCount.listen(
+    (count) => print('[UI] Commands executed: $count'),
+  );
+  final unsubError = fsm.data.lastError.listen(
+    (err) {
+      if (err != null) print('[UI] Error banner: $err');
+    },
+  );
+
+  // 1. Failed login -> UI receives error banner & returns to disconnected.
+  fsm.send(Connect('wrong_token'));
+  await Future<void>.delayed(const Duration(milliseconds: 50));
+
+  // 2. Valid login -> UI transitions to authenticated.
+  fsm.send(Connect('secret_token'));
+  await Future<void>.delayed(const Duration(milliseconds: 50));
+
+  // 3. Execute commands -> reactive commandCount updates synchronously.
+  fsm.send(ExecuteCommand('load_dashboard'));
+  await Future<void>.delayed(const Duration(milliseconds: 40));
+  fsm.send(ExecuteCommand('save_settings'));
+
+  // 4. Wait for inactivity timeout -> UI transitions back to disconnected.
+  await Future<void>.delayed(const Duration(milliseconds: 150));
+
+  // Clean up UI subscriptions and stop the machine.
+  unsubState();
+  unsubCount();
+  unsubError();
+  fsm.stop();
+  await Future<void>.delayed(const Duration(milliseconds: 20));
+  system.terminateAll();
+}
+```
+
+Output:
+
+```txt
+[UI] State changed -> SessionState.disconnected (user=null)
+[UI] State changed -> SessionState.connecting (user=null)
+[UI] State changed -> SessionState.disconnected (user=null)
+[UI] Error banner: FormatException: Invalid credentials
+[UI] State changed -> SessionState.connecting (user=null)
+[UI] State changed -> SessionState.authenticated (user=null)
+[SessionSM] Executing "load_dashboard" for user_42
+[UI] Commands executed: 1
+[SessionSM] Executing "save_settings" for user_42
+[UI] Commands executed: 2
+[UI] State changed -> SessionState.disconnected (user=user_42)
+[UI] Commands executed: 0
+[UI] Error banner: Session expired due to inactivity
+[System] Actor session_sm<NIL, 0> terminated (ForcefullyStopped(manual)).
+```
+
+### Offloading CPU-Bound Work to Isolates (`spawnInIsolate` vs `IsolateWorker`)
+
+This example executes the same CPU-intensive prime-counting computation (`countPrimes`) inside a dedicated `Isolate` while keeping the main isolate's event loop responsive (`Heartbeat` ticks smoothly), contrasting the two isolation levels:
+
+* **Full Actor Bridge (`spawnInIsolate` + `request`):** Spawns a full `Behavior` inside the isolate. Because an actor inside the isolate cannot route messages directly to arbitrary `ActorRef` addresses belonging to the host `ActorSystem`, `extractReplyTo` and `replaceReplyTo` bind a per-request `ReceivePort` on the host to a local `bridgeRef` inside the isolate.
+* **Event-Driven Worker Facade (`spawnIsolateWorker` + `execute`):** Built directly on top of `spawnInIsolate`, this facade hides `ActorRef`, message envelopes, and `replyTo` wiring behind a reusable worker handle that delivers results or errors via `onDone` and `onError` callbacks.
+* **Immediate Handle & Startup Buffering:** `spawnInIsolate` immediately returns an `ActorRef` and `spawnIsolateWorker` immediately returns an `IsolateWorker` (no `await` required) while the backing `Isolate` boots in the background; any messages sent in the meantime are buffered and flushed once the isolate signals readiness.
+
+```dart
+import 'dart:async';
+
+import 'package:actor/actors.dart';
+import 'package:actor/extensions/isolate_actor.dart';
+import 'package:actor/extensions/isolate_worker.dart';
+
+Future<void> main() async {
+  final system = ActorSystem(onLog: (log) => print('  $log'));
+
+  await _runActorIsolateExample(system);
+  await _runWorkerFacadeExample(system);
+
+  system.terminateAll();
+}
+
+// ---------------------------------------------------------------------------
+// Shared CPU-bound computation executed inside the worker isolate.
+// ---------------------------------------------------------------------------
+int countPrimes(int maxNumber) {
+  if (maxNumber < 2) return 0;
+
+  var count = 0;
+  for (var n = 2; n <= maxNumber; n++) {
+    var isPrime = true;
+    for (var i = 2; i * i <= n; i++) {
+      if (n % i == 0) {
+        isPrime = false;
+        break;
+      }
+    }
+    if (isPrime) count++;
+  }
+  return count;
+}
+
+// ---------------------------------------------------------------------------
+// Approach A: Full Actor Bridge via [spawnInIsolate].
+// ---------------------------------------------------------------------------
+sealed class HeavyMathMsg {}
+
+final class ComputePrimeCount extends HeavyMathMsg {
+  final int maxNumber;
+  final ActorRef<int> replyTo;
+
+  ComputePrimeCount(this.maxNumber, this.replyTo);
+}
+
+Behavior<HeavyMathMsg> createHeavyMathActor(ActorContext<HeavyMathMsg> ctx) {
+  return Behavior((msg) {
+    if (msg is ComputePrimeCount) {
+      final count = countPrimes(msg.maxNumber);
+      ctx.send(msg.replyTo, count);
+    }
+    return Behavior.same();
+  });
+}
+
+Future<void> _runActorIsolateExample(ActorSystem system) async {
+  print('--- Full Actor Bridge (spawnInIsolate + request) ---');
+
+  final mathActor = system.spawnInIsolate<HeavyMathMsg, int>(
+    'MathIsolateActor',
+    createHeavyMathActor,
+    extractReplyTo: (msg) => msg is ComputePrimeCount ? msg.replyTo : null,
+    replaceReplyTo: (msg, bridge) => msg is ComputePrimeCount
+        ? ComputePrimeCount(msg.maxNumber, bridge)
+        : msg,
+  );
+
+  final heartbeat = Timer.periodic(const Duration(milliseconds: 75), (t) {
+    print('[Main Thread] Heartbeat #${t.tick} (UI responsive)');
+  });
+
+  final done = Completer<void>();
+  system.request<HeavyMathMsg, int>(
+    mathActor,
+    (replyTo) => ComputePrimeCount(3000000, replyTo),
+    timeout: const Duration(seconds: 5),
+    onDone: (primeCount) {
+      heartbeat.cancel();
+      print('[Main Thread] Actor result: $primeCount primes found.');
+      done.complete();
+    },
+    onError: (error, _) {
+      heartbeat.cancel();
+      print('[Main Thread] Actor failed: $error');
+      done.complete();
+    },
+  );
+
+  await done.future;
+  system.stop(mathActor);
+}
+
+// ---------------------------------------------------------------------------
+// Approach B: Event-Driven Worker Facade via [spawnIsolateWorker].
+// ---------------------------------------------------------------------------
+Future<void> _runWorkerFacadeExample(ActorSystem system) async {
+  print('\n--- IsolateWorker Facade (spawnIsolateWorker + execute) ---');
+
+  final worker = system.spawnIsolateWorker<int, int>(
+    'MathIsolateWorker',
+    countPrimes,
+  );
+
+  final heartbeat = Timer.periodic(const Duration(milliseconds: 75), (t) {
+    print('[Main Thread] Heartbeat #${t.tick} (UI responsive)');
+  });
+
+  final done = Completer<void>();
+  worker.execute(
+    3000000,
+    timeout: const Duration(seconds: 5),
+    onDone: (primeCount) {
+      heartbeat.cancel();
+      print('[Main Thread] Worker result: $primeCount primes found.');
+      done.complete();
+    },
+    onError: (error, _) {
+      heartbeat.cancel();
+      print('[Main Thread] Worker failed: $error');
+      done.complete();
+    },
+  );
+
+  await done.future;
+  worker.stop();
+}
+```
+
+Output:
+
+```txt
+--- Full Actor Bridge (spawnInIsolate + request) ---
+[Main Thread] Heartbeat #1 (UI responsive)
+[Main Thread] Heartbeat #3 (UI responsive)
+[Main Thread] Heartbeat #4 (UI responsive)
+[Main Thread] Heartbeat #5 (UI responsive)
+[Main Thread] Heartbeat #6 (UI responsive)
+[Main Thread] Heartbeat #7 (UI responsive)
+[Main Thread] Heartbeat #8 (UI responsive)
+[Main Thread] Heartbeat #9 (UI responsive)
+[Main Thread] Heartbeat #17 (UI responsive)
+[Main Thread] Heartbeat #29 (UI responsive)
+[Main Thread] Actor result: 216816 primes found.
+  [System] Actor AskTemp_MathIsolateActor<NIL, 1> terminated (StoppedGracefully).
+  [System] Actor MathIsolateActor<NIL, 0> terminated (ForcefullyStopped(manual)).
+
+--- IsolateWorker Facade (spawnIsolateWorker + execute) ---
+[Main Thread] Heartbeat #1 (UI responsive)
+[Main Thread] Heartbeat #2 (UI responsive)
+[Main Thread] Heartbeat #3 (UI responsive)
+[Main Thread] Heartbeat #4 (UI responsive)
+[Main Thread] Heartbeat #5 (UI responsive)
+[Main Thread] Heartbeat #6 (UI responsive)
+[Main Thread] Heartbeat #7 (UI responsive)
+[Main Thread] Heartbeat #28 (UI responsive)
+[Main Thread] Worker result: 216816 primes found.
+  [System] Actor AskTemp_MathIsolateWorker<NIL, 3> terminated (StoppedGracefully).
+  [System] Actor MathIsolateWorker<NIL, 2> terminated (ForcefullyStopped(manual)).
+```
+
+### Causal Audit & Event Diagrams (`CausalTracer` & Formatters)
+
+Because `ActorSystem` models every message arrival as a causal `<T, M, A, P>` event (`ActorEvent`), attaching a `CausalTracer` (`onEvent: tracer.record`) captures the execution graph without changing actor logic:
+
+* **Non-Invasive Recording & Indexing:** Stores events in an optional bounded FIFO buffer (`maxEvents`) indexed by event ID, activator ID, creation event ID, and target actor.
+* **Graph Queries & Root-Cause Backtracking:** `where(...)` filters recorded events by actor, message type, or ID range, while `causalChainTo(eventId)` reconstructs the ancestor chain back to the earliest retained trigger.
+* **ASCII & Mermaid Visualization (`CausalAsciiFormatter` / `CausalMermaidFormatter`):** `toAsciiTrees()` renders indented causal trees (including spawned child actors per event and `precursorId` annotations), and `toMermaidFlowchart()` exports diagrams distinguishing causal activation (`activatorId` solid links) from actor creation (`created`) and mailbox receipt order (`precursor` dotted links).
+
+```dart
+import 'dart:async';
+
+import 'package:actor/actors.dart';
+import 'package:actor/extensions/causal_formatters.dart';
+import 'package:actor/extensions/causal_tracer.dart';
+
+Future<void> main() async {
+  final tracer = CausalTracer(maxEvents: 100);
+  final system = ActorSystem(
+    onEvent: tracer.record,
+    onLog: print,
+  );
+
+  final checkout = system.spawn<CheckoutMsg>(
+    'checkout',
+    _checkoutCoordinator,
+  );
+
+  // Trigger an external root event (activatorId == null).
+  system.send(checkout, PlaceOrder('ORD-77', 150));
+
+  await Future<void>.delayed(const Duration(milliseconds: 50));
+
+  // 1. Render hierarchical ASCII tree with spawned child actors and payloads.
+  print('\n--- ASCII Causal Tree ---');
+  print(tracer.toAsciiTrees(includePayload: true));
+
+  // 2. Backtrack causal ancestor chain for a specific downstream message type.
+  final approvals = tracer.where(messageType: PaymentApproved);
+  if (approvals.isNotEmpty) {
+    final chain = tracer.causalChainTo(approvals.first.id);
+    print('\n--- Causal Chain to ${approvals.first.message.runtimeType} ---');
+    print(
+      chain
+          .map((e) => 'evt#${e.id}(${e.target.name}: ${e.message})')
+          .join(' -> '),
+    );
+  }
+
+  // 3. Export Mermaid.js diagram showing activation (A) and precursor (P) links.
+  print('\n--- Mermaid Flowchart ---');
+  print(tracer.toMermaidFlowchart());
+  print('');
+
+  system.terminateAll();
+}
+
+// ---------------------------------------------------------------------------
+// Domain messages.
+// ---------------------------------------------------------------------------
+
+sealed class CheckoutMsg {}
+
+final class PlaceOrder extends CheckoutMsg {
+  final String orderId;
+  final int amount;
+  PlaceOrder(this.orderId, this.amount);
+
+  @override
+  String toString() => 'PlaceOrder($orderId, \$$amount)';
+}
+
+final class PaymentApproved extends CheckoutMsg {
+  final String orderId;
+  PaymentApproved(this.orderId);
+
+  @override
+  String toString() => 'PaymentApproved($orderId)';
+}
+
+final class InventoryReserved extends CheckoutMsg {
+  final String orderId;
+  InventoryReserved(this.orderId);
+
+  @override
+  String toString() => 'InventoryReserved($orderId)';
+}
+
+// ---------------------------------------------------------------------------
+// Actors participating in the causal workflow.
+// ---------------------------------------------------------------------------
+
+Behavior<CheckoutMsg> _checkoutCoordinator(ActorContext<CheckoutMsg> ctx) {
+  var paid = false;
+  var reserved = false;
+
+  return Behavior((msg) {
+    switch (msg) {
+      case PlaceOrder(:final orderId, :final amount):
+        // Spawn ephemeral child workers during this event (tracked via creationEventId).
+        final paymentWorker = ctx.spawn<int>('payment_worker', (wCtx) {
+          return Behavior((amt) {
+            wCtx.send(ctx.self, PaymentApproved(orderId));
+            return Behavior.stopped();
+          });
+        });
+
+        final inventoryWorker = ctx.spawn<String>('inventory_worker', (wCtx) {
+          return Behavior((id) {
+            wCtx.send(ctx.self, InventoryReserved(id));
+            return Behavior.stopped();
+          });
+        });
+
+        ctx.send(paymentWorker, amount);
+        ctx.send(inventoryWorker, orderId);
+        return Behavior.same();
+
+      case PaymentApproved(:final orderId):
+        paid = true;
+        if (paid && reserved) {
+          ctx.system.log('[Checkout] Order $orderId completed.');
+        }
+        return Behavior.same();
+
+      case InventoryReserved(:final orderId):
+        reserved = true;
+        if (paid && reserved) {
+          ctx.system.log('[Checkout] Order $orderId completed.');
+        }
+        return Behavior.same();
+    }
+  });
+}
+```
+
+Output:
+
+```txt
+[System] Actor payment_worker<evt#1, 0> terminated (StoppedGracefully).
+[System] Actor inventory_worker<evt#1, 1> terminated (StoppedGracefully).
+[Checkout] Order ORD-77 completed.
+
+--- ASCII Causal Tree ---
+[evt#1] checkout<NIL, 0> : PlaceOrder (PlaceOrder(ORD-77, $150)) [P: NIL]
+├─* (spawned) payment_worker<evt#1, 0>
+├─* (spawned) inventory_worker<evt#1, 1>
+├─▶ [evt#2] payment_worker<evt#1, 0> : int (150) [P: evt#1]
+│   └─▶ [evt#4] checkout<NIL, 0> : PaymentApproved (PaymentApproved(ORD-77)) [P: evt#1]
+└─▶ [evt#3] inventory_worker<evt#1, 1> : String (ORD-77) [P: evt#1]
+    └─▶ [evt#5] checkout<NIL, 0> : InventoryReserved (InventoryReserved(ORD-77)) [P: evt#4]
+
+--- Causal Chain to PaymentApproved ---
+evt#1(checkout: PlaceOrder(ORD-77, $150)) -> evt#2(payment_worker: 150) -> evt#4(checkout: PaymentApproved(ORD-77))
+
+--- Mermaid Flowchart ---
+flowchart TD
+  E1["evt#1: checkout<NIL, 0>\nPlaceOrder"]
+  EXT((External)) -->|activates| E1
+  E2["evt#2: payment_worker<evt#1, 0>\nint"]
+  E1 -->|activates| E2
+  E1 -.->|created| E2
+  E3["evt#3: inventory_worker<evt#1, 1>\nString"]
+  E1 -->|activates| E3
+  E1 -.->|created| E3
+  E4["evt#4: checkout<NIL, 0>\nPaymentApproved"]
+  E2 -->|activates| E4
+  E1 -.->|precursor| E4
+  E5["evt#5: checkout<NIL, 0>\nInventoryReserved"]
+  E3 -->|activates| E5
+  E4 -.->|precursor| E5
+
+[System] Actor checkout<NIL, 0> terminated (ForcefullyStopped(manual)).
+```
+
+```txt
+[evt#1] checkout<NIL, 0> : PlaceOrder (PlaceOrder(ORD-77, \$150)) [P: NIL]
+├─* (spawned) payment_worker<evt#1, 0>
+├─* (spawned) inventory_worker<evt#1, 1>
+├─▶ [evt#2] payment_worker<evt#1, 0> : int (150) [P: evt#1]
+│   └─▶ [evt#4] checkout<NIL, 0> : PaymentApproved (PaymentApproved(ORD-77)) [P: evt#1]
+└─▶ [evt#3] inventory_worker<evt#1, 1> : String (ORD-77) [P: evt#1]
+    └─▶ [evt#5] checkout<NIL, 0> : InventoryReserved (InventoryReserved(ORD-77)) [P: evt#4]
+```
+
+```mermaid
+flowchart TD
+  E1["evt#1: checkout<NIL, 0>\nPlaceOrder"]
+  EXT((External)) -->|activates| E1
+  E2["evt#2: payment_worker<evt#1, 0>\nint"]
+  E1 -->|activates| E2
+  E1 -.->|created| E2
+  E3["evt#3: inventory_worker<evt#1, 1>\nString"]
+  E1 -->|activates| E3
+  E1 -.->|created| E3
+  E4["evt#4: checkout<NIL, 0>\nPaymentApproved"]
+  E2 -->|activates| E4
+  E1 -.->|precursor| E4
+  E5["evt#5: checkout<NIL, 0>\nInventoryReserved"]
+  E3 -->|activates| E5
+  E4 -.->|precursor| E5
+```

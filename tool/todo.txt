@@ -1,0 +1,21 @@
+onSuccess
+
+lib/
+├── actor.dart                      # Ядро
+├── extensions/                     # Публичные точки входа
+│   ├── persistence.dart
+│   ├── saga.dart
+│   ├── circuit_breaker.dart
+│   ├── routers.dart
+│   ├── remote.dart
+│   ├── tracing.dart
+│   └── test_kit.dart
+└── src/
+    ├── core/                       # Ядро
+    └── extensions/                 # Папка с расширениями (1 к 1 с точками входа)
+        ├── persistence/            # actor_persistence, event_upcasting, json_file_journal
+        ├── tracing/                # causal_tracer, causal_formatters
+        ├── remote/                 # actor_remote, isolate_actor
+        ├── saga/                   # actor_saga (если разрастется на несколько файлов)
+        ├── circuit_breaker.dart    # если расширение состоит из одного файла — папка не нужна
+        └── routers.dart

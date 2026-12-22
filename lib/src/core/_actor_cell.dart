@@ -1,0 +1,215 @@
+import '_time.dart';
+import 'actor_ref.dart';
+import 'behavior.dart';
+import 'scheduler.dart';
+import 'termination.dart';
+
+/// Internal runtime state container for a single active actor incarnation.
+///
+/// Tracks the actor's current [behavior], child ownership set, active timers,
+/// idle watchdog, and causal precursor event ID.
+final class ActorCell {
+  /// Reference identifying the actor owned by this cell.
+  final AnyActorRef self;
+
+  /// Scheduler used for single-shot delayed deliveries and idle watchdogs.
+  final Scheduler scheduler;
+
+  /// Optional diagnostic sink for unhandled messages and cleanup errors.
+  final void Function(String log)? onLog;
+
+  /// Reference to the parent actor that spawned this actor, or `null` if root.
+  final AnyActorRef? parent;
+
+  /// Optional inactivity duration after which this actor stops automatically.
+  final Duration? idleTimeout;
+
+  /// Current active behavior state processing incoming messages.
+  AnyBehavior behavior;
+
+  /// Monotonic ID of the most recent [ActorEvent] processed by this actor
+  /// (or its creation event ID before receiving any messages), serving as the
+  /// causal precursor (`P`) for the next event.
+  int? lastEventId;
+
+  final Set<AnyActorRef> _children = {};
+
+  final Set<Timer> _timers = {};
+
+  Timer? _idleTimer;
+
+  bool _isDisposed = false;
+
+  /// Creates an internal [ActorCell] bound to [self] with initial [behavior].
+  ActorCell({
+    required this.self,
+    required this.scheduler,
+    required this.behavior,
+    this.onLog,
+    this.parent,
+    this.lastEventId,
+    this.idleTimeout,
+  });
+
+  /// Returns an unmodifiable view of currently active child actors.
+  Set<AnyActorRef> get children {
+    if (_children.isEmpty) {
+      return const {};
+    }
+    return Set.unmodifiable(_children);
+  }
+
+  /// Returns a point-in-time snapshot of active child actors, safe to iterate
+  /// over during bottom-up cascade termination.
+  List<AnyActorRef> get childrenSnapshot {
+    if (_children.isEmpty) {
+      return const [];
+    }
+    return _children.toList(growable: false);
+  }
+
+  /// Whether this actor was spawned at the root level (has no [parent]).
+  bool get isRoot {
+    return parent == null;
+  }
+
+  /// Registers [child] as an active child owned by this actor.
+  void addChild(AnyActorRef child) {
+    _children.add(child);
+  }
+
+  /// Cancels all active timers and runs `onExit` / `onStop` cleanup hooks.
+  ///
+  /// Idempotent: subsequent calls after the first have no effect.
+  void dispose() {
+    if (_isDisposed) {
+      return;
+    }
+    _isDisposed = true;
+
+    _idleTimer?.cancel();
+    _idleTimer = null;
+
+    if (_timers.isNotEmpty) {
+      final timersSnapshot = _timers.toList(growable: false);
+      _timers.clear();
+      for (var i = 0; i < timersSnapshot.length; i++) {
+        timersSnapshot[i].cancel();
+      }
+    }
+
+    _children.clear();
+
+    try {
+      Behavior.exit(behavior);
+    } catch (e, stackTrace) {
+      onLog?.call(
+        '[CleanupError] Exception in onExit of $self: $e\n$stackTrace',
+      );
+    }
+
+    try {
+      Behavior.stop(behavior);
+    } catch (e, stackTrace) {
+      onLog?.call(
+        '[CleanupError] Exception in onStop of $self: $e\n$stackTrace',
+      );
+    }
+  }
+
+  /// Evaluates a single incoming [message] against the current [behavior] and
+  /// applies the resulting state transition or termination signal.
+  ///
+  /// Catches any uncaught exception thrown by the behavior and converts it into
+  /// a [Crashed] termination signal via [onTerminate].
+  void processMessage(
+    Object? message, {
+    required bool Function() isAlive,
+    required void Function(TerminationReason reason) onTerminate,
+  }) {
+    final current = behavior;
+    try {
+      final next = current.invokeDynamic(message);
+      if (!isAlive()) {
+        return;
+      }
+
+      switch (next.kind) {
+        case BehaviorKind.stopped:
+          onTerminate(const StoppedGracefully());
+          break;
+
+        case BehaviorKind.same:
+        case BehaviorKind.ignored:
+          break;
+
+        case BehaviorKind.unhandled:
+          onLog?.call(
+            '[Unhandled] ${message.runtimeType} was not handled by $self in its current state.',
+          );
+          break;
+
+        case BehaviorKind.active:
+          if (!identical(next, current)) {
+            try {
+              Behavior.exit(current);
+            } catch (e, stackTrace) {
+              onLog?.call(
+                '[CleanupError] Exception in onExit of $self: $e\n$stackTrace',
+              );
+            }
+          }
+          behavior = next;
+          break;
+      }
+    } on Object catch (error, stackTrace) {
+      onTerminate(Crashed(error, stackTrace));
+    }
+  }
+
+  /// Unregisters [child] from this actor's active child set.
+  void removeChild(AnyActorRef child) {
+    _children.remove(child);
+  }
+
+  /// Resets the inactivity watchdog timer if [idleTimeout] is configured,
+  /// invoking [onTimeout] if no messages arrive before it expires.
+  void resetIdleTimer(void Function(Duration timeout) onTimeout) {
+    if (_isDisposed) {
+      return;
+    }
+
+    final timeout = idleTimeout;
+    if (timeout == null) {
+      return;
+    }
+
+    _idleTimer?.cancel();
+    _idleTimer = scheduler.schedule(timeout, () {
+      onTimeout(timeout);
+    });
+  }
+
+  /// Schedules a single-shot delayed delivery bound to this cell's lifecycle,
+  /// tracking the [Timer] so it is automatically cancelled upon [dispose].
+  Timer scheduleOnce<Msg>(
+    Msg message,
+    Duration delay, {
+    int? activatorEventId,
+    required void Function(Msg message, int? activatorEventId) onDeliver,
+  }) {
+    late final Timer timer;
+    var completed = false;
+    timer = scheduler.schedule(delay, () {
+      completed = true;
+      _timers.remove(timer);
+      onDeliver(message, activatorEventId);
+    });
+
+    if (!completed && !_isDisposed) {
+      _timers.add(timer);
+    }
+
+    return timer;
+  }
+}

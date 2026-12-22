@@ -1,0 +1,178 @@
+import '_actor_lifecycle_service.dart';
+import '_time.dart';
+import 'actor_event.dart';
+import 'actor_ref.dart';
+import 'scheduler.dart';
+
+/// Internal service handling asynchronous message scheduling, delivery, and
+/// causal `<T, M, A, P>` event tracing across the actor runtime.
+final class EventDispatcherService {
+  final Scheduler _scheduler;
+
+  final ActorLifecycleService _lifecycle;
+
+  final void Function(String log)? _onLog;
+
+  final void Function(ActorEvent event)? _onEvent;
+
+  ActorEvent? _currentEvent;
+
+  int _currentEventSpawnCounter = 0;
+
+  int _eventCounter = 0;
+
+  /// Creates an [EventDispatcherService] backed by [scheduler] and [lifecycle].
+  EventDispatcherService({
+    required Scheduler scheduler,
+    required ActorLifecycleService lifecycle,
+    void Function(String log)? onLog,
+    void Function(ActorEvent event)? onEvent,
+  })  : _scheduler = scheduler,
+        _lifecycle = lifecycle,
+        _onLog = onLog,
+        _onEvent = onEvent;
+
+  /// The causal [ActorEvent] currently being processed, or `null` when
+  /// executing outside an actor's message-handling turn.
+  ActorEvent? get currentEvent {
+    return _currentEvent;
+  }
+
+  /// Synchronously delivers [message] to [target] within the current scheduler
+  /// turn, recording causal `<T, M, A, P>` metadata and resetting [target]'s
+  /// idle watchdog.
+  ///
+  /// If [target] has already stopped, logs a dead-letter notice and drops the
+  /// message without throwing.
+  void deliverNow<Msg>(
+    ActorRef<Msg> target,
+    Msg message, {
+    int? activatorEventId,
+  }) {
+    final cell = _lifecycle.cellOf(target);
+    if (cell == null) {
+      _onLog?.call(
+        '[DeadLetter] ${message.runtimeType} for $target dropped (actor stopped).',
+      );
+
+      return;
+    }
+
+    _lifecycle.armIdleWatchdog(target, cell);
+    final event = ActorEvent(
+      id: ++_eventCounter,
+      target: target,
+      message: message,
+      activatorId: activatorEventId,
+      precursorId: cell.lastEventId,
+    );
+
+    cell.lastEventId = event.id;
+    final onEvent = _onEvent;
+    if (onEvent != null) {
+      try {
+        onEvent(event);
+      } catch (e, stackTrace) {
+        _onLog?.call(
+          '[TracerError] Exception in onEvent observer for $target: $e\n$stackTrace',
+        );
+      }
+    }
+
+    final previousActiveEvent = _currentEvent;
+    final previousSpawnCounter = _currentEventSpawnCounter;
+    _currentEvent = event;
+    _currentEventSpawnCounter = 0;
+    try {
+      cell.processMessage(
+        message,
+        isAlive: () => _lifecycle.isAlive(target),
+        onTerminate: (reason) => _lifecycle.terminate(target, reason),
+      );
+    } finally {
+      _currentEvent = previousActiveEvent;
+      _currentEventSpawnCounter = previousSpawnCounter;
+    }
+  }
+
+  /// Allocates and returns the next monotonic child spawn index within the
+  /// currently active causal event.
+  int nextSpawnIndex() {
+    return _currentEventSpawnCounter++;
+  }
+
+  /// Schedules a single delayed [message] delivery bound to [target]'s cell
+  /// lifecycle, capturing [activatorEventId] or the active [currentEvent] ID.
+  ///
+  /// If [target] has already terminated, logs a dead letter and returns an
+  /// immediately cancelled [Timer].
+  Timer scheduleOnce<Msg>(
+    ActorRef<Msg> target,
+    Msg message,
+    Duration delay, {
+    int? activatorEventId,
+  }) {
+    final cell = _lifecycle.cellOf(target);
+    if (cell == null) {
+      _onLog?.call(
+        '[DeadLetter] Scheduled ${message.runtimeType} for $target dropped (actor stopped).',
+      );
+
+      return _scheduler.schedule(Duration.zero, _noop)..cancel();
+    }
+
+    return cell.scheduleOnce<Msg>(
+      message,
+      delay,
+      activatorEventId: activatorEventId ?? _currentEvent?.id,
+      onDeliver: (msg, activatorId) => deliverNow(
+        target,
+        msg,
+        activatorEventId: activatorId,
+      ),
+    );
+  }
+
+  /// Enqueues [message] for asynchronous delivery to [target] via [scheduler]
+  /// after [delay] (defaults to [Duration.zero]), preserving [activatorEventId]
+  /// or capturing the active [currentEvent] ID.
+  ///
+  /// If [delay] is greater than [Duration.zero], delegates to [scheduleOnce]
+  /// so the timer is bound to [target]'s lifecycle and cancelled automatically
+  /// upon termination.
+  void send<Msg>(
+    ActorRef<Msg> target,
+    Msg message, {
+    Duration delay = Duration.zero,
+    int? activatorEventId,
+  }) {
+    if (delay > Duration.zero) {
+      scheduleOnce(
+        target,
+        message,
+        delay,
+        activatorEventId: activatorEventId,
+      );
+      return;
+    }
+
+    if (!_lifecycle.isAlive(target)) {
+      _onLog?.call(
+        '[DeadLetter] ${message.runtimeType} for $target dropped (actor stopped).',
+      );
+
+      return;
+    }
+
+    final effectiveActivator = activatorEventId ?? _currentEvent?.id;
+    _scheduler.schedule(Duration.zero, () {
+      deliverNow(
+        target,
+        message,
+        activatorEventId: effectiveActivator,
+      );
+    });
+  }
+
+  static void _noop() {}
+}

@@ -1,0 +1,258 @@
+import 'dart:async';
+import 'dart:isolate';
+
+import 'package:actor/actors.dart';
+import 'package:actor/extensions/isolate_actor.dart';
+import 'package:test/test.dart';
+
+// ---------------------------------------------------------------------------
+// Test protocol for stateful isolate actor.
+// ---------------------------------------------------------------------------
+
+sealed class _CounterMsg {}
+
+final class _Add extends _CounterMsg {
+  final int delta;
+  _Add(this.delta);
+}
+
+final class _GetTotal extends _CounterMsg {
+  final ActorRef<int> replyTo;
+  _GetTotal(this.replyTo);
+}
+
+final class _GetIsolateHash extends _CounterMsg {
+  final ActorRef<int> replyTo;
+  _GetIsolateHash(this.replyTo);
+}
+
+final class _CrashTyped extends _CounterMsg {}
+
+final class _CrashUnsendable extends _CounterMsg {}
+
+final class _CrashAsync extends _CounterMsg {}
+
+final class _KillIsolate extends _CounterMsg {}
+
+final class _StopSelf extends _CounterMsg {}
+
+Behavior<_CounterMsg> _counterActor(
+  ActorContext<_CounterMsg> ctx, [
+  int total = 0,
+]) {
+  return Behavior((msg) {
+    switch (msg) {
+      case _Add(:final delta):
+        return _counterActor(ctx, total + delta);
+
+      case _GetTotal(:final replyTo):
+        ctx.send(replyTo, total);
+        return Behavior.same();
+
+      case _GetIsolateHash(:final replyTo):
+        ctx.send(replyTo, Isolate.current.hashCode);
+        return Behavior.same();
+
+      case _CrashTyped():
+        throw ArgumentError.value(total, 'total', 'Simulated typed crash');
+
+      case _CrashUnsendable():
+        final unsendablePort = ReceivePort();
+        throw ArgumentError.value(unsendablePort, 'port');
+
+      case _CrashAsync():
+        unawaited(
+          Future<void>.delayed(
+            const Duration(milliseconds: 10),
+            () => throw StateError('Async boom'),
+          ),
+        );
+        return Behavior.same();
+
+      case _KillIsolate():
+        Isolate.current.kill(priority: Isolate.immediate);
+        return Behavior.same();
+
+      case _StopSelf():
+        return Behavior.stopped();
+    }
+  });
+}
+
+Future<TerminationReason> _watchUntilTerminated(
+  ActorSystem system,
+  AnyActorRef target,
+) {
+  final completer = Completer<TerminationReason>();
+  system.spawn<String>(
+    'Watcher_${identityHashCode(completer)}',
+    (ctx) {
+      ctx.watch(
+        target: target,
+        onTerminated: (terminated) {
+          if (!completer.isCompleted) {
+            completer.complete(terminated.reason);
+          }
+          return 'done';
+        },
+      );
+      return Behavior((_) => Behavior.stopped());
+    },
+  );
+  return completer.future.timeout(const Duration(seconds: 5));
+}
+
+void main() {
+  group('spawnInIsolate', () {
+    late ActorSystem system;
+
+    setUp(() {
+      system = ActorSystem();
+    });
+
+    tearDown(() {
+      system.terminateAll();
+    });
+
+    test(
+        'runs in a separate physical Isolate and preserves state across messages',
+        () async {
+      final counterRef = system.spawnInIsolate<_CounterMsg, int>(
+        'StatefulCounterIsolate',
+        _counterActor,
+        extractReplyTo: (msg) => switch (msg) {
+          _GetTotal(:final replyTo) => replyTo,
+          _GetIsolateHash(:final replyTo) => replyTo,
+          _ => null,
+        },
+        replaceReplyTo: (msg, bridge) => switch (msg) {
+          _GetTotal() => _GetTotal(bridge),
+          _GetIsolateHash() => _GetIsolateHash(bridge),
+          _ => msg,
+        },
+      );
+
+      // Buffered while isolate boots.
+      system.send(counterRef, _Add(10));
+      system.send(counterRef, _Add(25));
+
+      final totalDone = Completer<int>();
+      system.request<_CounterMsg, int>(
+        counterRef,
+        _GetTotal.new,
+        timeout: const Duration(seconds: 5),
+        onDone: totalDone.complete,
+        onError: totalDone.completeError,
+      );
+
+      final hashDone = Completer<int>();
+      system.request<_CounterMsg, int>(
+        counterRef,
+        _GetIsolateHash.new,
+        timeout: const Duration(seconds: 5),
+        onDone: hashDone.complete,
+        onError: hashDone.completeError,
+      );
+
+      expect(await totalDone.future, 35);
+      expect(await hashDone.future, isNot(equals(Isolate.current.hashCode)));
+
+      system.stop(counterRef);
+    });
+
+    test('propagates graceful self-stop from isolate to host proxy actor',
+        () async {
+      final workerRef = system.spawnInIsolate<_CounterMsg, int>(
+        'SelfStoppingIsolate',
+        _counterActor,
+      );
+
+      final terminatedFuture = _watchUntilTerminated(system, workerRef);
+      system.send(workerRef, _StopSelf());
+
+      final reason = await terminatedFuture;
+      expect(reason, isA<TerminationReason>());
+      expect(system.activeActors, isNot(contains(workerRef)));
+    });
+  });
+
+  group('spawnInIsolate error & exit handling', () {
+    late ActorSystem system;
+
+    setUp(() {
+      system = ActorSystem();
+    });
+
+    tearDown(() {
+      system.terminateAll();
+    });
+
+    test('propagates typed sendable exception as Crashed', () async {
+      final workerRef = system.spawnInIsolate<_CounterMsg, int>(
+        'TypedCrashIsolate',
+        _counterActor,
+      );
+
+      final terminatedFuture = _watchUntilTerminated(system, workerRef);
+      system.send(workerRef, _CrashTyped());
+
+      final reason = await terminatedFuture;
+      expect(reason, isA<Crashed>());
+      final error = (reason as Crashed).error;
+      expect(error, isA<ArgumentError>());
+      expect((error as ArgumentError).message, 'Simulated typed crash');
+    });
+
+    test('wraps unsendable error in RemoteError', () async {
+      final workerRef = system.spawnInIsolate<_CounterMsg, int>(
+        'UnsendableCrashIsolate',
+        _counterActor,
+      );
+
+      final terminatedFuture = _watchUntilTerminated(system, workerRef);
+      system.send(workerRef, _CrashUnsendable());
+
+      final reason = await terminatedFuture;
+      expect(reason, isA<Crashed>());
+      expect((reason as Crashed).error, isA<RemoteError>());
+    });
+
+    test('catches uncaught async errors inside isolate as RemoteError',
+        () async {
+      final workerRef = system.spawnInIsolate<_CounterMsg, int>(
+        'AsyncCrashIsolate',
+        _counterActor,
+      );
+
+      final terminatedFuture = _watchUntilTerminated(system, workerRef);
+      system.send(workerRef, _CrashAsync());
+
+      final reason = await terminatedFuture;
+      expect(reason, isA<Crashed>());
+      final error = (reason as Crashed).error;
+      expect(error, isA<RemoteError>());
+      expect(error.toString(), contains('Async boom'));
+    });
+
+    test(
+        'fails with RemoteError if isolate exits unexpectedly without completing',
+        () async {
+      final workerRef = system.spawnInIsolate<_CounterMsg, int>(
+        'KilledIsolate',
+        _counterActor,
+      );
+
+      final terminatedFuture = _watchUntilTerminated(system, workerRef);
+      system.send(workerRef, _KillIsolate());
+
+      final reason = await terminatedFuture;
+      expect(reason, isA<Crashed>());
+      final error = (reason as Crashed).error;
+      expect(error, isA<RemoteError>());
+      expect(
+        error.toString(),
+        contains('exited unexpectedly without completing'),
+      );
+    });
+  });
+}
