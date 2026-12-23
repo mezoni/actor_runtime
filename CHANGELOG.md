@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.2 (2026-12-24)
+
+### Added
+
+- **Isolate Message Contract (`IsolateMessage<Msg>`):** Added the `IsolateMessage<Msg>` interface and `ActorRef.castTo()` method to standardize `replyTo` extraction and bridge rebinding across isolate boundaries with full compile-time type safety.
+- **Polymorphic Isolate Actor Example:** Added a new example demonstrating stateful isolate actors with polymorphic request protocols (`IsolateMessage<Msg>`), `request`, and `askAsync`.
+
+### Changed
+
+- **Simplified `spawnInIsolate` API:** Removed manual `extractReplyTo` and `replaceReplyTo` callbacks and the redundant `ReplyMsg` type parameter from `IsolateActorExtension.spawnInIsolate`; message protocols now implement `IsolateMessage<Msg>` directly for automatic bridge routing.
+- **Isolate Worker & Examples:** Updated `spawnIsolateWorker` internals and existing isolate examples to use `IsolateMessage<Msg>` and `replyTo.castTo()`.
+
+### Fixed
+
+- **Strict FIFO Message Ordering in `spawnInIsolate`:** Unified message dispatching into a single scheduled drain loop (`enqueue` -> `scheduler.schedule(Duration.zero, flush)` -> `flush`) so messages buffered during isolate startup never race with or overtake subsequent messages.
+
 ## 0.1.1 (2026-12-23)
 
 ### Added

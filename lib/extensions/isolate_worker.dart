@@ -19,13 +19,14 @@ final class IsolateWorker<Req, Res> {
   }) {
     _system.request<_WorkerEnvelope<Req, Res>, _WorkerOutcome<Res>>(
       _ref,
-      (replyTo) => _WorkerEnvelope(message, replyTo),
+      (ActorRef<_WorkerOutcome<Res>> replyTo) =>
+          _WorkerEnvelope<Req, Res>(message, replyTo),
       timeout: timeout,
-      onDone: (outcome) {
+      onDone: (_WorkerOutcome<Res> outcome) {
         switch (outcome) {
-          case _WorkerSuccess(:final value):
+          case _WorkerSuccess<Res>(:final value):
             onDone(value);
-          case _WorkerFailure(:final error, :final stackTrace):
+          case _WorkerFailure<Res>(:final error, :final stackTrace):
             onError(error, stackTrace);
         }
       },
@@ -35,6 +36,20 @@ final class IsolateWorker<Req, Res> {
 
   /// Stops the worker actor and terminates its backing isolate.
   void stop() => _system.stop(_ref);
+}
+
+final class _WorkerEnvelope<Req, Res>
+    implements IsolateMessage<_WorkerEnvelope<Req, Res>> {
+  final Req payload;
+
+  @override
+  final ActorRef<_WorkerOutcome<Res>> replyTo;
+
+  const _WorkerEnvelope(this.payload, this.replyTo);
+
+  @override
+  _WorkerEnvelope<Req, Res> copyWith(ActorRef<Object?> replyTo) =>
+      _WorkerEnvelope<Req, Res>(payload, replyTo.castTo());
 }
 
 sealed class _WorkerOutcome<T> {
@@ -52,13 +67,6 @@ final class _WorkerFailure<T> extends _WorkerOutcome<T> {
   const _WorkerFailure(this.error, this.stackTrace);
 }
 
-final class _WorkerEnvelope<Req, Res> {
-  final Req payload;
-  final ActorRef<_WorkerOutcome<Res>> replyTo;
-
-  const _WorkerEnvelope(this.payload, this.replyTo);
-}
-
 extension IsolateWorkerExtension on ActorSystem {
   /// Spawns a stateless request-reply worker in a dedicated isolate on top of
   /// [spawnInIsolate].
@@ -66,9 +74,10 @@ extension IsolateWorkerExtension on ActorSystem {
     String name,
     Res Function(Req message) handler,
   ) {
-    final ref = spawnInIsolate<_WorkerEnvelope<Req, Res>, _WorkerOutcome<Res>>(
+    final ref = spawnInIsolate<_WorkerEnvelope<Req, Res>>(
       name,
-      (ctx) => Behavior((msg) {
+      (ActorContext<_WorkerEnvelope<Req, Res>> ctx) =>
+          Behavior<_WorkerEnvelope<Req, Res>>((_WorkerEnvelope<Req, Res> msg) {
         try {
           final value = handler(msg.payload);
           ctx.send(msg.replyTo, _WorkerSuccess<Res>(value));
@@ -77,8 +86,6 @@ extension IsolateWorkerExtension on ActorSystem {
         }
         return Behavior.same();
       }),
-      extractReplyTo: (msg) => msg.replyTo,
-      replaceReplyTo: (msg, bridge) => _WorkerEnvelope(msg.payload, bridge),
     );
 
     return IsolateWorker._(this, ref);

@@ -140,6 +140,20 @@ This example executes the same CPU-intensive prime-counting computation (`countP
 
 {{example:example/isolate_example.dart}}
 
+### Polymorphic Stateful Isolate Actors (`ReplyTo<Msg, Res>` + `askAsync` / `request`)
+
+This example demonstrates a stateful isolate actor (`createHeavyMathActor`) that maintains internal state across messages (a computation cache and request counter) and handles a polymorphic `sealed class` protocol with different response types (`int`, `String`) as well as fire-and-forget commands (`ClearCache`):
+
+### Polymorphic Stateful Isolate Actors (`IsolateMessage<Msg>` + `askAsync` / `request`)
+
+This example demonstrates a stateful isolate actor (`createHeavyMathActor`) that maintains internal state across messages (a computation cache and request counter) and handles a polymorphic `sealed class` protocol with different response types (`int`, `String`) as well as fire-and-forget commands (`ClearCache`):
+
+* **Typed Isolate Protocol (`IsolateMessage<Msg>` + `castTo()`):** Implementing `IsolateMessage<Msg>` on the protocol lets `spawnInIsolate` automatically extract `replyTo` targets and rebind isolate bridge references via `copyWith(replyTo)` using `replyTo.castTo()`, keeping each request's `replyTo` strictly typed (`ActorRef<int>`, `ActorRef<String>`) with zero manual routing closures.
+* **Compile-Time Exhaustiveness:** Using a `sealed class` protocol ensures the Dart compiler verifies that every message subtype implements `IsolateMessage` and is handled inside the isolate actor's `switch` expression.
+* **Multiple Interaction Styles:** Demonstrates event-driven `system.request` callbacks, `Future`-based `system.askAsync` calls (serving cached results immediately without blocking the host event loop), and fire-and-forget `system.send` commands on the same isolate actor.
+
+{{example:example/isolate_polymorphic_actor.dart}}
+
 ### Causal Audit & Event Diagrams (`CausalTracer` & Formatters)
 
 Because `ActorSystem` models every message arrival as a causal `<T, M, A, P>` event (`ActorEvent`), attaching a `CausalTracer` (`onEvent: tracer.record`) captures the execution graph without changing actor logic:

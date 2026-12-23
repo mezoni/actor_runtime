@@ -68,7 +68,7 @@ Future<String> _fetch(String url, AbortSignal signal, String userId) {
   signal.listen((reason) {
     timer.cancel();
     if (!completer.isCompleted) {
-      completer.completeError(reason);
+      completer.completeError(reason, StackTrace.current);
     }
   });
 
@@ -142,28 +142,33 @@ final class SessionStateMachine
         if (state.value != SessionState.disconnected) {
           return Behavior.unhandled();
         }
+
         _startAuth(
           targetState: SessionState.signingIn,
           endpoint: 'sign-in',
           userName: message.name,
         );
+
         break;
 
       case SignUp():
         if (state.value != SessionState.disconnected) {
           return Behavior.unhandled();
         }
+
         _startAuth(
           targetState: SessionState.signingUp,
           endpoint: 'sign-up',
           userName: message.name,
         );
+
         break;
 
       case Cancel():
         if (!_isAuthenticating) {
           return Behavior.unhandled();
         }
+
         _data._error = 'Canceled while $_currentOperation.';
         switchState(SessionState.disconnected);
         break;
@@ -172,6 +177,7 @@ final class SessionStateMachine
         if (state.value != SessionState.connected) {
           return Behavior.unhandled();
         }
+
         _data._userId = null;
         _data._error = null;
         switchState(SessionState.disconnected);
@@ -181,6 +187,7 @@ final class SessionStateMachine
         if (!_isAuthenticating) {
           return Behavior.unhandled();
         }
+
         _data._userId = message.userId;
         _data._error = null;
         switchState(SessionState.connected);
@@ -190,6 +197,7 @@ final class SessionStateMachine
         if (!_isAuthenticating) {
           return Behavior.unhandled();
         }
+
         _data._error = 'Error while $_currentOperation: ${message.reason}';
         switchState(SessionState.disconnected);
         break;

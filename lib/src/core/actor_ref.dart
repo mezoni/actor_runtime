@@ -56,6 +56,12 @@ class ActorRef<Msg> {
         (other is ActorRef && identical(_identity, other._identity));
   }
 
+  /// Returns a typed [ActorRef<Res>] view sharing the same underlying identity
+  /// and causal coordinates as this reference.
+  ActorRef<Res> castTo<Res>() {
+    return ActorRef.castFrom(this);
+  }
+
   @override
   String toString() {
     return '$name$coordinate';

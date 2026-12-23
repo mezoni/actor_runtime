@@ -790,7 +790,7 @@ Future<String> _fetch(String url, AbortSignal signal, String userId) {
   signal.listen((reason) {
     timer.cancel();
     if (!completer.isCompleted) {
-      completer.completeError(reason);
+      completer.completeError(reason, StackTrace.current);
     }
   });
 
@@ -864,28 +864,33 @@ final class SessionStateMachine
         if (state.value != SessionState.disconnected) {
           return Behavior.unhandled();
         }
+
         _startAuth(
           targetState: SessionState.signingIn,
           endpoint: 'sign-in',
           userName: message.name,
         );
+
         break;
 
       case SignUp():
         if (state.value != SessionState.disconnected) {
           return Behavior.unhandled();
         }
+
         _startAuth(
           targetState: SessionState.signingUp,
           endpoint: 'sign-up',
           userName: message.name,
         );
+
         break;
 
       case Cancel():
         if (!_isAuthenticating) {
           return Behavior.unhandled();
         }
+
         _data._error = 'Canceled while $_currentOperation.';
         switchState(SessionState.disconnected);
         break;
@@ -894,6 +899,7 @@ final class SessionStateMachine
         if (state.value != SessionState.connected) {
           return Behavior.unhandled();
         }
+
         _data._userId = null;
         _data._error = null;
         switchState(SessionState.disconnected);
@@ -903,6 +909,7 @@ final class SessionStateMachine
         if (!_isAuthenticating) {
           return Behavior.unhandled();
         }
+
         _data._userId = message.userId;
         _data._error = null;
         switchState(SessionState.connected);
@@ -912,6 +919,7 @@ final class SessionStateMachine
         if (!_isAuthenticating) {
           return Behavior.unhandled();
         }
+
         _data._error = 'Error while $_currentOperation: ${message.reason}';
         switchState(SessionState.disconnected);
         break;
@@ -971,7 +979,7 @@ import 'package:actor_runtime/extensions/isolate_actor.dart';
 import 'package:actor_runtime/extensions/isolate_worker.dart';
 
 Future<void> main() async {
-  final system = ActorSystem(onLog: (log) => print('  $log'));
+  final system = ActorSystem(onLog: (String log) => print('  $log'));
 
   await _runActorIsolateExample(system);
   await _runWorkerFacadeExample(system);
@@ -979,9 +987,7 @@ Future<void> main() async {
   system.terminateAll();
 }
 
-// ---------------------------------------------------------------------------
-// Shared CPU-bound computation executed inside the worker isolate.
-// ---------------------------------------------------------------------------
+/// Shared CPU-bound computation executed inside the worker isolate.
 int countPrimes(int maxNumber) {
   if (maxNumber < 2) return 0;
 
@@ -999,23 +1005,12 @@ int countPrimes(int maxNumber) {
   return count;
 }
 
-// ---------------------------------------------------------------------------
-// Approach A: Full Actor Bridge via [spawnInIsolate].
-// ---------------------------------------------------------------------------
-sealed class HeavyMathMsg {}
-
-final class ComputePrimeCount extends HeavyMathMsg {
-  final int maxNumber;
-  final ActorRef<int> replyTo;
-
-  ComputePrimeCount(this.maxNumber, this.replyTo);
-}
-
 Behavior<HeavyMathMsg> createHeavyMathActor(ActorContext<HeavyMathMsg> ctx) {
-  return Behavior((msg) {
-    if (msg is ComputePrimeCount) {
-      final count = countPrimes(msg.maxNumber);
-      ctx.send(msg.replyTo, count);
+  return Behavior<HeavyMathMsg>((HeavyMathMsg msg) {
+    switch (msg) {
+      case ComputePrimeCount(:final maxNumber, :final replyTo):
+        final count = countPrimes(maxNumber);
+        ctx.send(replyTo, count);
     }
     return Behavior.same();
   });
@@ -1024,30 +1019,26 @@ Behavior<HeavyMathMsg> createHeavyMathActor(ActorContext<HeavyMathMsg> ctx) {
 Future<void> _runActorIsolateExample(ActorSystem system) async {
   print('--- Full Actor Bridge (spawnInIsolate + request) ---');
 
-  final mathActor = system.spawnInIsolate<HeavyMathMsg, int>(
+  final mathActor = system.spawnInIsolate<HeavyMathMsg>(
     'MathIsolateActor',
     createHeavyMathActor,
-    extractReplyTo: (msg) => msg is ComputePrimeCount ? msg.replyTo : null,
-    replaceReplyTo: (msg, bridge) => msg is ComputePrimeCount
-        ? ComputePrimeCount(msg.maxNumber, bridge)
-        : msg,
   );
 
-  final heartbeat = Timer.periodic(const Duration(milliseconds: 75), (t) {
+  final heartbeat = Timer.periodic(const Duration(milliseconds: 75), (Timer t) {
     print('[Main Thread] Heartbeat #${t.tick} (UI responsive)');
   });
 
   final done = Completer<void>();
   system.request<HeavyMathMsg, int>(
     mathActor,
-    (replyTo) => ComputePrimeCount(3000000, replyTo),
+    (ActorRef<int> replyTo) => ComputePrimeCount(3000000, replyTo),
     timeout: const Duration(seconds: 5),
-    onDone: (primeCount) {
+    onDone: (int primeCount) {
       heartbeat.cancel();
       print('[Main Thread] Actor result: $primeCount primes found.');
       done.complete();
     },
-    onError: (error, _) {
+    onError: (Object error, StackTrace _) {
       heartbeat.cancel();
       print('[Main Thread] Actor failed: $error');
       done.complete();
@@ -1058,9 +1049,6 @@ Future<void> _runActorIsolateExample(ActorSystem system) async {
   system.stop(mathActor);
 }
 
-// ---------------------------------------------------------------------------
-// Approach B: Event-Driven Worker Facade via [spawnIsolateWorker].
-// ---------------------------------------------------------------------------
 Future<void> _runWorkerFacadeExample(ActorSystem system) async {
   print('\n--- IsolateWorker Facade (spawnIsolateWorker + execute) ---');
 
@@ -1069,7 +1057,7 @@ Future<void> _runWorkerFacadeExample(ActorSystem system) async {
     countPrimes,
   );
 
-  final heartbeat = Timer.periodic(const Duration(milliseconds: 75), (t) {
+  final heartbeat = Timer.periodic(const Duration(milliseconds: 75), (Timer t) {
     print('[Main Thread] Heartbeat #${t.tick} (UI responsive)');
   });
 
@@ -1077,12 +1065,12 @@ Future<void> _runWorkerFacadeExample(ActorSystem system) async {
   worker.execute(
     3000000,
     timeout: const Duration(seconds: 5),
-    onDone: (primeCount) {
+    onDone: (int primeCount) {
       heartbeat.cancel();
       print('[Main Thread] Worker result: $primeCount primes found.');
       done.complete();
     },
-    onError: (error, _) {
+    onError: (Object error, StackTrace _) {
       heartbeat.cancel();
       print('[Main Thread] Worker failed: $error');
       done.complete();
@@ -1092,18 +1080,27 @@ Future<void> _runWorkerFacadeExample(ActorSystem system) async {
   await done.future;
   worker.stop();
 }
+
+final class ComputePrimeCount extends HeavyMathMsg {
+  final int maxNumber;
+
+  @override
+  final ActorRef<int> replyTo;
+
+  ComputePrimeCount(this.maxNumber, this.replyTo);
+
+  @override
+  ComputePrimeCount copyWith(ActorRef<Object?> replyTo) =>
+      ComputePrimeCount(maxNumber, replyTo.castTo());
+}
+
+sealed class HeavyMathMsg implements IsolateMessage<HeavyMathMsg> {}
 ```
 
 Output:
 
 ```txt
 --- Full Actor Bridge (spawnInIsolate + request) ---
-[Main Thread] Heartbeat #1 (UI responsive)
-[Main Thread] Heartbeat #2 (UI responsive)
-[Main Thread] Heartbeat #3 (UI responsive)
-[Main Thread] Heartbeat #4 (UI responsive)
-[Main Thread] Heartbeat #5 (UI responsive)
-[Main Thread] Heartbeat #6 (UI responsive)
 [Main Thread] Heartbeat #7 (UI responsive)
 [Main Thread] Heartbeat #8 (UI responsive)
 [Main Thread] Heartbeat #9 (UI responsive)
@@ -1115,53 +1112,228 @@ Output:
 [Main Thread] Heartbeat #15 (UI responsive)
 [Main Thread] Heartbeat #16 (UI responsive)
 [Main Thread] Heartbeat #17 (UI responsive)
-[Main Thread] Heartbeat #18 (UI responsive)
-[Main Thread] Heartbeat #19 (UI responsive)
-[Main Thread] Heartbeat #20 (UI responsive)
-[Main Thread] Heartbeat #21 (UI responsive)
-[Main Thread] Heartbeat #23 (UI responsive)
-[Main Thread] Heartbeat #24 (UI responsive)
-[Main Thread] Heartbeat #26 (UI responsive)
-[Main Thread] Heartbeat #27 (UI responsive)
-[Main Thread] Heartbeat #28 (UI responsive)
 [Main Thread] Heartbeat #29 (UI responsive)
 [Main Thread] Actor result: 216816 primes found.
   [System] Actor AskTemp_MathIsolateActor<NIL, 1> terminated (StoppedGracefully).
   [System] Actor MathIsolateActor<NIL, 0> terminated (ForcefullyStopped(manual)).
 
 --- IsolateWorker Facade (spawnIsolateWorker + execute) ---
-[Main Thread] Heartbeat #1 (UI responsive)
-[Main Thread] Heartbeat #2 (UI responsive)
-[Main Thread] Heartbeat #3 (UI responsive)
-[Main Thread] Heartbeat #4 (UI responsive)
-[Main Thread] Heartbeat #5 (UI responsive)
-[Main Thread] Heartbeat #6 (UI responsive)
-[Main Thread] Heartbeat #7 (UI responsive)
-[Main Thread] Heartbeat #8 (UI responsive)
-[Main Thread] Heartbeat #9 (UI responsive)
-[Main Thread] Heartbeat #10 (UI responsive)
-[Main Thread] Heartbeat #11 (UI responsive)
-[Main Thread] Heartbeat #12 (UI responsive)
-[Main Thread] Heartbeat #13 (UI responsive)
-[Main Thread] Heartbeat #14 (UI responsive)
-[Main Thread] Heartbeat #15 (UI responsive)
-[Main Thread] Heartbeat #16 (UI responsive)
-[Main Thread] Heartbeat #17 (UI responsive)
-[Main Thread] Heartbeat #18 (UI responsive)
-[Main Thread] Heartbeat #19 (UI responsive)
-[Main Thread] Heartbeat #20 (UI responsive)
-[Main Thread] Heartbeat #21 (UI responsive)
-[Main Thread] Heartbeat #22 (UI responsive)
-[Main Thread] Heartbeat #23 (UI responsive)
-[Main Thread] Heartbeat #24 (UI responsive)
-[Main Thread] Heartbeat #25 (UI responsive)
 [Main Thread] Heartbeat #26 (UI responsive)
-[Main Thread] Heartbeat #27 (UI responsive)
-[Main Thread] Heartbeat #28 (UI responsive)
-[Main Thread] Heartbeat #29 (UI responsive)
 [Main Thread] Worker result: 216816 primes found.
   [System] Actor AskTemp_MathIsolateWorker<NIL, 3> terminated (StoppedGracefully).
   [System] Actor MathIsolateWorker<NIL, 2> terminated (ForcefullyStopped(manual)).
+```
+
+### Polymorphic Stateful Isolate Actors (`ReplyTo<Msg, Res>` + `askAsync` / `request`)
+
+This example demonstrates a stateful isolate actor (`createHeavyMathActor`) that maintains internal state across messages (a computation cache and request counter) and handles a polymorphic `sealed class` protocol with different response types (`int`, `String`) as well as fire-and-forget commands (`ClearCache`):
+
+### Polymorphic Stateful Isolate Actors (`IsolateMessage<Msg>` + `askAsync` / `request`)
+
+This example demonstrates a stateful isolate actor (`createHeavyMathActor`) that maintains internal state across messages (a computation cache and request counter) and handles a polymorphic `sealed class` protocol with different response types (`int`, `String`) as well as fire-and-forget commands (`ClearCache`):
+
+* **Typed Isolate Protocol (`IsolateMessage<Msg>` + `castTo()`):** Implementing `IsolateMessage<Msg>` on the protocol lets `spawnInIsolate` automatically extract `replyTo` targets and rebind isolate bridge references via `copyWith(replyTo)` using `replyTo.castTo()`, keeping each request's `replyTo` strictly typed (`ActorRef<int>`, `ActorRef<String>`) with zero manual routing closures.
+* **Compile-Time Exhaustiveness:** Using a `sealed class` protocol ensures the Dart compiler verifies that every message subtype implements `IsolateMessage` and is handled inside the isolate actor's `switch` expression.
+* **Multiple Interaction Styles:** Demonstrates event-driven `system.request` callbacks, `Future`-based `system.askAsync` calls (serving cached results immediately without blocking the host event loop), and fire-and-forget `system.send` commands on the same isolate actor.
+
+```dart
+import 'dart:async';
+
+import 'package:actor_runtime/actors.dart';
+import 'package:actor_runtime/extensions/isolate_actor.dart';
+
+Future<void> main() async {
+  final system = ActorSystem(onLog: (log) => print('  $log'));
+
+  final mathActor = system.spawnInIsolate<HeavyMathMsg>(
+    'MathIsolateActor',
+    createHeavyMathActor,
+  );
+
+  final heartbeat = Timer.periodic(const Duration(milliseconds: 150), (t) {
+    print('[Main UI Thread] Heartbeat #${t.tick} (UI responsive)');
+  });
+
+  try {
+    // 1. Event-driven callback style (`system.request`) -> returns `int`
+    print('[Main] 1. Sending ComputePrimeCount via system.request...');
+    final firstDone = Completer<void>();
+    system.request<HeavyMathMsg, int>(
+      mathActor,
+      (replyTo) => ComputePrimeCount(3000000, replyTo),
+      timeout: const Duration(seconds: 5),
+      onDone: (primeCount) {
+        print('[Main]    -> Computed primes: $primeCount');
+        firstDone.complete();
+      },
+      onError: (error, _) {
+        print('[Main]    -> Error: $error');
+        firstDone.complete();
+      },
+    );
+    await firstDone.future;
+
+    // 2. Future/async style (`system.askAsync`) -> returns `int` (from cache)
+    print('[Main] 2. Sending same ComputePrimeCount via system.askAsync...');
+    final cachedCount = await system.askAsync<HeavyMathMsg, int>(
+      mathActor,
+      (replyTo) => ComputePrimeCount(3000000, replyTo),
+      timeout: const Duration(seconds: 5),
+    );
+    print('[Main]    -> Cached primes: $cachedCount');
+
+    // 3. Different response type (`String`) on the same isolate actor
+    print('[Main] 3. Querying GetCacheSummary via system.askAsync...');
+    final summary = await system.askAsync<HeavyMathMsg, String>(
+      mathActor,
+      GetCacheSummary.new,
+      timeout: const Duration(seconds: 5),
+    );
+    print('[Main]    -> Actor state summary: $summary');
+
+    // 4. Fire-and-forget (`system.send`) without replyTo
+    print('[Main] 4. Sending ClearCache via system.send...');
+    system.send(mathActor, ClearCache());
+
+    final afterClear = await system.askAsync<HeavyMathMsg, String>(
+      mathActor,
+      GetCacheSummary.new,
+      timeout: const Duration(seconds: 5),
+    );
+    print('[Main]    -> After reset: $afterClear');
+  } finally {
+    heartbeat.cancel();
+    system.stop(mathActor);
+    system.terminateAll();
+  }
+}
+
+/// Stateful actor running on a dedicated isolate.
+Behavior<HeavyMathMsg> createHeavyMathActor(
+  ActorContext<HeavyMathMsg> ctx, {
+  Map<int, int> cache = const <int, int>{},
+  int requestCount = 0,
+}) {
+  bool isPrime(int n) {
+    if (n < 2) return false;
+    for (var i = 2; i * i <= n; i++) {
+      if (n % i == 0) return false;
+    }
+    return true;
+  }
+
+  return Behavior<HeavyMathMsg>((msg) {
+    switch (msg) {
+      case ComputePrimeCount(:final maxNumber, :final replyTo):
+        final nextRequests = requestCount + 1;
+        final cached = cache[maxNumber];
+        if (cached != null) {
+          ctx.send(replyTo, cached);
+          return createHeavyMathActor(
+            ctx,
+            cache: cache,
+            requestCount: nextRequests,
+          );
+        }
+
+        var count = 0;
+        for (var i = 2; i <= maxNumber; i++) {
+          if (isPrime(i)) count++;
+        }
+
+        ctx.send(replyTo, count);
+        return createHeavyMathActor(
+          ctx,
+          cache: <int, int>{...cache, maxNumber: count},
+          requestCount: nextRequests,
+        );
+
+      case GetCacheSummary(:final replyTo):
+        final summary =
+            'totalRequests=$requestCount, cachedKeys=${cache.keys.toList()}';
+        ctx.send(replyTo, summary);
+        return Behavior.same();
+
+      case ClearCache():
+        ctx.system.log('[MathIsolateActor] Cache cleared.');
+        return createHeavyMathActor(
+          ctx,
+          cache: const <int, int>{},
+          requestCount: 0,
+        );
+    }
+  });
+}
+
+/// Fire-and-forget command (`tell`): resets actor state without a reply.
+final class ClearCache extends HeavyMathMsg {
+  @override
+  ActorRef<Object?>? get replyTo => null;
+
+  @override
+  ClearCache copyWith(ActorRef<Object?> replyTo) => this;
+}
+
+/// Request returning an [int] (number of primes).
+final class ComputePrimeCount extends HeavyMathMsg {
+  final int maxNumber;
+
+  @override
+  final ActorRef<int> replyTo;
+
+  ComputePrimeCount(this.maxNumber, this.replyTo);
+
+  @override
+  ComputePrimeCount copyWith(ActorRef<Object?> replyTo) =>
+      ComputePrimeCount(maxNumber, replyTo.castTo());
+}
+
+/// Request returning a [String] (human-readable cache summary).
+final class GetCacheSummary extends HeavyMathMsg {
+  @override
+  final ActorRef<String> replyTo;
+
+  GetCacheSummary(this.replyTo);
+
+  @override
+  GetCacheSummary copyWith(ActorRef<Object?> replyTo) =>
+      GetCacheSummary(replyTo.castTo());
+}
+
+sealed class HeavyMathMsg implements IsolateMessage<HeavyMathMsg> {}
+```
+
+Output:
+
+```txt
+[Main] 1. Sending ComputePrimeCount via system.request...
+[Main UI Thread] Heartbeat #1 (UI responsive)
+[Main UI Thread] Heartbeat #2 (UI responsive)
+[Main UI Thread] Heartbeat #3 (UI responsive)
+[Main UI Thread] Heartbeat #4 (UI responsive)
+[Main UI Thread] Heartbeat #5 (UI responsive)
+[Main UI Thread] Heartbeat #6 (UI responsive)
+[Main UI Thread] Heartbeat #7 (UI responsive)
+[Main UI Thread] Heartbeat #8 (UI responsive)
+[Main UI Thread] Heartbeat #9 (UI responsive)
+[Main UI Thread] Heartbeat #10 (UI responsive)
+[Main UI Thread] Heartbeat #11 (UI responsive)
+[Main UI Thread] Heartbeat #12 (UI responsive)
+[Main UI Thread] Heartbeat #13 (UI responsive)
+[Main UI Thread] Heartbeat #14 (UI responsive)
+[Main]    -> Computed primes: 216816
+  [System] Actor AskTemp_MathIsolateActor<NIL, 1> terminated (StoppedGracefully).
+[Main] 2. Sending same ComputePrimeCount via system.askAsync...
+[Main UI Thread] Heartbeat #15 (UI responsive)
+  [System] Actor AskTemp_MathIsolateActor<NIL, 2> terminated (StoppedGracefully).
+[Main]    -> Cached primes: 216816
+[Main] 3. Querying GetCacheSummary via system.askAsync...
+  [System] Actor AskTemp_MathIsolateActor<NIL, 3> terminated (StoppedGracefully).
+[Main]    -> Actor state summary: totalRequests=2, cachedKeys=[3000000]
+[Main] 4. Sending ClearCache via system.send...
+  [System] Actor AskTemp_MathIsolateActor<NIL, 4> terminated (StoppedGracefully).
+[Main]    -> After reset: totalRequests=0, cachedKeys=[]
+  [System] Actor MathIsolateActor<NIL, 0> terminated (ForcefullyStopped(manual)).
 ```
 
 ### Causal Audit & Event Diagrams (`CausalTracer` & Formatters)
