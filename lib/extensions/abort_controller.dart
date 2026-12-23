@@ -51,11 +51,12 @@ final class AbortSignal {
     return _exception != null;
   }
 
-  /// Registers a [listener] callback to run when this signal aborts, returning
-  /// a disposer function that unregisters the listener.
+  /// Registers a [listener] callback to run when this signal aborts, passing
+  /// the cancellation [Exception] as its argument and returning a disposer
+  /// function that unregisters the listener.
   ///
   /// If this signal is already aborted, [listener] is invoked synchronously
-  /// before returning a no-op disposer.
+  /// with the abort exception before returning a no-op disposer.
   ///
   /// **Listener contract:** [listener] executes synchronously during
   /// [AbortController.abort]. Keep it lightweight and non-throwing.
