@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.1 (2026-12-23)
+
+### Added
+
+- **FSM Invocation Timeouts:** Added `timeout` and `onTimeout` parameters to `FsmBehaviorLogic.invoke()`, allowing individual asynchronous invocations to abort and trigger custom timeout handling independently without affecting parallel invocations.
+- **Actor Context Scheduler:** Exposed `scheduler` directly on `ActorContext` (delegating to `ActorSystem.scheduler`) for deterministic scheduling in production and virtual time testing via `TestKit`.
+- **Argument Validation:** Added validation in `FsmBehaviorLogic.invoke()` throwing an `ArgumentError` when `timeout` is specified without `onTimeout` or when `timeout <= Duration.zero`.
+
+### Changed
+
+- **Examples:** Updated `example/session_fsm.dart` and `example/session_reactive_fsm.dart` to demonstrate `invoke()` timeouts and automatic timer cleanup on state exit instead of manual `Timer` management.
+
+### Fixed
+
+- **Per-Invocation Cancellation:** Isolated `AbortController` and `Timer` lifecycles per `invoke()` call so timing out one invocation no longer aborts sibling invocations in the same state.
+- **Synchronous Invocation Error Handling:** Wrapped invocation execution in `Future.sync()` inside `FsmBehaviorLogic.invoke()` to ensure synchronous throws cancel active timeout timers and trigger `onError`.
+
 ## 0.1.0
 
 * Initial release of the typed Actor Model library.

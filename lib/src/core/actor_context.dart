@@ -4,6 +4,7 @@ import 'actor_event.dart';
 import 'actor_ref.dart';
 import 'actor_system.dart';
 import 'behavior.dart';
+import 'scheduler.dart';
 import 'termination.dart';
 
 /// Execution context injected into an actor's factory upon creation.
@@ -22,6 +23,12 @@ final class ActorContext<Msg> {
   /// The causal [ActorEvent] currently being processed by this actor, if any.
   ActorEvent? get currentEvent {
     return system.currentEvent;
+  }
+
+  /// Underlying timer and task execution engine used for all asynchronous
+  /// message deliveries and idle watchdogs (defaults to [DefaultScheduler]).
+  Scheduler get scheduler {
+    return system.scheduler;
   }
 
   /// Schedules a single [message] to be delivered to [self] after [delay].

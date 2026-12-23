@@ -1,13 +1,13 @@
-# actor
+# actor_runtime
 
 Actor model library with typed behaviors and causal event tracking, inspired by Hewitt, Bishop, Steiger, Clinger, Baker, and Agha.
 
 ## Installation
 
-Add `actor` to your `pubspec.yaml`:
+Add `actor_runtime` to your `pubspec.yaml`:
 
 ```bash
-dart pub add actor
+dart pub add actor_runtime
 ```
 
 Import the core runtime:
@@ -74,7 +74,6 @@ The core library stays minimal by design, exposing clean hooks and context primi
 * `causal_tracer` & `causal_formatters`
 * `fsm` & `observable`
 * `isolate_actor` & `isolate_worker`
-* `supervision`
 * `test_kit`
 
 **Planned / possible patterns on top of the core:**
@@ -85,6 +84,7 @@ The core library stays minimal by design, exposing clean hooks and context primi
 * `remote`
 * `routers`
 * `saga`
+* `supervision`
 * `throttler`
 
 ## Examples
@@ -471,7 +471,7 @@ Client received -> ACK[user_42 #2]: update_status
 
 This example implements the exact same session workflow using `FsmBehaviorLogic` (materialized into a standard `Behavior` via `.toBehavior()`), replacing manual behavior swapping and timer tracking with structured state machine primitives:
 
-* **Explicit State Enum & Pattern Matching:** States are modeled via `SessionState` and handled cleanly with Dart record pattern matching (`switch ((state.value, message))`), including global transitions like `(_, Disconnect())`.
+* **Explicit State Enum & Pattern Matching:** States are modeled via `SessionState` and handled cleanly with Dart record pattern matching (`switch ((message, state.value))`), including global transitions like `(_, Disconnect())`.
 * **Declarative Transitions (`switchState`):** State changes trigger scoped `entry`, `action`, and `exit` hooks automatically without duplicating cleanup logic across message branches.
 * **State-Scoped Async Tasks (`invoke` & `AbortSignal`):** Both the authentication check and the inactivity watchdog run inside `invoke((signal) async { ... })`—meaning any pending async work or timer is automatically aborted and cleaned up the moment the actor leaves that state or stops.
 
@@ -479,21 +479,212 @@ This example implements the exact same session workflow using `FsmBehaviorLogic`
 import 'dart:async';
 
 import 'package:actor_runtime/actors.dart';
+import 'package:actor_runtime/extensions/abort_controller.dart';
+import 'package:actor_runtime/src/fsm/fsm.dart';
 import 'package:actor_runtime/src/fsm/fsm_behavior_logic.dart';
 
-// 1. States & Messages.
-enum SessionState { disconnected, connecting, authenticated }
+/// Demonstrates authoring an actor with [FsmBehaviorLogic] materialized via
+/// [FsmBehaviorLogic.toBehavior] for state-scoped lifecycle hooks and `invoke`.
+Future<void> main() async {
+  final system = ActorSystem(onLog: print);
+  final fsm = Fsm.spawn<SessionMsg, SessionData, SessionState>(
+    system,
+    'session_sm',
+    SessionStateMachine.new,
+  );
+
+  final finished = Completer<void>();
+  var step = 0;
+
+  fsm.state.listen((state) {
+    print(
+      '[Client] State: $state | userId: ${fsm.data.userId} | error: ${fsm.data.error}',
+    );
+
+    switch (state) {
+      case SessionState.connected:
+        fsm.send(Disconnect());
+        break;
+
+      case SessionState.disconnected:
+        step++;
+        if (step == 1) {
+          // Next step after disconnect: test SignUp timeout (600ms > 500ms)
+          _connectionTime = const Duration(milliseconds: 600);
+          fsm.send(SignUp('new_user_99', 'secret'));
+        } else {
+          if (!finished.isCompleted) {
+            finished.complete();
+          }
+        }
+        break;
+
+      default:
+        break;
+    }
+  });
+
+  // Start outside the listener while the machine is idle in `disconnected`
+  _connectionTime = const Duration(milliseconds: 100);
+  fsm.send(SignIn('user_41', '123'));
+  fsm.send(SignIn('user_41', '123')); // Ignored (Behavior.unhandled)
+
+  await finished.future;
+  system.terminateAll();
+}
+
+Duration _connectionTime = Duration(milliseconds: 500);
+
+Future<String> _fetch(String url, AbortSignal signal, String data) {
+  final c = Completer<String>();
+  final t = Timer(_connectionTime, () {
+    if (!c.isCompleted) {
+      c.complete(data);
+    }
+  });
+
+  signal.listen((e) {
+    t.cancel();
+    if (!c.isCompleted) {
+      c.completeError(e);
+    }
+  });
+
+  return c.future;
+}
+
+final class Cancel extends SessionMsg {}
+
+final class Disconnect extends SessionMsg {}
+
+class SessionData {
+  String? _error;
+  String? _userId;
+
+  String? get error => _error;
+  String? get userId => _userId;
+}
 
 sealed class SessionMsg {}
 
-final class Connect extends SessionMsg {
-  final String token;
-  Connect(this.token);
+enum SessionState { connected, disconnected, signingIn, signingUp }
+
+final class SessionStateMachine
+    extends FsmBehaviorLogic<SessionMsg, SessionData, SessionState> {
+  final SessionData _data = SessionData();
+
+  SessionStateMachine(ActorContext<SessionMsg> ctx)
+      : super(context: ctx, initialState: SessionState.disconnected);
+
+  @override
+  SessionData get data => _data;
+
+  String get _currentOperation =>
+      state.value == SessionState.signingIn ? 'signing in' : 'signing up';
+
+  bool get _isAuthenticating =>
+      state.value == SessionState.signingIn ||
+      state.value == SessionState.signingUp;
+
+  @override
+  void onStop() {
+    context.system.log('[SessionFSM] FSM stopped.');
+  }
+
+  @override
+  Behavior<SessionMsg> process(SessionMsg message) {
+    switch (message) {
+      case SignIn():
+        if (state.value != SessionState.disconnected) {
+          return Behavior.unhandled();
+        }
+        _startAuth(
+          targetState: SessionState.signingIn,
+          endpoint: 'sign-in',
+          userName: message.name,
+        );
+        break;
+
+      case SignUp():
+        if (state.value != SessionState.disconnected) {
+          return Behavior.unhandled();
+        }
+        _startAuth(
+          targetState: SessionState.signingUp,
+          endpoint: 'sign-up',
+          userName: message.name,
+        );
+        break;
+
+      case Cancel():
+        if (!_isAuthenticating) {
+          return Behavior.unhandled();
+        }
+        _data._error = 'Canceled while $_currentOperation.';
+        switchState(SessionState.disconnected);
+        break;
+
+      case Disconnect():
+        if (state.value != SessionState.connected) {
+          return Behavior.unhandled();
+        }
+        _data._userId = null;
+        _data._error = null;
+        switchState(SessionState.disconnected);
+        break;
+
+      case _AuthSucceeded():
+        if (!_isAuthenticating) {
+          return Behavior.unhandled();
+        }
+        _data._userId = message.userId;
+        _data._error = null; // Очищаем старую ошибку при успешном входе!
+        switchState(SessionState.connected);
+        break;
+
+      case _AuthFailed():
+        if (!_isAuthenticating) {
+          return Behavior.unhandled();
+        }
+        _data._error = 'Error while $_currentOperation: ${message.reason}';
+        switchState(SessionState.disconnected);
+        break;
+    }
+
+    return Behavior.same();
+  }
+
+  void _startAuth({
+    required SessionState targetState,
+    required String endpoint,
+    required String userName,
+  }) {
+    switchState(
+      targetState,
+      entry: () => _data._error = null,
+      action: () {
+        invoke(
+          (signal) => _fetch(endpoint, signal, userName),
+          timeout: const Duration(milliseconds: 500),
+          onDone: (userId) => sendToSelf(_AuthSucceeded(userId)),
+          onError: (error, _) => sendToSelf(_AuthFailed(error.toString())),
+          onTimeout: () => sendToSelf(_AuthFailed('Request timed out')),
+        );
+      },
+    );
+  }
 }
 
-final class _AuthSucceeded extends SessionMsg {
-  final String userId;
-  _AuthSucceeded(this.userId);
+final class SignIn extends SessionMsg {
+  final String name;
+  final String password;
+  SignIn(this.name, this.password);
+}
+
+final class SignUp extends SessionMsg {
+  final String name;
+  final String password;
+  SignUp(this.name, this.password);
 }
 
 final class _AuthFailed extends SessionMsg {
@@ -501,184 +692,23 @@ final class _AuthFailed extends SessionMsg {
   _AuthFailed(this.reason);
 }
 
-final class SendCommand extends SessionMsg {
-  final String payload;
-  final ActorRef<String> replyTo;
-  SendCommand(this.payload, {required this.replyTo});
-}
-
-final class _InactivityTimeout extends SessionMsg {}
-
-final class Disconnect extends SessionMsg {}
-
-// 2. FSM Behavior Logic (used directly as an internal actor Behavior).
-final class SessionFsmLogic
-    extends FsmBehaviorLogic<SessionMsg, String?, SessionState> {
-  String? _userId;
-  int _commandCount = 0;
-
-  SessionFsmLogic(ActorContext<SessionMsg> ctx)
-      : super(context: ctx, initialState: SessionState.disconnected);
-
-  @override
-  String? get data => _userId;
-
-  @override
-  void onStop() {
-    context.system.log('[SessionFSM] Socket closed (final user=$_userId).');
-  }
-
-  @override
-  Behavior<SessionMsg> process(SessionMsg message) {
-    switch ((message, state.value)) {
-      // Global transition valid from any state.
-      case (Disconnect(), _):
-        return Behavior.stopped();
-
-      // State: disconnected.
-      case (Connect(:final token), SessionState.disconnected):
-        _startConnecting(token);
-        return Behavior.same();
-
-      // State: connecting.
-      case (_AuthSucceeded(:final userId), SessionState.connecting):
-        _enterAuthenticated(userId);
-        return Behavior.same();
-
-      case (_AuthFailed(:final reason), SessionState.connecting):
-        context.system.log('[SessionFSM] Auth failed ($reason).');
-        switchState(SessionState.disconnected);
-        return Behavior.same();
-
-      // State: authenticated.
-      case (
-          SendCommand(:final payload, :final replyTo),
-          SessionState.authenticated
-        ):
-        _commandCount++;
-        context.send(replyTo, 'ACK[$_userId #$_commandCount]: $payload');
-        _enterAuthenticated(_userId!);
-        return Behavior.same();
-
-      case (_InactivityTimeout(), SessionState.authenticated):
-        context.system
-            .log('[SessionFSM] Idle timeout for $_userId. Disconnecting.');
-        _userId = null;
-        _commandCount = 0;
-        switchState(SessionState.disconnected);
-        return Behavior.same();
-
-      default:
-        return Behavior.unhandled();
-    }
-  }
-
-  void _startConnecting(String token) {
-    switchState(
-      SessionState.connecting,
-      entry: () =>
-          context.system.log('[SessionFSM] Connecting with token "$token"...'),
-      action: () {
-        // State-scoped async task: automatically aborted if state changes or actor stops.
-        invoke((signal) async {
-          await Future<void>.delayed(const Duration(milliseconds: 20));
-          if (signal.isAborted) return;
-
-          if (token == 'secret_token') {
-            sendToSelf(_AuthSucceeded('user_42'));
-          } else {
-            sendToSelf(_AuthFailed('invalid token'));
-          }
-        });
-      },
-    );
-  }
-
-  void _enterAuthenticated(String userId) {
-    switchState(
-      SessionState.authenticated,
-      entry: () {
-        _userId = userId;
-        context.system.log('[SessionFSM] Authenticated as $userId.');
-      },
-      action: () {
-        // Inactivity watchdog bound strictly to the lifetime of this state entry.
-        invoke((signal) async {
-          final timer = Timer(const Duration(milliseconds: 120), () {
-            if (!signal.isAborted) {
-              sendToSelf(_InactivityTimeout());
-            }
-          });
-          signal.listen(timer.cancel);
-        });
-      },
-      exit: () =>
-          context.system.log('[SessionFSM] Leaving authenticated state.'),
-    );
-  }
-}
-
-/// Demonstrates authoring an actor with [FsmBehaviorLogic] materialized via
-/// [FsmBehaviorLogic.toBehavior] for state-scoped lifecycle hooks and [invoke].
-Future<void> main() async {
-  final system = ActorSystem(onLog: print);
-
-  // Materialize FsmBehaviorLogic directly as a standard actor Behavior.
-  final session = system.spawn<SessionMsg>(
-    'session_fsm',
-    (ctx) => SessionFsmLogic(ctx).toBehavior(),
-  );
-
-  final client = system.spawn<String>('client', (_) {
-    return Behavior((reply) {
-      print('Client received -> $reply');
-      return Behavior.same();
-    });
-  });
-
-  // 1. Command before connecting -> unhandled.
-  system.send(session, SendCommand('ping', replyTo: client));
-  await Future<void>.delayed(const Duration(milliseconds: 40));
-
-  // 2. Invalid token -> returns to disconnected.
-  system.send(session, Connect('wrong_token'));
-  await Future<void>.delayed(const Duration(milliseconds: 60));
-
-  // 3. Valid token -> enters authenticated.
-  system.send(session, Connect('secret_token'));
-  await Future<void>.delayed(const Duration(milliseconds: 60));
-
-  // 4. Commands reset the state-scoped inactivity timer.
-  system.send(session, SendCommand('fetch_profile', replyTo: client));
-  await Future<void>.delayed(const Duration(milliseconds: 60));
-  system.send(session, SendCommand('update_status', replyTo: client));
-
-  // 5. Inactivity timeout fires -> transitions back to disconnected.
-  await Future<void>.delayed(const Duration(milliseconds: 160));
-
-  system.terminateAll();
+final class _AuthSucceeded extends SessionMsg {
+  final String userId;
+  _AuthSucceeded(this.userId);
 }
 ```
 
 Output:
 
 ```txt
-[Unhandled] SendCommand was not handled by session_fsm<NIL, 0> in its current state.
-[SessionFSM] Connecting with token "wrong_token"...
-[SessionFSM] Auth failed (invalid token).
-[SessionFSM] Connecting with token "secret_token"...
-[SessionFSM] Authenticated as user_42.
-[SessionFSM] Leaving authenticated state.
-[SessionFSM] Authenticated as user_42.
-Client received -> ACK[user_42 #1]: fetch_profile
-[SessionFSM] Leaving authenticated state.
-[SessionFSM] Authenticated as user_42.
-Client received -> ACK[user_42 #2]: update_status
-[SessionFSM] Idle timeout for user_42. Disconnecting.
-[SessionFSM] Leaving authenticated state.
-[System] Actor session_fsm<NIL, 0> terminated (ForcefullyStopped(manual)).
-[SessionFSM] Socket closed (final user=null).
-[System] Actor client<NIL, 1> terminated (ForcefullyStopped(manual)).
+[Client] State: SessionState.signingIn | userId: null | error: null
+[Unhandled] SignIn was not handled by session_sm<NIL, 0> in its current state.
+[Client] State: SessionState.connected | userId: user_41 | error: null
+[Client] State: SessionState.disconnected | userId: null | error: null
+[Client] State: SessionState.signingUp | userId: null | error: null
+[Client] State: SessionState.disconnected | userId: null | error: Error while signing up: Request timed out
+[System] Actor session_sm<NIL, 0> terminated (ForcefullyStopped(manual)).
+[SessionFSM] FSM stopped.
 ```
 
 ### Reactive State Machine Facade (`Fsm` + `Observable`)
@@ -693,60 +723,104 @@ Going one step further, the `Fsm` facade turns an actor into a standalone, react
 import 'dart:async';
 
 import 'package:actor_runtime/actors.dart';
-import 'package:actor_runtime/extensions/observable.dart';
+import 'package:actor_runtime/extensions/abort_controller.dart';
 import 'package:actor_runtime/src/fsm/fsm.dart';
 import 'package:actor_runtime/src/fsm/fsm_behavior_logic.dart';
 
-// 1. States, Reactive Data Model & Messages.
-enum SessionState { disconnected, connecting, authenticated }
+/// Demonstrates authoring an actor with [FsmBehaviorLogic] for state-scoped
+/// lifecycle hooks, `invoke`, cancellation, and timeouts.
+Future<void> main() async {
+  final system = ActorSystem(onLog: print);
+  final fsm = Fsm.spawn<SessionMsg, SessionData, SessionState>(
+    system,
+    'session_sm',
+    SessionStateMachine.new,
+  );
 
-final class SessionData {
-  final MutableObservable<String?> _userId = MutableObservable<String?>(null);
-  final MutableObservable<int> _commandCount = MutableObservable<int>(0);
-  final MutableObservable<String?> _lastError =
-      MutableObservable<String?>(null);
+  final finished = Completer<void>();
+  var step = 0;
 
-  Observable<String?> get userId => _userId;
-  Observable<int> get commandCount => _commandCount;
-  Observable<String?> get lastError => _lastError;
+  fsm.state.listen((state) {
+    print(
+      '[Client] State: $state | userId: ${fsm.data.userId} | error: ${fsm.data.error}',
+    );
 
-  void _setConnecting() {
-    _lastError.value = null;
-  }
+    switch (state) {
+      case SessionState.connected:
+        fsm.send(Disconnect());
+        break;
 
-  void _setAuthenticated(String user) {
-    _userId.value = user;
-    _commandCount.value = 0;
-    _lastError.value = null;
-  }
+      case SessionState.disconnected:
+        step++;
+        if (step == 1) {
+          // Next step after disconnect: test SignUp timeout (600ms > 500ms)
+          _connectionTime = const Duration(milliseconds: 600);
+          fsm.send(SignUp('new_user_99', 'secret'));
+        } else {
+          if (!finished.isCompleted) {
+            finished.complete();
+          }
+        }
+        break;
 
-  void _incrementCommands() {
-    _commandCount.value = _commandCount.value + 1;
-  }
+      default:
+        break;
+    }
+  });
 
-  void _setDisconnected([String? error]) {
-    _userId.value = null;
-    _commandCount.value = 0;
-    _lastError.value = error;
-  }
+  // Start outside the listener while the machine is idle in `disconnected`
+  _connectionTime = const Duration(milliseconds: 100);
+  fsm.send(SignIn('user_41', '123'));
+  fsm.send(SignIn('user_41', '123')); // Ignored (Behavior.unhandled)
 
-  void _dispose() {
-    _userId.dispose();
-    _commandCount.dispose();
-    _lastError.dispose();
-  }
+  await finished.future;
+  system.terminateAll();
+}
+
+Duration _connectionTime = const Duration(milliseconds: 500);
+
+Future<String> _fetch(String url, AbortSignal signal, String userId) {
+  final completer = Completer<String>();
+  final timer = Timer(_connectionTime, () {
+    if (!completer.isCompleted) {
+      completer.complete(userId);
+    }
+  });
+
+  signal.listen((reason) {
+    timer.cancel();
+    if (!completer.isCompleted) {
+      completer.completeError(reason);
+    }
+  });
+
+  return completer.future;
+}
+
+class SessionData {
+  String? _error;
+  String? _userId;
+
+  String? get error => _error;
+  String? get userId => _userId;
 }
 
 sealed class SessionMsg {}
 
-final class Connect extends SessionMsg {
-  final String token;
-  Connect(this.token);
+final class Cancel extends SessionMsg {}
+
+final class Disconnect extends SessionMsg {}
+
+final class SignIn extends SessionMsg {
+  final String name;
+  final String password;
+  SignIn(this.name, this.password);
 }
 
-final class _AuthSucceeded extends SessionMsg {
-  final String userId;
-  _AuthSucceeded(this.userId);
+final class SignUp extends SessionMsg {
+  final String name;
+  final String password;
+  SignUp(this.name, this.password);
 }
 
 final class _AuthFailed extends SessionMsg {
@@ -754,16 +828,13 @@ final class _AuthFailed extends SessionMsg {
   _AuthFailed(this.reason);
 }
 
-final class ExecuteCommand extends SessionMsg {
-  final String command;
-  ExecuteCommand(this.command);
+final class _AuthSucceeded extends SessionMsg {
+  final String userId;
+  _AuthSucceeded(this.userId);
 }
 
-final class _InactivityTimeout extends SessionMsg {}
+enum SessionState { connected, disconnected, signingIn, signingUp }
 
-final class Disconnect extends SessionMsg {}
-
-// 2. State Machine Logic.
 final class SessionStateMachine
     extends FsmBehaviorLogic<SessionMsg, SessionData, SessionState> {
   final SessionData _data = SessionData();
@@ -774,166 +845,114 @@ final class SessionStateMachine
   @override
   SessionData get data => _data;
 
+  bool get _isAuthenticating =>
+      state.value == SessionState.signingIn ||
+      state.value == SessionState.signingUp;
+
+  String get _currentOperation =>
+      state.value == SessionState.signingIn ? 'signing in' : 'signing up';
+
   @override
   void onStop() {
-    _data._dispose();
+    context.system.log('[SessionFSM] FSM stopped.');
   }
 
   @override
   Behavior<SessionMsg> process(SessionMsg message) {
-    switch ((message, state.value)) {
-      case (Disconnect(), _):
-        return Behavior.stopped();
-
-      case (Connect(:final token), SessionState.disconnected):
-        _connect(token);
-        return Behavior.same();
-
-      case (_AuthSucceeded(:final userId), SessionState.connecting):
-        _authenticate(userId);
-        return Behavior.same();
-
-      case (_AuthFailed(:final reason), SessionState.connecting):
-        switchState(
-          SessionState.disconnected,
-          entry: () => _data._setDisconnected(reason),
+    switch (message) {
+      case SignIn():
+        if (state.value != SessionState.disconnected) {
+          return Behavior.unhandled();
+        }
+        _startAuth(
+          targetState: SessionState.signingIn,
+          endpoint: 'sign-in',
+          userName: message.name,
         );
-        return Behavior.same();
+        break;
 
-      case (ExecuteCommand(:final command), SessionState.authenticated):
-        context.system.log(
-          '[SessionSM] Executing "$command" for ${_data.userId.value}',
+      case SignUp():
+        if (state.value != SessionState.disconnected) {
+          return Behavior.unhandled();
+        }
+        _startAuth(
+          targetState: SessionState.signingUp,
+          endpoint: 'sign-up',
+          userName: message.name,
         );
-        _data._incrementCommands();
-        _authenticate(_data.userId.value!);
-        return Behavior.same();
+        break;
 
-      case (_InactivityTimeout(), SessionState.authenticated):
-        switchState(
-          SessionState.disconnected,
-          entry: () =>
-              _data._setDisconnected('Session expired due to inactivity'),
-        );
-        return Behavior.same();
+      case Cancel():
+        if (!_isAuthenticating) {
+          return Behavior.unhandled();
+        }
+        _data._error = 'Canceled while $_currentOperation.';
+        switchState(SessionState.disconnected);
+        break;
 
-      default:
-        return Behavior.unhandled();
+      case Disconnect():
+        if (state.value != SessionState.connected) {
+          return Behavior.unhandled();
+        }
+        _data._userId = null;
+        _data._error = null;
+        switchState(SessionState.disconnected);
+        break;
+
+      case _AuthSucceeded():
+        if (!_isAuthenticating) {
+          return Behavior.unhandled();
+        }
+        _data._userId = message.userId;
+        _data._error = null;
+        switchState(SessionState.connected);
+        break;
+
+      case _AuthFailed():
+        if (!_isAuthenticating) {
+          return Behavior.unhandled();
+        }
+        _data._error = 'Error while $_currentOperation: ${message.reason}';
+        switchState(SessionState.disconnected);
+        break;
     }
+
+    return Behavior.same();
   }
 
-  void _connect(String token) {
+  void _startAuth({
+    required SessionState targetState,
+    required String endpoint,
+    required String userName,
+  }) {
     switchState(
-      SessionState.connecting,
-      entry: _data._setConnecting,
+      targetState,
+      entry: () => _data._error = null,
       action: () {
-        invoke<String>(
-          (signal) async {
-            await Future<void>.delayed(const Duration(milliseconds: 20));
-            signal.throwIfAborted();
-            if (token != 'secret_token') {
-              throw const FormatException('Invalid credentials');
-            }
-
-            return 'user_42';
-          },
+        invoke(
+          (signal) => _fetch(endpoint, signal, userName),
+          timeout: const Duration(milliseconds: 500),
           onDone: (userId) => sendToSelf(_AuthSucceeded(userId)),
           onError: (error, _) => sendToSelf(_AuthFailed(error.toString())),
+          onTimeout: () => sendToSelf(_AuthFailed('Request timed out')),
         );
       },
     );
   }
-
-  void _authenticate(String userId) {
-    switchState(
-      SessionState.authenticated,
-      entry: () {
-        if (_data.userId.value != userId) {
-          _data._setAuthenticated(userId);
-        }
-      },
-      action: () {
-        invoke((signal) async {
-          final timer = Timer(const Duration(milliseconds: 120), () {
-            if (!signal.isAborted) {
-              sendToSelf(_InactivityTimeout());
-            }
-          });
-          signal.listen(timer.cancel);
-        });
-      },
-    );
-  }
-}
-
-/// Demonstrates using the [Fsm] public facade as a reactive state machine with
-/// synchronous state inspection, state listeners, and nested [Observable] data.
-Future<void> main() async {
-  final system = ActorSystem(onLog: print);
-
-  // Spawn via Fsm facade instead of raw ActorSystem.spawn.
-  final fsm = Fsm.spawn<SessionMsg, SessionData, SessionState>(
-    system,
-    'session_sm',
-    SessionStateMachine.new,
-  );
-
-  // External UI / controller subscribes synchronously to state & data observables.
-  final unsubState = fsm.state.listen(
-    (s) => print('[UI] State changed -> $s (user=${fsm.data.userId.value})'),
-    fireImmediately: true,
-  );
-  final unsubCount = fsm.data.commandCount.listen(
-    (count) => print('[UI] Commands executed: $count'),
-  );
-  final unsubError = fsm.data.lastError.listen(
-    (err) {
-      if (err != null) print('[UI] Error banner: $err');
-    },
-  );
-
-  // 1. Failed login -> UI receives error banner & returns to disconnected.
-  fsm.send(Connect('wrong_token'));
-  await Future<void>.delayed(const Duration(milliseconds: 50));
-
-  // 2. Valid login -> UI transitions to authenticated.
-  fsm.send(Connect('secret_token'));
-  await Future<void>.delayed(const Duration(milliseconds: 50));
-
-  // 3. Execute commands -> reactive commandCount updates synchronously.
-  fsm.send(ExecuteCommand('load_dashboard'));
-  await Future<void>.delayed(const Duration(milliseconds: 40));
-  fsm.send(ExecuteCommand('save_settings'));
-
-  // 4. Wait for inactivity timeout -> UI transitions back to disconnected.
-  await Future<void>.delayed(const Duration(milliseconds: 150));
-
-  // Clean up UI subscriptions and stop the machine.
-  unsubState();
-  unsubCount();
-  unsubError();
-  fsm.stop();
-  await Future<void>.delayed(const Duration(milliseconds: 20));
-  system.terminateAll();
 }
 ```
 
 Output:
 
 ```txt
-[UI] State changed -> SessionState.disconnected (user=null)
-[UI] State changed -> SessionState.connecting (user=null)
-[UI] State changed -> SessionState.disconnected (user=null)
-[UI] Error banner: FormatException: Invalid credentials
-[UI] State changed -> SessionState.connecting (user=null)
-[UI] State changed -> SessionState.authenticated (user=null)
-[SessionSM] Executing "load_dashboard" for user_42
-[UI] Commands executed: 1
-[SessionSM] Executing "save_settings" for user_42
-[UI] Commands executed: 2
-[UI] State changed -> SessionState.disconnected (user=user_42)
-[UI] Commands executed: 0
-[UI] Error banner: Session expired due to inactivity
+[Client] State: SessionState.signingIn | userId: null | error: null
+[Unhandled] SignIn was not handled by session_sm<NIL, 0> in its current state.
+[Client] State: SessionState.connected | userId: user_41 | error: null
+[Client] State: SessionState.disconnected | userId: null | error: null
+[Client] State: SessionState.signingUp | userId: null | error: null
+[Client] State: SessionState.disconnected | userId: null | error: Error while signing up: Request timed out
 [System] Actor session_sm<NIL, 0> terminated (ForcefullyStopped(manual)).
+[SessionFSM] FSM stopped.
 ```
 
 ### Offloading CPU-Bound Work to Isolates (`spawnInIsolate` vs `IsolateWorker`)
@@ -1079,15 +1098,12 @@ Output:
 
 ```txt
 --- Full Actor Bridge (spawnInIsolate + request) ---
-[Main Thread] Heartbeat #1 (UI responsive)
-[Main Thread] Heartbeat #3 (UI responsive)
-[Main Thread] Heartbeat #4 (UI responsive)
-[Main Thread] Heartbeat #5 (UI responsive)
-[Main Thread] Heartbeat #6 (UI responsive)
-[Main Thread] Heartbeat #7 (UI responsive)
-[Main Thread] Heartbeat #8 (UI responsive)
-[Main Thread] Heartbeat #9 (UI responsive)
-[Main Thread] Heartbeat #17 (UI responsive)
+[Main Thread] Heartbeat #22 (UI responsive)
+[Main Thread] Heartbeat #23 (UI responsive)
+[Main Thread] Heartbeat #24 (UI responsive)
+[Main Thread] Heartbeat #25 (UI responsive)
+[Main Thread] Heartbeat #27 (UI responsive)
+[Main Thread] Heartbeat #28 (UI responsive)
 [Main Thread] Heartbeat #29 (UI responsive)
 [Main Thread] Actor result: 216816 primes found.
   [System] Actor AskTemp_MathIsolateActor<NIL, 1> terminated (StoppedGracefully).
@@ -1096,12 +1112,7 @@ Output:
 --- IsolateWorker Facade (spawnIsolateWorker + execute) ---
 [Main Thread] Heartbeat #1 (UI responsive)
 [Main Thread] Heartbeat #2 (UI responsive)
-[Main Thread] Heartbeat #3 (UI responsive)
-[Main Thread] Heartbeat #4 (UI responsive)
-[Main Thread] Heartbeat #5 (UI responsive)
-[Main Thread] Heartbeat #6 (UI responsive)
-[Main Thread] Heartbeat #7 (UI responsive)
-[Main Thread] Heartbeat #28 (UI responsive)
+[Main Thread] Heartbeat #25 (UI responsive)
 [Main Thread] Worker result: 216816 primes found.
   [System] Actor AskTemp_MathIsolateWorker<NIL, 3> terminated (StoppedGracefully).
   [System] Actor MathIsolateWorker<NIL, 2> terminated (ForcefullyStopped(manual)).

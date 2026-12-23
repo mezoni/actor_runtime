@@ -12,6 +12,36 @@ import 'package:test/test.dart';
 
 enum _TestState { idle, loading, ready, failed }
 
+final class _StartParallelLoad extends _TestMsg {
+  final Completer<String> fastTask;
+  final Completer<String> slowTask;
+  final Duration fastTimeout;
+  final Duration slowTimeout;
+
+  _StartParallelLoad({
+    required this.fastTask,
+    required this.slowTask,
+    required this.fastTimeout,
+    required this.slowTimeout,
+  });
+}
+
+final class _StartLoad extends _TestMsg {
+  final bool shouldFailInAction;
+  final Completer<String>? externalTask;
+  final bool ignoreErrors;
+  final Duration? timeout;
+  final bool omitOnTimeout;
+
+  _StartLoad({
+    this.shouldFailInAction = false,
+    this.externalTask,
+    this.ignoreErrors = false,
+    this.timeout,
+    this.omitOnTimeout = false,
+  });
+}
+
 final class _TestData {
   final MutableObservable<String> status = MutableObservable<String>('empty');
 
@@ -21,18 +51,6 @@ final class _TestData {
 }
 
 sealed class _TestMsg {}
-
-final class _StartLoad extends _TestMsg {
-  final bool shouldFailInAction;
-  final Completer<String>? externalTask;
-  final bool ignoreErrors;
-
-  _StartLoad({
-    this.shouldFailInAction = false,
-    this.externalTask,
-    this.ignoreErrors = false,
-  });
-}
 
 final class _LoadSucceeded extends _TestMsg {
   final String payload;
@@ -81,6 +99,8 @@ final class _TestFsmLogic
           :final shouldFailInAction,
           :final externalTask,
           :final ignoreErrors,
+          :final timeout,
+          :final omitOnTimeout,
         ):
         switchState(
           _TestState.loading,
@@ -98,14 +118,14 @@ final class _TestFsmLogic
               (signal) {
                 observedSignals.add(signal);
                 if (externalTask != null) {
-                  signal.listen(() {
+                  signal.listen((e) {
                     lifecycleTrace.add('loading:invokeAborted');
                   });
                   return externalTask.future;
                 }
 
                 final completer = Completer<String>();
-                signal.listen(() {
+                signal.listen((e) {
                   lifecycleTrace.add('loading:invokeAborted');
                   if (!completer.isCompleted) {
                     completer.completeError(const AbortException());
@@ -113,6 +133,7 @@ final class _TestFsmLogic
                 });
                 return completer.future;
               },
+              timeout: timeout,
               onDone: (value) {
                 lifecycleTrace.add('loading:onDone');
                 sendToSelf(_LoadSucceeded(value));
@@ -122,6 +143,12 @@ final class _TestFsmLogic
                   : (error, _) {
                       lifecycleTrace.add('loading:onError');
                       sendToSelf(_LoadFailed(error.toString()));
+                    },
+              onTimeout: (timeout == null || omitOnTimeout)
+                  ? null
+                  : () {
+                      lifecycleTrace.add('loading:onTimeout');
+                      sendToSelf(_LoadFailed('timeout'));
                     },
             );
           },
@@ -177,6 +204,43 @@ final class _TestFsmLogic
           entry: () {
             switchState(_TestState.idle);
           },
+        );
+        return Behavior.same();
+
+      case _StartParallelLoad(
+          :final fastTask,
+          :final slowTask,
+          :final fastTimeout,
+          :final slowTimeout,
+        ):
+        switchState(
+          _TestState.loading,
+          entry: () => lifecycleTrace.add('loading:entry'),
+          action: () {
+            invoke<String>(
+              (signal) {
+                signal.listen((_) => lifecycleTrace.add('slow:aborted'));
+                return slowTask.future;
+              },
+              timeout: slowTimeout,
+              onDone: (_) => lifecycleTrace.add('slow:onDone'),
+              onTimeout: () => lifecycleTrace.add('slow:onTimeout'),
+            );
+
+            invoke<String>(
+              (signal) {
+                signal.listen((_) => lifecycleTrace.add('fast:aborted'));
+                return fastTask.future;
+              },
+              timeout: fastTimeout,
+              onDone: (value) {
+                lifecycleTrace.add('fast:onDone');
+                sendToSelf(_LoadSucceeded(value));
+              },
+              onTimeout: () => lifecycleTrace.add('fast:onTimeout'),
+            );
+          },
+          exit: () => lifecycleTrace.add('loading:exit'),
         );
         return Behavior.same();
     }
@@ -474,6 +538,200 @@ void main() {
         'fsm:onStop',
       ]);
       expect(stateStreamClosed, isTrue);
+    });
+
+    test('invokes onTimeout, aborts signal, and ignores late completion',
+        () async {
+      final trace = <String>[];
+      final task = Completer<String>();
+      final fsm = Fsm.spawn<_TestMsg, _TestData, _TestState>(
+        kit.system,
+        'timeout_fsm',
+        (ctx) => _TestFsmLogic(context: ctx, lifecycleTrace: trace),
+      );
+
+      fsm.send(_StartLoad(
+        externalTask: task,
+        timeout: const Duration(milliseconds: 30),
+      ));
+      kit.flush();
+
+      // Wait for the timeout timer to fire
+      kit.advanceTime(const Duration(milliseconds: 50));
+      kit.flush();
+
+      expect(fsm.state.value, _TestState.failed);
+      expect(fsm.data.status.value, 'timeout');
+      expect(trace, [
+        'loading:entry',
+        'loading:action',
+        'loading:invokeAborted',
+        'loading:onTimeout',
+        'loading:exit',
+        'failed:entry',
+      ]);
+
+      // Late completion after timeout must be ignored
+      task.complete('late payload');
+      await Future<void>.delayed(Duration.zero);
+      kit.flush();
+
+      expect(fsm.state.value, _TestState.failed);
+      expect(trace, [
+        'loading:entry',
+        'loading:action',
+        'loading:invokeAborted',
+        'loading:onTimeout',
+        'loading:exit',
+        'failed:entry',
+      ]);
+    });
+
+    test('cancels timeout timer when invocation completes in time', () async {
+      final trace = <String>[];
+      final task = Completer<String>();
+      final fsm = Fsm.spawn<_TestMsg, _TestData, _TestState>(
+        kit.system,
+        'in_time_fsm',
+        (ctx) => _TestFsmLogic(context: ctx, lifecycleTrace: trace),
+      );
+
+      fsm.send(_StartLoad(
+        externalTask: task,
+        timeout: const Duration(milliseconds: 50),
+      ));
+      kit.flush();
+
+      // Complete task before the 50ms timeout
+      task.complete('fast payload');
+      await Future<void>.delayed(Duration.zero);
+      kit.flush();
+
+      expect(fsm.state.value, _TestState.ready);
+      expect(fsm.data.status.value, 'fast payload');
+
+      // Wait past the original timeout; onTimeout must not fire
+      kit.advanceTime(const Duration(milliseconds: 70));
+      kit.flush();
+
+      expect(fsm.state.value, _TestState.ready);
+      expect(trace, [
+        'loading:entry',
+        'loading:action',
+        'loading:onDone',
+        'loading:invokeAborted',
+        'loading:exit',
+        'ready:entry',
+      ]);
+    });
+
+    test('cancels timeout timer when state exits manually before timeout',
+        () async {
+      final trace = <String>[];
+      final task = Completer<String>();
+      final fsm = Fsm.spawn<_TestMsg, _TestData, _TestState>(
+        kit.system,
+        'cancel_before_timeout_fsm',
+        (ctx) => _TestFsmLogic(context: ctx, lifecycleTrace: trace),
+      );
+
+      fsm.send(_StartLoad(
+        externalTask: task,
+        timeout: const Duration(milliseconds: 50),
+      ));
+      kit.flush();
+
+      // Cancel loading manually before timeout
+      fsm.send(_CancelLoad());
+      kit.flush();
+
+      expect(fsm.state.value, _TestState.idle);
+
+      // Wait past the original timeout; timer must have been canceled on exit
+      kit.advanceTime(const Duration(milliseconds: 70));
+      kit.flush();
+
+      expect(fsm.state.value, _TestState.idle);
+      expect(trace, [
+        'loading:entry',
+        'loading:action',
+        'loading:invokeAborted',
+        'loading:exit',
+        'idle:entry',
+      ]);
+    });
+
+    test('throws ArgumentError when timeout is specified without onTimeout',
+        () {
+      final probe = kit.createProbe<_TestMsg>('watcher');
+      final fsm = Fsm.spawn<_TestMsg, _TestData, _TestState>(
+        kit.system,
+        'invalid_timeout_fsm',
+        (ctx) => _TestFsmLogic(context: ctx, lifecycleTrace: []),
+      );
+
+      probe.watch(fsm.actor);
+      kit.flush();
+
+      fsm.send(_StartLoad(
+        timeout: const Duration(milliseconds: 50),
+        omitOnTimeout: true,
+      ));
+      kit.flush();
+
+      final reason = probe.expectTerminated(fsm.actor);
+      expect(
+        reason,
+        isA<Crashed>().having((r) => r.error, 'error', isArgumentError),
+      );
+    });
+
+    test('handles multiple parallel invocations with independent timeouts',
+        () async {
+      final trace = <String>[];
+      final slowTask = Completer<String>();
+      final fastTask = Completer<String>();
+      final fsm = Fsm.spawn<_TestMsg, _TestData, _TestState>(
+        kit.system,
+        'parallel_timeout_fsm',
+        (ctx) => _TestFsmLogic(context: ctx, lifecycleTrace: trace),
+      );
+
+      fsm.send(_StartParallelLoad(
+        slowTask: slowTask,
+        fastTask: fastTask,
+        slowTimeout: const Duration(milliseconds: 30),
+        fastTimeout: const Duration(milliseconds: 120),
+      ));
+      kit.flush();
+
+      // Wait for slowTask to time out (30ms), while fastTask (120ms) is still active
+      kit.advanceTime(const Duration(milliseconds: 50));
+      kit.flush();
+
+      expect(fsm.state.value, _TestState.loading);
+      expect(trace, [
+        'loading:entry',
+        'slow:aborted',
+        'slow:onTimeout',
+      ]);
+
+      // Complete fastTask before its 120ms timeout
+      fastTask.complete('parallel_ok');
+      await Future<void>.delayed(Duration.zero);
+      kit.flush();
+
+      expect(fsm.state.value, _TestState.ready);
+      expect(fsm.data.status.value, 'parallel_ok');
+      expect(trace, [
+        'loading:entry',
+        'slow:aborted',
+        'slow:onTimeout',
+        'fast:onDone',
+        'fast:aborted',
+        'loading:exit',
+        'ready:entry',
+      ]);
     });
   });
 }

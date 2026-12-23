@@ -70,8 +70,8 @@ void main() {
       final controller = AbortController();
       final calls = <String>[];
 
-      controller.signal.listen(() => calls.add('first'));
-      controller.signal.listen(() => calls.add('second'));
+      controller.signal.listen((e) => calls.add('first'));
+      controller.signal.listen((e) => calls.add('second'));
 
       controller.abort();
       controller.abort();
@@ -83,7 +83,7 @@ void main() {
       final controller = AbortController();
       var called = false;
 
-      final dispose = controller.signal.listen(() => called = true);
+      final dispose = controller.signal.listen((e) => called = true);
       dispose();
 
       controller.abort();
@@ -97,7 +97,8 @@ void main() {
       controller.abort();
 
       var invokedImmediately = false;
-      final dispose = controller.signal.listen(() => invokedImmediately = true);
+      final dispose =
+          controller.signal.listen((e) => invokedImmediately = true);
 
       expect(invokedImmediately, isTrue);
       expect(dispose, returnsNormally);
@@ -105,7 +106,7 @@ void main() {
 
     test('propagates exception thrown by a listener', () {
       final controller = AbortController();
-      controller.signal.listen(() => throw StateError('listener bug'));
+      controller.signal.listen((e) => throw StateError('listener bug'));
 
       expect(controller.abort, throwsStateError);
       expect(controller.signal.isAborted, isTrue);

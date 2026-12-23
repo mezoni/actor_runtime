@@ -41,7 +41,7 @@ final class AbortException implements Exception {
 final class AbortSignal {
   Exception? _exception;
 
-  final List<void Function()> _listeners = [];
+  final List<void Function(Exception exception)> _listeners = [];
 
   AbortSignal._();
 
@@ -59,9 +59,10 @@ final class AbortSignal {
   ///
   /// **Listener contract:** [listener] executes synchronously during
   /// [AbortController.abort]. Keep it lightweight and non-throwing.
-  void Function() listen(void Function() listener) {
-    if (_exception != null) {
-      listener();
+  void Function() listen(void Function(Exception exception) listener) {
+    final exception = _exception;
+    if (exception != null) {
+      listener(exception);
       return _noop;
     }
 
@@ -95,7 +96,7 @@ final class AbortSignal {
     final listeners = _listeners.toList(growable: false);
     _listeners.clear();
     for (var i = 0; i < listeners.length; i++) {
-      listeners[i]();
+      listeners[i](exception);
     }
   }
 

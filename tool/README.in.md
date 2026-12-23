@@ -1,13 +1,13 @@
-# actor
+# actor_runtime
 
 Actor model library with typed behaviors and causal event tracking, inspired by Hewitt, Bishop, Steiger, Clinger, Baker, and Agha.
 
 ## Installation
 
-Add `actor` to your `pubspec.yaml`:
+Add `actor_runtime` to your `pubspec.yaml`:
 
 ```bash
-dart pub add actor
+dart pub add actor_runtime
 ```
 
 Import the core runtime:
@@ -74,7 +74,6 @@ The core library stays minimal by design, exposing clean hooks and context primi
 * `causal_tracer` & `causal_formatters`
 * `fsm` & `observable`
 * `isolate_actor` & `isolate_worker`
-* `supervision`
 * `test_kit`
 
 **Planned / possible patterns on top of the core:**
@@ -85,6 +84,7 @@ The core library stays minimal by design, exposing clean hooks and context primi
 * `remote`
 * `routers`
 * `saga`
+* `supervision`
 * `throttler`
 
 ## Examples
@@ -114,7 +114,7 @@ This example models a multi-phase client session (`disconnected` -> `connecting`
 
 This example implements the exact same session workflow using `FsmBehaviorLogic` (materialized into a standard `Behavior` via `.toBehavior()`), replacing manual behavior swapping and timer tracking with structured state machine primitives:
 
-* **Explicit State Enum & Pattern Matching:** States are modeled via `SessionState` and handled cleanly with Dart record pattern matching (`switch ((state.value, message))`), including global transitions like `(_, Disconnect())`.
+* **Explicit State Enum & Pattern Matching:** States are modeled via `SessionState` and handled cleanly with Dart record pattern matching (`switch ((message, state.value))`), including global transitions like `(_, Disconnect())`.
 * **Declarative Transitions (`switchState`):** State changes trigger scoped `entry`, `action`, and `exit` hooks automatically without duplicating cleanup logic across message branches.
 * **State-Scoped Async Tasks (`invoke` & `AbortSignal`):** Both the authentication check and the inactivity watchdog run inside `invoke((signal) async { ... })`—meaning any pending async work or timer is automatically aborted and cleaned up the moment the actor leaves that state or stops.
 

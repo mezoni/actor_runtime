@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import '../../actors.dart';
 import '../../extensions/abort_controller.dart';
 import '../../extensions/observable.dart';
@@ -28,17 +30,107 @@ abstract class FsmBehaviorLogic<Msg, Data, State> {
   /// The starting state of the machine before the first message is processed.
   final State initialState;
 
-  final MutableObservable<State> _state;
-
-  AbortController _abortController = AbortController();
+  final List<AbortController> _abortControllers = [];
 
   final List<Future<void>> _invocations = [];
 
-  void Function()? _onStateExit;
+  final List<Timer> _invocationTimers = [];
 
   bool _isInvokeAllowed = false;
 
   bool _isProcessed = false;
+
+  void Function()? _onStateExit;
+
+  final MutableObservable<State> _state;
+
+  void _cancelInvocations() {
+    for (var i = 0; i < _invocationTimers.length; i++) {
+      _invocationTimers[i].cancel();
+    }
+
+    _invocationTimers.clear();
+    for (var i = 0; i < _abortControllers.length; i++) {
+      _abortControllers[i].abort();
+    }
+
+    _abortControllers.clear();
+    _invocations.clear();
+  }
+
+  /// Starts [invocation] and binds it to the lifetime of the current state.
+  ///
+  /// May only be called inside the `action` callback of [switchState].
+  /// All registered invocations receive an abort signal via [AbortSignal] when
+  /// leaving the state or when the actor terminates.
+  ///
+  /// If the state is still active when [invocation] completes, invokes [onDone]
+  /// with the resolved value or [onError] if an error occurred. If [onError] is
+  /// omitted, any error is silently ignored.
+  ///
+  /// **Callback contract:** [onDone] and [onError] execute asynchronously
+  /// outside `process(message)`. Do not call [switchState] directly inside
+  /// them—dispatch a message via [sendToSelf] instead.
+  void invoke<T>(
+    Future<T> Function(AbortSignal signal) invocation, {
+    Duration? timeout,
+    void Function(T value)? onDone,
+    void Function(Object error, StackTrace stackTrace)? onError,
+    void Function()? onTimeout,
+  }) {
+    if (!_isInvokeAllowed) {
+      throw StateError(
+        'invoke() can only be called inside the action callback of switchState().',
+      );
+    }
+
+    if (timeout != null && onTimeout == null) {
+      throw ArgumentError.value(
+        onTimeout,
+        'onTimeout',
+        'onTimeout must be provided when timeout is specified.',
+      );
+    }
+
+    final controller = AbortController();
+    final signal = controller.signal;
+    _abortControllers.add(controller);
+
+    Timer? timer;
+    if (timeout != null) {
+      final scheduler = context.scheduler;
+      timer = scheduler.schedule(timeout, () {
+        if (signal.isAborted || _isStopped) {
+          return;
+        }
+
+        controller.abort();
+        onTimeout?.call();
+      });
+      _invocationTimers.add(timer);
+    }
+
+    final future = invocation(signal).then<void>(
+      (value) {
+        timer?.cancel();
+        if (signal.isAborted || _isStopped) {
+          return;
+        }
+
+        onDone?.call(value);
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        timer?.cancel();
+        if (signal.isAborted || _isStopped) {
+          return;
+        }
+
+        onError?.call(error, stackTrace);
+      },
+    );
+
+    _invocations.add(future);
+  }
 
   bool _isStopped = false;
 
@@ -66,49 +158,6 @@ abstract class FsmBehaviorLogic<Msg, Data, State> {
     return _state;
   }
 
-  /// Starts [invocation] and binds it to the lifetime of the current state.
-  ///
-  /// May only be called inside the `action` callback of [switchState].
-  /// All registered invocations receive an abort signal via [AbortSignal] when
-  /// leaving the state or when the actor terminates.
-  ///
-  /// If the state is still active when [invocation] completes, invokes [onDone]
-  /// with the resolved value or [onError] if an error occurred. If [onError] is
-  /// omitted, any error is silently ignored.
-  ///
-  /// **Callback contract:** [onDone] and [onError] execute asynchronously
-  /// outside `process(message)`. Do not call [switchState] directly inside
-  /// them—dispatch a message via [sendToSelf] instead.
-  void invoke<T>(
-    Future<T> Function(AbortSignal signal) invocation, {
-    void Function(T value)? onDone,
-    void Function(Object error, StackTrace stackTrace)? onError,
-  }) {
-    if (!_isInvokeAllowed) {
-      throw StateError(
-        'invoke() can only be called inside the action callback of switchState().',
-      );
-    }
-
-    final signal = _abortController.signal;
-    final future = invocation(signal).then<void>(
-      (value) {
-        if (signal.isAborted || _isStopped) {
-          return;
-        }
-        onDone?.call(value);
-      },
-      onError: (Object error, StackTrace stackTrace) {
-        if (signal.isAborted || _isStopped) {
-          return;
-        }
-        onError?.call(error, stackTrace);
-      },
-    );
-
-    _invocations.add(future);
-  }
-
   /// Optional lifecycle hook invoked once when the actor terminates, after
   /// active invocations are aborted and the current state's `exit` callback
   /// has run.
@@ -132,6 +181,7 @@ abstract class FsmBehaviorLogic<Msg, Data, State> {
     if (_isStopped) {
       return;
     }
+
     context.send(self, message, delay: delay);
   }
 
@@ -177,15 +227,12 @@ abstract class FsmBehaviorLogic<Msg, Data, State> {
       final previousExit = _onStateExit;
       _onStateExit = null;
       previousExit?.call();
-
       _onStateExit = exit;
       _state.value = state;
-
       entry?.call();
       if (action != null) {
         _isInvokeAllowed = true;
         try {
-          _abortController = AbortController();
           action();
         } finally {
           _isInvokeAllowed = false;
@@ -203,15 +250,6 @@ abstract class FsmBehaviorLogic<Msg, Data, State> {
   /// state resources on termination.
   Behavior<Msg> toBehavior() {
     return Behavior(_process, onStop: _onStop);
-  }
-
-  void _cancelInvocations() {
-    _abortController.abort();
-    if (_invocations.isEmpty) {
-      return;
-    }
-
-    _invocations.clear();
   }
 
   void _onStop() {
