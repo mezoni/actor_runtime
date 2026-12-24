@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.1.4 (2026-12-24)
+
+### Changed
+
+- **Refactored Request-Reply Example (`example/request_reply.dart`):** Replaced manual `correlationId` and `pendingOrders` tracking maps with `RequestMessage<AirlineMsg>` and `ActorContext.ask`, decoupling `AirlineMsg` from `OrderMsg` and adding built-in timeout and failure handling.
+- **Updated Request-Reply Documentation (`README.md`):** Updated the Request-Reply section to reflect `RequestMessage` location transparency and scoped `ctx.ask` usage.
+- **Actor Event Bus (`ActorEventBus`):** Added a typed Pub-Sub event bus supporting exact type matching, subtype hierarchies (`matchSubtypes`), named topics, and automatic DeathWatch cleanup when subscribers terminate or unsubscribe.
+- **Event Bus Examples (`example/event_bus.dart` & `example/event_bus_lifecycle.dart`):** Added examples demonstrating domain event routing and automatic subscription cleanup for UI/screen-scoped actors.
+- **Event Bus Test Suite (`test/event_bus_test.dart`):** Added unit tests covering type/topic routing, reentrant unsubscription, dead-subscriber handling, and idempotent cleanup.
+- **Actor Circuit Breaker (`CircuitBreaker`):** Added a 3-state (`closed` -> `open` -> `halfOpen`) circuit breaker extension supporting both CPS (`execute`) and `Future`-based (`executeAsync`) execution, deterministic scheduler clock cooldown tracking (`Scheduler.now`), manual resets, and state change callbacks.
+- **Deterministic Scheduler Clock (`Scheduler.now` & `ActorSystem.now`):** Exposed monotonic elapsed time (`Duration get now`) on `Scheduler` and `ActorSystem` so time-dependent behaviors and cooldowns stay deterministic across production and `VirtualTimeScheduler` environments.
+- **Circuit Breaker Example & Tests (`example/circuit_breaker.dart` & `test/circuit_breaker_test.dart`):** Added a runnable payment gateway example and lifecycle tests covering threshold tripping, fast-fail cooldowns, half-open trial concurrency, and stale timer cancellation.
+- **Actor Throttler (`spawnThrottler`):** Added a fixed-window rate-limiting proxy (`ActorSystem.spawnThrottler` and `ActorContext.spawnThrottler`) that forwards up to `maxMessages` per `perDuration`, buffers bursts up to `bufferCapacity`, supports configurable overflow policies (`dropNew`, `dropOldest`, `throwError`), and automatically stops and cancels pending timers when the target actor terminates.
+- **Throttler Example & Tests (`example/throttler.dart` & `test/throttler_test.dart`):** Added a push-notification rate-limiter example and lifecycle tests covering burst pacing, overflow eviction policies, dead-target handling, and clean timer disposal.
+- **Actor Supervision & Backoff Restarts (`spawnSupervised`):** Added transparent proxy-supervision (`ActorSystem.spawnSupervised` and `ActorContext.spawnSupervised`) preserving a stable `ActorRef<Msg>` across child restarts with four strategies: `StopStrategy`, `EscalateStrategy`, `RestartStrategy` (with deterministic sliding-window rate limits via `Scheduler.now`), and `BackoffRestartStrategy` (exponential backoff with jitter, bounded `StashBuffer` replay during restart delays, and automatic timer cancellation on disposal).
+- **Supervision Test Suite (`test/supervision_test.dart`):** Added lifecycle and regression tests covering immediate restarts, exponential backoff with message stashing, stale backoff reset cancellation, multi-tier crash escalation, sliding-window rate limits, and clean timer disposal.
+- **Actor Routers & Worker Pools (`spawnPool` & `spawnGroup`):** Added routing actors (`ActorSystem.spawnPool`, `ActorSystem.spawnGroup`, and `ActorContext` equivalents) with `RoundRobinRouting`, `RandomRouting`, `BroadcastRouting`, and `ConsistentHashRouting`, automatic worker respawn on crash (`restartCrashedWorkers`), DeathWatch group pruning, and configurable `EmptyPoolPolicy` (`stopRouter` or `dropMessages`).
+- **Router Example & Tests (`example/routers.dart` & `test/routers_test.dart`):** Added a sharded order-pool and broadcast-group example along with unit tests covering all routing strategies, worker crash recovery, duplicate routee pruning, and empty-pool policies.
+- **Event Sourcing & Persistence (`createEventSourcedBehavior` & `spawnEventSourced`):** Added deterministic event-sourced actor behaviors (`ActorSystem.spawnEventSourced`, `ActorContext.spawnEventSourced`, and `createEventSourcedBehavior`) with declarative `Effect` commands (`persist`, `persistAll`, `none`, `stop`), interval-based `StateSnapshot` checkpointing, `EventJournal` / `InMemoryEventJournal` storage contracts, monotonic `Scheduler.now` timestamps, and automatic causal `ActorEvent` audit metadata.
+- **Persistence Example & Tests (`example/persistence.dart` & `test/persistence_test.dart`):** Added a self-healing bank account example combining Event Sourcing with Supervision, along with unit tests covering causal audit logs, snapshot recovery across crashes, batch `persistAll` snapshot intervals, and graceful `Effect.stop` lifecycle hooks.
+
 ## 0.1.3 (2026-12-24)
 
 ### Added

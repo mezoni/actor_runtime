@@ -1,9 +1,15 @@
 import 'actor_context.dart';
 
+String defaultChildName(String baseName, int generation) =>
+    '$baseName-$generation';
+
 /// Type-erased alias for a [Behavior] accepting any message type.
 typedef AnyBehavior = Behavior<Object?>;
 
 typedef BehaviorFactory<Msg> = Behavior<Msg> Function(ActorContext<Msg> ctx);
+
+/// Customizes the name assigned to a spawned child actor incarnation.
+typedef ChildNameBuilder = String Function(String baseName, int generation);
 
 /// Defines how an actor reacts to an incoming message of type [Msg] and
 /// determines its next state transition.

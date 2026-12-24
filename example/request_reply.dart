@@ -3,18 +3,31 @@ import 'dart:async';
 import 'package:actor_runtime/actors.dart';
 
 // 1. Message protocols.
-sealed class AirlineMsg {}
+
+sealed class AirlineMsg implements RequestMessage<AirlineMsg> {}
 
 final class CheckSeatsRequest extends AirlineMsg {
-  final String correlationId;
   final String flightNumber;
-  final ActorRef<OrderMsg> replyTo;
+
+  @override
+  final ActorRef<SeatsAvailabilityReply> replyTo;
 
   CheckSeatsRequest({
-    required this.correlationId,
     required this.flightNumber,
     required this.replyTo,
   });
+
+  @override
+  CheckSeatsRequest withReplyTo(ActorRef<Object?> replyTo) => CheckSeatsRequest(
+        flightNumber: flightNumber,
+        replyTo: replyTo.castTo(),
+      );
+}
+
+final class SeatsAvailabilityReply {
+  final bool available;
+
+  const SeatsAvailabilityReply({required this.available});
 }
 
 sealed class OrderMsg {}
@@ -26,13 +39,27 @@ final class CreateOrder extends OrderMsg {
   CreateOrder({required this.orderId, required this.flightNumber});
 }
 
-final class SeatsAvailabilityReply extends OrderMsg {
-  final String correlationId;
+final class _OrderChecked extends OrderMsg {
+  final String orderId;
+  final String flightNumber;
   final bool available;
 
-  SeatsAvailabilityReply({
-    required this.correlationId,
+  _OrderChecked({
+    required this.orderId,
+    required this.flightNumber,
     required this.available,
+  });
+}
+
+final class _OrderCheckFailed extends OrderMsg {
+  final String orderId;
+  final String flightNumber;
+  final Object error;
+
+  _OrderCheckFailed({
+    required this.orderId,
+    required this.flightNumber,
+    required this.error,
   });
 }
 
@@ -44,24 +71,14 @@ Behavior<AirlineMsg> airlineBehavior(
 ) {
   return Behavior((msg) {
     switch (msg) {
-      case CheckSeatsRequest(
-          :final correlationId,
-          :final flightNumber,
-          :final replyTo,
-        ):
+      case CheckSeatsRequest(:final flightNumber, :final replyTo):
         final seats = seatsByFlight[flightNumber] ?? 0;
         final available = seats > 0;
         ctx.system.log(
-          '[Airline] Flight $flightNumber ($correlationId): seats=$seats -> available=$available',
+          '[Airline] Flight $flightNumber: seats=$seats -> available=$available',
         );
 
-        ctx.send(
-          replyTo,
-          SeatsAvailabilityReply(
-            correlationId: correlationId,
-            available: available,
-          ),
-        );
+        ctx.send(replyTo, SeatsAvailabilityReply(available: available));
 
         if (available) {
           final updatedSeats = Map<String, int>.of(seatsByFlight)
@@ -73,57 +90,54 @@ Behavior<AirlineMsg> airlineBehavior(
   });
 }
 
-/// Order service behavior tracking in-flight requests in an immutable map
-/// keyed by `correlationId`.
+/// Order service behavior delegating seat checks via `ctx.ask` without
+/// manual `correlationId` or in-flight tracking maps.
 Behavior<OrderMsg> orderServiceBehavior(
   ActorContext<OrderMsg> ctx, {
   required ActorRef<AirlineMsg> airline,
-  Map<String, String> pendingOrders = const {},
 }) {
   return Behavior((msg) {
     switch (msg) {
       case CreateOrder(:final orderId, :final flightNumber):
-        final correlationId = 'req-$orderId';
         ctx.system
-            .log('[Orders] Checking flight $flightNumber ($correlationId)...');
+            .log('[Orders] Checking flight $flightNumber for $orderId...');
 
-        ctx.send(
-          airline,
-          CheckSeatsRequest(
-            correlationId: correlationId,
+        ctx.ask<AirlineMsg, SeatsAvailabilityReply>(
+          target: airline,
+          timeout: const Duration(seconds: 2),
+          messageBuilder: (replyTo) => CheckSeatsRequest(
             flightNumber: flightNumber,
-            replyTo: ctx.self,
+            replyTo: replyTo,
+          ),
+          onSuccess: (reply) => _OrderChecked(
+            orderId: orderId,
+            flightNumber: flightNumber,
+            available: reply.available,
+          ),
+          onError: (error, _) => _OrderCheckFailed(
+            orderId: orderId,
+            flightNumber: flightNumber,
+            error: error,
           ),
         );
+        return Behavior.same();
 
-        return orderServiceBehavior(
-          ctx,
-          airline: airline,
-          pendingOrders: {...pendingOrders, correlationId: flightNumber},
-        );
-
-      case SeatsAvailabilityReply(:final correlationId, :final available):
-        final flight = pendingOrders[correlationId];
-        if (flight == null) {
-          return Behavior.ignored();
-        }
-
+      case _OrderChecked(:final orderId, :final flightNumber, :final available):
         final status = available ? 'CONFIRMED' : 'REJECTED (no seats)';
-        ctx.system.log('[Orders] Order $correlationId for $flight -> $status');
+        ctx.system.log('[Orders] Order $orderId for $flightNumber -> $status');
+        return Behavior.same();
 
-        final updated = Map<String, String>.of(pendingOrders)
-          ..remove(correlationId);
-        return orderServiceBehavior(
-          ctx,
-          airline: airline,
-          pendingOrders: updated,
+      case _OrderCheckFailed(:final orderId, :final flightNumber, :final error):
+        ctx.system.log(
+          '[Orders] Order $orderId for $flightNumber -> FAILED ($error)',
         );
+        return Behavior.same();
     }
   });
 }
 
-/// Demonstrates the Request-Reply pattern using `replyTo` and `correlationId`
-/// between two functional actors.
+/// Demonstrates the Request-Reply pattern using `RequestMessage` and
+/// `ActorContext.ask` between two functional actors.
 Future<void> main() async {
   final system = ActorSystem(onLog: print);
 

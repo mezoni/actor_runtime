@@ -6,7 +6,7 @@ import 'package:test/test.dart';
 void main() {
   group('DefaultScheduler', () {
     test('executes callback after specified delay', () async {
-      const scheduler = DefaultScheduler();
+      final scheduler = DefaultScheduler();
       final completer = Completer<void>();
 
       final timer = scheduler.schedule(
@@ -20,7 +20,7 @@ void main() {
     });
 
     test('cancel prevents pending callback from executing', () async {
-      const scheduler = DefaultScheduler();
+      final scheduler = DefaultScheduler();
       var called = false;
 
       final timer = scheduler.schedule(

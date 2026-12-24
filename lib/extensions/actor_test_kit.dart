@@ -94,6 +94,8 @@ class ActorTestKit {
 class JitterScheduler implements Scheduler {
   final Random _random;
 
+  final Stopwatch _stopwatch = Stopwatch()..start();
+
   /// Upper bound in milliseconds for random latency added to each scheduled
   /// delivery.
   final int maxJitterMs;
@@ -101,6 +103,9 @@ class JitterScheduler implements Scheduler {
   /// Creates a [JitterScheduler] with optional [maxJitterMs] and deterministic
   /// PRNG [seed].
   JitterScheduler({this.maxJitterMs = 30, int? seed}) : _random = Random(seed);
+
+  @override
+  Duration get now => _stopwatch.elapsed;
 
   @override
   Timer schedule(Duration delay, void Function() callback) {

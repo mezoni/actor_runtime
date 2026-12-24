@@ -2,6 +2,30 @@
 
 Actor model library with typed behaviors and causal event tracking, inspired by Hewitt, Bishop, Steiger, Clinger, Baker, and Agha.
 
+- [actor\_runtime](#actor_runtime)
+  - [Installation](#installation)
+  - [About this software](#about-this-software)
+  - [Core Architecture \& Philosophy](#core-architecture--philosophy)
+    - [Actor Lifecycle \& Execution (`ActorCell`)](#actor-lifecycle--execution-actorcell)
+    - [Causal Event Model](#causal-event-model)
+    - [Internal System Services](#internal-system-services)
+    - [Built for Extensibility](#built-for-extensibility)
+  - [Examples](#examples)
+    - [Request-Reply with `RequestMessage` and `ActorContext.ask`](#request-reply-with-requestmessage-and-actorcontextask)
+    - [Session Lifecycle: Functional Behavior Style](#session-lifecycle-functional-behavior-style)
+    - [Session Lifecycle: Declarative FSM (`FsmBehaviorLogic`)](#session-lifecycle-declarative-fsm-fsmbehaviorlogic)
+    - [Reactive State Machine Facade (`Fsm` + `Observable`)](#reactive-state-machine-facade-fsm--observable)
+    - [Offloading CPU-Bound Work to Isolates (`spawnInIsolate` vs `IsolateWorker`)](#offloading-cpu-bound-work-to-isolates-spawninisolate-vs-isolateworker)
+    - [Polymorphic Stateful Isolate Actors (`IsolateMessage<Msg>` + `askAsync` / `request`)](#polymorphic-stateful-isolate-actors-isolatemessagemsg--askasync--request)
+    - [Hard Cancellation \& Managed Lifecycle (`IsolateWorker` vs `compute()`)](#hard-cancellation--managed-lifecycle-isolateworker-vs-compute)
+    - [Causal Audit \& Event Diagrams (`CausalTracer` \& Formatters)](#causal-audit--event-diagrams-causaltracer--formatters)
+    - [Pub-Sub Event Bus (`ActorEventBus`)](#pub-sub-event-bus-actoreventbus)
+    - [Circuit Breaker (`CircuitBreaker`)](#circuit-breaker-circuitbreaker)
+    - [Rate Limiting \& Throttling (`spawnThrottler`)](#rate-limiting--throttling-spawnthrottler)
+    - [Supervision \& Fault Tolerance (`spawnSupervised`)](#supervision--fault-tolerance-spawnsupervised)
+    - [Routers \& Worker Pools (`spawnPool` \& `spawnGroup`)](#routers--worker-pools-spawnpool--spawngroup)
+    - [Event Sourcing \& Persistence (`spawnEventSourced`)](#event-sourcing--persistence-spawneventsourced)
+
 ## Installation
 
 Add `actor_runtime` to your `pubspec.yaml`:
@@ -20,22 +44,22 @@ import 'package:actor_runtime/actors.dart';
 
 This library is the result of close engineering collaboration between human architects and AI assistants. While core architectural vision, domain modeling, API design, and final verification are driven by the developers, AI tools were systematically integrated into the development workflow to elevate code quality and reliability:
 
-* **Architectural Stress-Testing:** Evaluating edge cases in concurrency, lifecycle transitions, and failure recovery.
-* **Formal Verification & Modeling:** Cross-checking state machine invariants, causal event semantics, and supervision semantics.
-* **From Theory to Implementation:** Translating formal actor semantics and conceptual specifications into idiomatic, production-ready Dart code.
-* **Algorithmic & Runtime Optimization:** Refining internal data structures, mailbox scheduling, and causal graph traversal for minimal overhead and higher throughput.
-* **Comprehensive Test Generation:** Expanding unit and integration test coverage across asynchronous scenarios and race conditions.
-* **Documentation & API Refinement:** Polishing public interfaces, naming consistency, and technical specifications.
+- **Architectural Stress-Testing:** Evaluating edge cases in concurrency, lifecycle transitions, and failure recovery.
+- **Formal Verification & Modeling:** Cross-checking state machine invariants, causal event semantics, and supervision semantics.
+- **From Theory to Implementation:** Translating formal actor semantics and conceptual specifications into idiomatic, production-ready Dart code.
+- **Algorithmic & Runtime Optimization:** Refining internal data structures, mailbox scheduling, and causal graph traversal for minimal overhead and higher throughput.
+- **Comprehensive Test Generation:** Expanding unit and integration test coverage across asynchronous scenarios and race conditions.
+- **Documentation & API Refinement:** Polishing public interfaces, naming consistency, and technical specifications.
 
 ## Core Architecture & Philosophy
 
 The library provides a pragmatic, type-safe implementation of the Actor Model tailored for Dart's asynchronous execution model.
 
-* **Independent & Lightweight Actor Systems:** Everything lives and executes inside an `ActorSystem`. Systems are completely self-contained and lightweight - you can spin up as many independent actor systems as needed within a single application or test suite without global state collisions.
-* **Behavior-Driven Design:** Actors are not defined by mutable classes, but by declarative, strongly typed `Behavior<Msg>` descriptions. A behavior defines how an actor reacts to incoming immutable messages and can dynamically transition to a new behavior (`become`) for subsequent messages.
-* **Location-Transparent References:** An actor is exposed externally only as a strongly typed `ActorRef<Msg>`- an immutable, lightweight address containing no business logic. Interaction happens strictly via asynchronous message passing.
-* **Contextual Bridge:** During message processing, an actor receives an `ActorContext<Msg>`. It acts as a dedicated, per-actor bridge to the underlying `ActorSystem`, exposing core primitives (`spawn`, `watch`, `send`, `ask`, `stop`, `scheduleSelf`, etc.) while delegating actual execution and scheduling back to the system.
-* **Unified Request-Reply Contract:** Alongside standard messaging (`send`), the core library provides a strongly typed request-reply contract (`RequestMessage<Msg>` and `NoReplyRequest<Msg>`) that unifies `ask` and `request` interactions for heterogeneous computing—independent of physical actor location (local, isolate, or remote).
+- **Independent & Lightweight Actor Systems:** Everything lives and executes inside an `ActorSystem`. Systems are completely self-contained and lightweight - you can spin up as many independent actor systems as needed within a single application or test suite without global state collisions.
+- **Behavior-Driven Design:** Actors are not defined by mutable classes, but by declarative, strongly typed `Behavior<Msg>` descriptions. A behavior defines how an actor reacts to incoming immutable messages and can dynamically transition to a new behavior (`become`) for subsequent messages.
+- **Location-Transparent References:** An actor is exposed externally only as a strongly typed `ActorRef<Msg>`- an immutable, lightweight address containing no business logic. Interaction happens strictly via asynchronous message passing.
+- **Contextual Bridge:** During message processing, an actor receives an `ActorContext<Msg>`. It acts as a dedicated, per-actor bridge to the underlying `ActorSystem`, exposing core primitives (`spawn`, `watch`, `send`, `ask`, `stop`, `scheduleSelf`, etc.) while delegating actual execution and scheduling back to the system.
+- **Unified Request-Reply Contract:** Alongside standard messaging (`send`), the core library provides a strongly typed request-reply contract (`RequestMessage<Msg>` and `NoReplyRequest<Msg>`) that unifies `ask` and `request` interactions for heterogeneous computing—independent of physical actor location (local, isolate, or remote).
 
 ### Actor Lifecycle & Execution (`ActorCell`)
 
@@ -61,9 +85,9 @@ Tracking both the causal activator (`A`) and local precursor (`P`) allows recons
 
 The `ActorSystem` kernel delegates cross-cutting runtime responsibilities to dedicated internal services:
 
-* **`ActorLifecycleService`:** Manages actor creation, hierarchical parent-child registration, graceful shutdowns, and restart cycles.
-* **`DeathWatchService`:** Tracks lifecycle subscriptions (`watch`) and dispatches termination signals (`ActorTerminated`) when watched actors stop.
-* **`EventDispatcherService`:** Coordinates mailbox scheduling, message routing, dead-letter handling, and emission of causal `ActorEvent` records.
+- **`ActorLifecycleService`:** Manages actor creation, hierarchical parent-child registration, graceful shutdowns, and restart cycles.
+- **`DeathWatchService`:** Tracks lifecycle subscriptions (`watch`) and dispatches termination signals (`ActorTerminated`) when watched actors stop.
+- **`EventDispatcherService`:** Coordinates mailbox scheduling, message routing, dead-letter handling, and emission of causal `ActorEvent` records.
 
 ### Built for Extensibility
 
@@ -71,43 +95,43 @@ The core library stays minimal by design, exposing clean hooks and context primi
 
 **Included extensions:**
 
-* `abort_controller`
-* `causal_tracer` & `causal_formatters`
-* `fsm` & `observable`
-* `isolate_actor` & `isolate_worker`
-* `test_kit`
+- `abort_controller`
+- `causal_tracer` & `causal_formatters`
+- `event_bus`
+- `fsm` & `observable`
+- `isolate_actor` & `isolate_worker`
+- `test_kit`
 
 **Planned / possible patterns on top of the core:**
 
-* `circuit_breaker`
-* `event_bus`
-* `persistence`
-* `remote`
-* `routers`
-* `saga`
-* `supervision`
-* `throttler`
+- `circuit_breaker`
+- `persistence`
+- `remote`
+- `routers`
+- `saga`
+- `supervision`
+- `throttler`
 
 ## Examples
 
-### Request-Reply with `replyTo` and Correlation ID
+### Request-Reply with `RequestMessage` and `ActorContext.ask`
 
 This example demonstrates asynchronous request-reply communication between two functional actors (`airline_service` and `order_service`). Following the classical actor axioms, actors do not store mutable fields—instead, each message handler transforms incoming data and designates the next `Behavior` to process subsequent messages:
 
-* **Typed Protocols:** Messages are modeled as `sealed` class hierarchies (`AirlineMsg` and `OrderMsg`) for exhaustive pattern matching.
-* **Explicit Reply Address (`replyTo`):** `CheckSeatsRequest` carries `ctx.self` so the airline actor knows where to send the response without tight coupling.
-* **Correlation Tracking (`correlationId`):** Because responses arrive asynchronously and potentially out of order, `order_service` tracks in-flight requests in an immutable map keyed by `correlationId`.
-* **Behavior Designation (`become`):** Rather than mutating internal fields, each actor handles a message by transforming its parameters and returning a new `Behavior` instance (or `Behavior.same()` when no change is needed).
+- **Typed Protocols & Location Transparency (`RequestMessage`):** Messages are modeled as `sealed` class hierarchies (`AirlineMsg` and `OrderMsg`) for exhaustive pattern matching. `AirlineMsg` implements `RequestMessage<AirlineMsg>`, allowing replies to be routed seamlessly whether `airline_service` runs locally or in a separate isolate.
+- **Scoped Ask Pattern (`ctx.ask`):** Rather than manually tracking `correlationId` maps or coupling `AirlineMsg` to `OrderMsg`, `order_service` uses `ctx.ask` to spawn a short-lived child responder per request. Each request's context (`orderId`, `flightNumber`) is safely captured in the mapper callbacks (`onSuccess` / `onError`), with built-in timeout and target-termination handling.
+- **Behavior Designation (`become`):** Rather than mutating internal fields, each actor handles a message by transforming its parameters and returning a new `Behavior` instance (or `Behavior.same()` when no change is needed).
 
 {{example:example/request_reply.dart}}
+
 
 ### Session Lifecycle: Functional Behavior Style
 
 This example models a multi-phase client session (`disconnected` -> `connecting` -> `authenticated`) using core functional `Behavior` functions (see the next example for the same workflow implemented declaratively with `FsmBehaviorLogic`):
 
-* **Behavior-per-Phase:** Each session phase is represented by a dedicated `Behavior` factory (`disconnectedState`, `connectingState`, `authenticatedState`) that handles only the messages valid for that phase and returns `Behavior.unhandled()` for others.
-* **Ephemeral Child Workers:** During authentication, the actor spawns a short-lived `auth_worker` child actor that validates the token, replies to `ctx.self`, and stops (`Behavior.stopped()`).
-* **Lifecycle Hooks (`onExit` & `onStop`):** Entering `authenticatedState` schedules a self-addressed `_InactivityTimeout` timer (`ctx.scheduleSelf`), which is automatically canceled in `onExit` whenever the behavior is replaced, while `onStop` handles final cleanup on termination.
+- **Behavior-per-Phase:** Each session phase is represented by a dedicated `Behavior` factory (`disconnectedState`, `connectingState`, `authenticatedState`) that handles only the messages valid for that phase and returns `Behavior.unhandled()` for others.
+- **Ephemeral Child Workers:** During authentication, the actor spawns a short-lived `auth_worker` child actor that validates the token, replies to `ctx.self`, and stops (`Behavior.stopped()`).
+- **Lifecycle Hooks (`onExit` & `onStop`):** Entering `authenticatedState` schedules a self-addressed `_InactivityTimeout` timer (`ctx.scheduleSelf`), which is automatically canceled in `onExit` whenever the behavior is replaced, while `onStop` handles final cleanup on termination.
 
 {{example:example/session_functional.dart}}
 
@@ -115,9 +139,9 @@ This example models a multi-phase client session (`disconnected` -> `connecting`
 
 This example implements the exact same session workflow using `FsmBehaviorLogic` (materialized into a standard `Behavior` via `.toBehavior()`), replacing manual behavior swapping and timer tracking with structured state machine primitives:
 
-* **Explicit State Enum & Pattern Matching:** States are modeled via `SessionState` and handled cleanly with Dart record pattern matching (`switch ((message, state.value))`), including global transitions like `(_, Disconnect())`.
-* **Declarative Transitions (`switchState`):** State changes trigger scoped `entry`, `action`, and `exit` hooks automatically without duplicating cleanup logic across message branches.
-* **State-Scoped Async Tasks (`invoke` & `AbortSignal`):** Both the authentication check and the inactivity watchdog run inside `invoke((signal) async { ... })`—meaning any pending async work or timer is automatically aborted and cleaned up the moment the actor leaves that state or stops.
+- **Explicit State Enum & Pattern Matching:** States are modeled via `SessionState` and handled cleanly with Dart record pattern matching (`switch ((message, state.value))`), including global transitions like `(_, Disconnect())`.
+- **Declarative Transitions (`switchState`):** State changes trigger scoped `entry`, `action`, and `exit` hooks automatically without duplicating cleanup logic across message branches.
+- **State-Scoped Async Tasks (`invoke` & `AbortSignal`):** Both the authentication check and the inactivity watchdog run inside `invoke((signal) async { ... })`—meaning any pending async work or timer is automatically aborted and cleaned up the moment the actor leaves that state or stops.
 
 {{example:example/session_fsm.dart}}
 
@@ -125,9 +149,9 @@ This example implements the exact same session workflow using `FsmBehaviorLogic`
 
 Going one step further, the `Fsm` facade turns an actor into a standalone, reactive state machine (`Fsm.spawn`) ideal for UI layers and application controllers—no `replyTo` boilerplate or intermediate client actors required:
 
-* **High-Level `Fsm` Facade:** Instead of dealing with raw `ActorRef` addresses, callers interact with a dedicated `Fsm` handle exposing `fsm.send(...)`, `fsm.stop()`, and direct synchronous access to `fsm.state` and `fsm.data`.
-* **Reactive `Observable` Model:** Both the machine's current state (`fsm.state`) and fine-grained fields inside `SessionData` (`userId`, `commandCount`, `lastError`) are `Observable` values that notify UI listeners synchronously upon transitions.
-* **State-Bound Async Tasks (`invoke`):** Executes async work inside a state and maps its result (`onDone`) or failure (`onError`) to self-sent messages; if the state changes or the machine stops, `signal` is triggered and neither `onDone` nor `onError` will execute.
+- **High-Level `Fsm` Facade:** Instead of dealing with raw `ActorRef` addresses, callers interact with a dedicated `Fsm` handle exposing `fsm.send(...)`, `fsm.stop()`, and direct synchronous access to `fsm.state` and `fsm.data`.
+- **Reactive `Observable` Model:** Both the machine's current state (`fsm.state`) and fine-grained fields inside `SessionData` (`userId`, `commandCount`, `lastError`) are `Observable` values that notify UI listeners synchronously upon transitions.
+- **State-Bound Async Tasks (`invoke`):** Executes async work inside a state and maps its result (`onDone`) or failure (`onError`) to self-sent messages; if the state changes or the machine stops, `signal` is triggered and neither `onDone` nor `onError` will execute.
 
 {{example:example/session_reactive_fsm.dart}}
 
@@ -135,9 +159,9 @@ Going one step further, the `Fsm` facade turns an actor into a standalone, react
 
 This example executes the same CPU-intensive prime-counting computation (`countPrimes`) inside a dedicated `Isolate` while keeping the main isolate's event loop responsive (`Heartbeat` ticks smoothly), contrasting the two isolation levels:
 
-* **Full Actor Bridge (`spawnInIsolate` + `request`):** Spawns a full `Behavior` inside the isolate. Because an actor inside the isolate cannot route messages directly to arbitrary `ActorRef` addresses belonging to the host `ActorSystem`, `extractReplyTo` and `replaceReplyTo` bind a per-request `ReceivePort` on the host to a local `bridgeRef` inside the isolate.
-* **Event-Driven Worker Facade (`spawnIsolateWorker` + `execute`):** Built directly on top of `spawnInIsolate`, this facade hides `ActorRef`, message envelopes, and `replyTo` wiring behind a reusable worker handle that delivers results or errors via `onDone` and `onError` callbacks.
-* **Immediate Handle & Startup Buffering:** `spawnInIsolate` immediately returns an `ActorRef` and `spawnIsolateWorker` immediately returns an `IsolateWorker` (no `await` required) while the backing `Isolate` boots in the background; any messages sent in the meantime are buffered and flushed once the isolate signals readiness.
+- **Full Actor Bridge (`spawnInIsolate` + `request`):** Spawns a full `Behavior` inside the isolate. Because an actor inside the isolate cannot route messages directly to arbitrary `ActorRef` addresses belonging to the host `ActorSystem`, `extractReplyTo` and `replaceReplyTo` bind a per-request `ReceivePort` on the host to a local `bridgeRef` inside the isolate.
+- **Event-Driven Worker Facade (`spawnIsolateWorker` + `execute`):** Built directly on top of `spawnInIsolate`, this facade hides `ActorRef`, message envelopes, and `replyTo` wiring behind a reusable worker handle that delivers results or errors via `onDone` and `onError` callbacks.
+- **Immediate Handle & Startup Buffering:** `spawnInIsolate` immediately returns an `ActorRef` and `spawnIsolateWorker` immediately returns an `IsolateWorker` (no `await` required) while the backing `Isolate` boots in the background; any messages sent in the meantime are buffered and flushed once the isolate signals readiness.
 
 {{example:example/isolate_example.dart}}
 
@@ -145,9 +169,9 @@ This example executes the same CPU-intensive prime-counting computation (`countP
 
 This example demonstrates a stateful isolate actor (`createHeavyMathActor`) that maintains internal state across messages (a computation cache and request counter) and handles a polymorphic `sealed class` protocol with different response types (`int`, `String`) as well as fire-and-forget commands (`ClearCache`):
 
-* **Typed Isolate Protocol (`IsolateMessage<Msg>` + `castTo()`):** Implementing `IsolateMessage<Msg>` on the protocol lets `spawnInIsolate` automatically extract `replyTo` targets and rebind isolate bridge references via `copyWith(replyTo)` using `replyTo.castTo()`, keeping each request's `replyTo` strictly typed (`ActorRef<int>`, `ActorRef<String>`) with zero manual routing closures.
-* **Compile-Time Exhaustiveness:** Using a `sealed class` protocol ensures the Dart compiler verifies that every message subtype implements `IsolateMessage` and is handled inside the isolate actor's `switch` expression.
-* **Multiple Interaction Styles:** Demonstrates event-driven `system.request` callbacks, `Future`-based `system.askAsync` calls (serving cached results immediately without blocking the host event loop), and fire-and-forget `system.send` commands on the same isolate actor.
+- **Typed Isolate Protocol (`IsolateMessage<Msg>` + `castTo()`):** Implementing `IsolateMessage<Msg>` on the protocol lets `spawnInIsolate` automatically extract `replyTo` targets and rebind isolate bridge references via `copyWith(replyTo)` using `replyTo.castTo()`, keeping each request's `replyTo` strictly typed (`ActorRef<int>`, `ActorRef<String>`) with zero manual routing closures.
+- **Compile-Time Exhaustiveness:** Using a `sealed class` protocol ensures the Dart compiler verifies that every message subtype implements `IsolateMessage` and is handled inside the isolate actor's `switch` expression.
+- **Multiple Interaction Styles:** Demonstrates event-driven `system.request` callbacks, `Future`-based `system.askAsync` calls (serving cached results immediately without blocking the host event loop), and fire-and-forget `system.send` commands on the same isolate actor.
 
 {{example:example/isolate_polymorphic_actor.dart}}
 
@@ -155,8 +179,8 @@ This example demonstrates a stateful isolate actor (`createHeavyMathActor`) that
 
 This example runs two sequential 5-step synchronous computations (`_steppedComputation`, 2000 ms total) and triggers an `AbortController` signal at 1000 ms, highlighting the key operational difference between one-shot isolate helpers and a managed `IsolateWorker`:
 
-* **Unstoppable One-Shot Execution (`Isolate.run()` / `compute()`):** Once started, the caller holds only a `Future` with no handle to the underlying `Isolate`. Triggering `AbortSignal` cannot terminate the background thread—it keeps burning CPU through all 5 steps until completion.
-* **Immediate Hard Termination (`IsolateWorker` + `worker.stop()`):** Because `IsolateWorker` is backed by a supervised `ActorRef` inside `ActorSystem`, wiring `signal.listen` to `worker.stop()` immediately kills the backing isolate mid-execution (stopping at step 2/5), cancels pending `execute` requests via `onError`, and cleans up temporary ask actors.
+- **Unstoppable One-Shot Execution (`Isolate.run()` / `compute()`):** Once started, the caller holds only a `Future` with no handle to the underlying `Isolate`. Triggering `AbortSignal` cannot terminate the background thread—it keeps burning CPU through all 5 steps until completion.
+- **Immediate Hard Termination (`IsolateWorker` + `worker.stop()`):** Because `IsolateWorker` is backed by a supervised `ActorRef` inside `ActorSystem`, wiring `signal.listen` to `worker.stop()` immediately kills the backing isolate mid-execution (stopping at step 2/5), cancels pending `execute` requests via `onError`, and cleans up temporary ask actors.
 
 {{example:example/isolate_worker_vs_compute.dart}}
 
@@ -164,9 +188,9 @@ This example runs two sequential 5-step synchronous computations (`_steppedCompu
 
 Because `ActorSystem` models every message arrival as a causal `<T, M, A, P>` event (`ActorEvent`), attaching a `CausalTracer` (`onEvent: tracer.record`) captures the execution graph without changing actor logic:
 
-* **Non-Invasive Recording & Indexing:** Stores events in an optional bounded FIFO buffer (`maxEvents`) indexed by event ID, activator ID, creation event ID, and target actor.
-* **Graph Queries & Root-Cause Backtracking:** `where(...)` filters recorded events by actor, message type, or ID range, while `causalChainTo(eventId)` reconstructs the ancestor chain back to the earliest retained trigger.
-* **ASCII & Mermaid Visualization (`CausalAsciiFormatter` / `CausalMermaidFormatter`):** `toAsciiTrees()` renders indented causal trees (including spawned child actors per event and `precursorId` annotations), and `toMermaidFlowchart()` exports diagrams distinguishing causal activation (`activatorId` solid links) from actor creation (`created`) and mailbox receipt order (`precursor` dotted links).
+- **Non-Invasive Recording & Indexing:** Stores events in an optional bounded FIFO buffer (`maxEvents`) indexed by event ID, activator ID, creation event ID, and target actor.
+- **Graph Queries & Root-Cause Backtracking:** `where(...)` filters recorded events by actor, message type, or ID range, while `causalChainTo(eventId)` reconstructs the ancestor chain back to the earliest retained trigger.
+- **ASCII & Mermaid Visualization (`CausalAsciiFormatter` / `CausalMermaidFormatter`):** `toAsciiTrees()` renders indented causal trees (including spawned child actors per event and `precursorId` annotations), and `toMermaidFlowchart()` exports diagrams distinguishing causal activation (`activatorId` solid links) from actor creation (`created`) and mailbox receipt order (`precursor` dotted links).
 
 {{example:example/causal_audit.dart}}
 
@@ -197,3 +221,73 @@ flowchart TD
   E3 -->|activates| E5
   E4 -.->|precursor| E5
 ```
+
+### Pub-Sub Event Bus (`ActorEventBus`)
+
+`ActorEventBus` decouples event producers from consumers so modules can broadcast domain facts without holding direct references to every interested actor. Under the hood, it runs as a lightweight actor that tracks active subscribers via DeathWatch and automatically purges subscriptions when a subscriber terminates or unsubscribes—preventing memory leaks and `DeadLetter` warnings in UI/Flutter lifecycles:
+
+- **Typed & Hierarchical Routing:** Subscribe to an exact event class (`matchSubtypes: false`) or an entire `sealed` event hierarchy (`matchSubtypes: true`).
+- **Topic Channels:** Route events to named channels (e.g., `'orders.vip'`, `'ui.cart_badge'`) filtered by payload type `E`.
+- **Automatic Lifecycle Cleanup:** Stopping a subscriber actor automatically removes all of its type and topic subscriptions via DeathWatch—no manual `dispose` or `cancel` bookkeeping required.
+
+{{example:example/event_bus.dart}}
+
+For UI-oriented applications (such as Flutter), screen- or widget-scoped actors can subscribe on mount and simply stop when the view disposes:
+
+{{example:example/event_bus_lifecycle.dart}}
+
+### Circuit Breaker (`CircuitBreaker`)
+
+`CircuitBreaker` protects external services (HTTP APIs, databases, payment gateways) from cascading failures by wrapping calls in a 3-state state machine (`closed` -> `open` -> `halfOpen`):
+
+- **Failure Threshold & Fast-Fail (`closed` -> `open`):** After `maxFailures` consecutive errors, the breaker trips to `open` and rejects subsequent calls immediately with `CircuitBreakerOpenException` (including `remainingCooldown` computed from the deterministic `Scheduler.now` clock) without invoking the underlying task.
+- **Controlled Recovery (`open` -> `halfOpen` -> `closed`):** Once `resetTimeout` elapses, a single probe call is permitted while concurrent calls continue to fail fast. If the probe succeeds, the breaker closes; if it fails, it re-opens immediately.
+- **Dual API (CPS & Async):** External callers can use `executeAsync` (with `async/await`) or non-blocking CPS `execute`, while actors inside a `Behavior` can send `ExecuteProtected` directly to `breaker.ref` via `ctx.ask`.
+
+{{example:example/circuit_breaker.dart}}
+
+### Rate Limiting & Throttling (`spawnThrottler`)
+
+`spawnThrottler` wraps any `ActorRef<Msg>` in a rate-limiting proxy that caps delivery to at most `maxMessages` per `perDuration` window. It protects downstream workers (notification gateways, telemetry batchers, UI renderers) from message bursts without changing the target actor's protocol:
+
+- **Burst Pacing:** Messages up to `maxMessages` are forwarded immediately; excess messages are queued and drained smoothly across subsequent time windows.
+- **Bounded Buffer & Overflow Policies:** Configure `bufferCapacity` and choose how excess load is handled via `ThrottleOverflowPolicy` (`dropNew`, `dropOldest`, or `throwError`).
+- **Automatic Lifecycle Cleanup:** Watches `target` via DeathWatch and automatically stops itself (cancelling any pending refill timers) when the target or parent actor terminates.
+
+{{example:example/throttler.dart}}
+
+### Supervision & Fault Tolerance (`spawnSupervised`)
+
+In a standard actor (`system.spawn`), an unhandled exception terminates the actor permanently—any subsequent messages sent to its `ActorRef` end up in `DeadLetters` unless callers manually watch and rewire references.
+
+`spawnSupervised` solves this by wrapping a child actor behind a transparent supervisor proxy that preserves a **single, stable `ActorRef<Msg>`** across crashes and restarts:
+
+- **`RestartStrategy`:** Immediately respawns the crashed child while keeping the external `ActorRef` valid, optionally enforcing a sliding-window rate limit (`maxRestarts` within `withinTimeRange`) tracked on the deterministic `Scheduler.now` clock.
+- **`BackoffRestartStrategy`:** Delays restarts with exponential backoff and random jitter (`minBackoff`, `maxBackoff`, `randomFactor`), buffering incoming messages (including `ask` requests with their `replyTo` references) in a bounded `StashBuffer` and replaying them in FIFO order once the new child generation starts.
+- **`StopStrategy` & `EscalateStrategy`:** Either terminates the supervisor permanently (`StopStrategy`) or rethrows the uncaught child exception so a parent supervisor can restart an entire subtree (`EscalateStrategy`).
+
+{{example:example/supervision.dart}}
+
+### Routers & Worker Pools (`spawnPool` & `spawnGroup`)
+
+When a single actor becomes a bottleneck—or when you want to partition state by key without locks—a router distributes incoming messages across multiple worker actors behind a single `ActorRef<Msg>`:
+
+- **Managed Worker Pools (`spawnPool`):** Spawns and supervises `poolSize` child workers automatically. If a worker crashes with an unhandled exception, the pool respawns a fresh replacement in that slot (`restartCrashedWorkers: true`) while callers continue sending to the same router `ActorRef`.
+- **Standalone Groups (`spawnGroup`):** Routes messages across pre-existing actors (`routees`) and watches them via DeathWatch, automatically removing terminated workers from the active rotation.
+- **Built-In Routing Strategies:**
+  - `RoundRobinRouting` — distributes messages evenly in circular order.
+  - `ConsistentHashRouting` — routes messages with the same key (e.g., `customerId` or `roomId`) to the exact same worker so each shard can maintain local state safely.
+  - `BroadcastRouting` — delivers every message to all active workers at once (e.g., config reloads or cache invalidation).
+  - `RandomRouting` — picks an active worker uniformly at random.
+
+{{example:example/routers.dart}}
+
+### Event Sourcing & Persistence (`spawnEventSourced`)
+
+`spawnEventSourced` (and `createEventSourcedBehavior`) enables actors to persist every state transition as an immutable sequence of domain events in an `EventJournal`. When paired with `spawnSupervised`, a crashed actor automatically recovers its exact state on restart by loading the latest `StateSnapshot` and replaying subsequent events:
+
+- **Declarative Command Effects (`Effect`):** Your `commandHandler` stays pure and returns `Effect.persist(event)`, `Effect.persistAll(events)`, `Effect.none()`, or `Effect.stop()` with optional `thenRun` side-effect callbacks (such as replying to `replyTo`).
+- **Automatic Snapshots & Fast Replay:** Configure `snapshotEvery` to checkpoint `StateSnapshot` records automatically, minimizing replay time on startup or after a crash.
+- **Built-In Causal Audit Trail:** Every `PersistedEnvelope` records its monotonic `Scheduler.now` timestamp alongside the triggering `ActorEvent` metadata (`causalEvent`), giving you end-to-end traceability out of the box.
+
+{{example:example/persistence.dart}}

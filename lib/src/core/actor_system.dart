@@ -33,10 +33,10 @@ class ActorSystem {
   /// Creates a new isolated [ActorSystem] with the given [scheduler] and
   /// optional [onLog] / [onEvent] hooks.
   ActorSystem({
-    this.scheduler = const DefaultScheduler(),
+    Scheduler? scheduler,
     this.onLog,
     this.onEvent,
-  }) {
+  }) : scheduler = scheduler ?? DefaultScheduler() {
     _deathWatch = DeathWatchService(
       isAlive: (ref) => _lifecycle.isAlive(ref),
       onCallbackError: (error, stackTrace) {
@@ -44,12 +44,12 @@ class ActorSystem {
       },
     );
     _lifecycle = ActorLifecycleService(
-      scheduler: scheduler,
+      scheduler: this.scheduler,
       deathWatch: _deathWatch,
       onLog: onLog,
     );
     _dispatcher = EventDispatcherService(
-      scheduler: scheduler,
+      scheduler: this.scheduler,
       lifecycle: _lifecycle,
       onLog: onLog,
       onEvent: onEvent,
@@ -71,6 +71,12 @@ class ActorSystem {
   ActorEvent? get currentEvent {
     return _dispatcher.currentEvent;
   }
+
+  /// Monotonic elapsed duration sourced from this system's [scheduler].
+  ///
+  /// Use this instead of [DateTime.now] inside actor behaviors and extensions
+  /// so time-dependent logic remains deterministic under virtual test clocks.
+  Duration get now => scheduler.now;
 
   /// Returns an unmodifiable view of currently active child actors owned by
   /// [parent] (or an empty set if [parent] has stopped or has no children).
