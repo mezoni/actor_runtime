@@ -127,7 +127,6 @@ This example demonstrates asynchronous request-reply communication between two f
 
 {{example:example/request_reply.dart}}
 
-
 ### Session Lifecycle: Functional Behavior Style
 
 This example models a multi-phase client session (`disconnected` -> `connecting` -> `authenticated`) using core functional `Behavior` functions (see the next example for the same workflow implemented declaratively with `FsmBehaviorLogic`):

@@ -24,6 +24,10 @@ Actor model library with typed behaviors and causal event tracking, inspired by 
     - [Rate Limiting \& Throttling (`spawnThrottler`)](#rate-limiting--throttling-spawnthrottler)
     - [Supervision \& Fault Tolerance (`spawnSupervised`)](#supervision--fault-tolerance-spawnsupervised)
     - [Routers \& Worker Pools (`spawnPool` \& `spawnGroup`)](#routers--worker-pools-spawnpool--spawngroup)
+    - [Event Sourcing \& Persistence (`spawnEventSourced`)](#event-sourcing--persistence-spawneventsourced)
+    - [Distributed Workflows \& Sagas (`runSaga` \& `startSaga`)](#distributed-workflows--sagas-runsaga--startsaga)
+    - [Location-Transparent Remoting (`ActorNode`)](#location-transparent-remoting-actornode)
+    - [Reactive State \& Selectors (`spawnStateful` \& `selectState`)](#reactive-state--selectors-spawnstateful--selectstate)
 
 ## Installation
 
@@ -294,19 +298,14 @@ Output:
 [Airline] Flight SU-100: seats=0 -> available=false
 [Airline] Flight SU-200: seats=0 -> available=false
 [System] Actor AskTemp_airline_service<evt#1, 0> terminated (StoppedGracefully).
+[System] Actor AskTemp_airline_service<evt#2, 0> terminated (StoppedGracefully).
+[System] Actor AskTemp_airline_service<evt#3, 0> terminated (StoppedGracefully).
+[Orders] Order abc-123 for SU-100 -> CONFIRMED
+[Orders] Order def-456 for SU-100 -> REJECTED (no seats)
+[Orders] Order xyz-789 for SU-200 -> REJECTED (no seats)
 [System] Actor airline_service<NIL, 0> terminated (ForcefullyStopped(manual)).
-[System] Actor AskTemp_airline_service<evt#2, 0> terminated (ForcefullyStopped(parentStopped)).
-[DeadLetter] _OrderCheckFailed for order_service<NIL, 1> dropped (actor stopped).
-[System] Actor AskTemp_airline_service<evt#3, 0> terminated (ForcefullyStopped(parentStopped)).
-[DeadLetter] _OrderCheckFailed for order_service<NIL, 1> dropped (actor stopped).
 [System] Actor order_service<NIL, 1> terminated (ForcefullyStopped(manual)).
-[DeadLetter] SeatsAvailabilityReply for AskTemp_airline_service<evt#2, 0> dropped (actor stopped).
-[DeadLetter] SeatsAvailabilityReply for AskTemp_airline_service<evt#3, 0> dropped (actor stopped).
-[DeadLetter] _OrderChecked for order_service<NIL, 1> dropped (actor stopped).
-[DeadLetter] _AskTargetTerminated for AskTemp_airline_service<evt#2, 0> dropped (actor stopped).
-[DeadLetter] _AskTargetTerminated for AskTemp_airline_service<evt#3, 0> dropped (actor stopped).
 ```
-
 
 ### Session Lifecycle: Functional Behavior Style
 
@@ -1157,11 +1156,13 @@ Output:
 [Main Thread] Heartbeat #3 (UI responsive)
 [Main Thread] Heartbeat #4 (UI responsive)
 [Main Thread] Heartbeat #5 (UI responsive)
+[Main Thread] Heartbeat #6 (UI responsive)
 [Main Thread] Heartbeat #7 (UI responsive)
 [Main Thread] Heartbeat #8 (UI responsive)
 [Main Thread] Heartbeat #9 (UI responsive)
 [Main Thread] Heartbeat #10 (UI responsive)
 [Main Thread] Heartbeat #11 (UI responsive)
+[Main Thread] Heartbeat #12 (UI responsive)
 [Main Thread] Heartbeat #13 (UI responsive)
 [Main Thread] Heartbeat #14 (UI responsive)
 [Main Thread] Heartbeat #15 (UI responsive)
@@ -1175,8 +1176,12 @@ Output:
 [Main Thread] Heartbeat #23 (UI responsive)
 [Main Thread] Heartbeat #24 (UI responsive)
 [Main Thread] Heartbeat #25 (UI responsive)
+[Main Thread] Heartbeat #26 (UI responsive)
+[Main Thread] Heartbeat #27 (UI responsive)
 [Main Thread] Heartbeat #28 (UI responsive)
 [Main Thread] Heartbeat #29 (UI responsive)
+[Main Thread] Heartbeat #30 (UI responsive)
+[Main Thread] Heartbeat #31 (UI responsive)
 [Main Thread] Actor result: 216816 primes found.
   [System] Actor AskTemp_MathIsolateActor<NIL, 1> terminated (StoppedGracefully).
   [System] Actor MathIsolateActor<NIL, 0> terminated (ForcefullyStopped(manual)).
@@ -1209,7 +1214,6 @@ Output:
 [Main Thread] Heartbeat #25 (UI responsive)
 [Main Thread] Heartbeat #26 (UI responsive)
 [Main Thread] Heartbeat #27 (UI responsive)
-[Main Thread] Heartbeat #28 (UI responsive)
 [Main Thread] Worker result: 216816 primes found.
   [System] Actor AskTemp_MathIsolateWorker<NIL, 3> terminated (StoppedGracefully).
   [System] Actor MathIsolateWorker<NIL, 2> terminated (ForcefullyStopped(manual)).
@@ -1394,7 +1398,18 @@ Output:
 
 ```txt
 [Main] 1. Sending ComputePrimeCount via system.request...
+[Main UI Thread] Heartbeat #3 (UI responsive)
+[Main UI Thread] Heartbeat #4 (UI responsive)
+[Main UI Thread] Heartbeat #5 (UI responsive)
+[Main UI Thread] Heartbeat #6 (UI responsive)
+[Main UI Thread] Heartbeat #7 (UI responsive)
+[Main UI Thread] Heartbeat #8 (UI responsive)
+[Main UI Thread] Heartbeat #9 (UI responsive)
+[Main UI Thread] Heartbeat #10 (UI responsive)
+[Main UI Thread] Heartbeat #11 (UI responsive)
+[Main UI Thread] Heartbeat #12 (UI responsive)
 [Main UI Thread] Heartbeat #13 (UI responsive)
+[Main UI Thread] Heartbeat #14 (UI responsive)
 [Main]    -> Computed primes: 216816
   [System] Actor AskTemp_MathIsolateActor<NIL, 1> terminated (StoppedGracefully).
 [Main] 2. Sending same ComputePrimeCount via system.askAsync...
@@ -1521,8 +1536,8 @@ Output:
 --- 1. Isolate.run() / compute() (Unstoppable) ---
 [Isolate] step 1/5
 [Isolate] step 2/5
-[Main Thread] Triggering abort at 1010ms...
-[Main Thread] Aborted (AbortException) at 1012ms -> cannot stop Isolate.run()
+[Main Thread] Triggering abort at 1005ms...
+[Main Thread] Aborted (AbortException) at 1008ms -> cannot stop Isolate.run()
 [Isolate] step 3/5
 [Isolate] step 4/5
 [Isolate] step 5/5
@@ -1534,8 +1549,8 @@ Output:
 --- 2. IsolateWorker (Hard Stop via AbortSignal) ---
 [Isolate] step 1/5
 [Isolate] step 2/5
-[Main Thread] Triggering abort at 1011ms...
-[Main Thread] Aborted (AbortException) at 1012ms -> stopping worker
+[Main Thread] Triggering abort at 1003ms...
+[Main Thread] Aborted (AbortException) at 1003ms -> stopping worker
   [System] Actor SteppedIsolateWorker<NIL, 0> terminated (ForcefullyStopped(manual)).
 [Main Thread] Worker failed: Bad state: Target actor SteppedIsolateWorker<NIL, 0> terminated before replying (ForcefullyStopped(manual))
   [System] Actor AskTemp_SteppedIsolateWorker<NIL, 1> terminated (StoppedGracefully).
@@ -1826,13 +1841,13 @@ Future<void> main() async {
 Output:
 
 ```txt
+[System] Actor VipAlerts<NIL, 3> terminated (ForcefullyStopped(manual)).
 [AuditLog] Recorded event: UserLoggedIn
 [EmailService] Sending receipt for ORD-1 ($25.0)
 [AuditLog] Recorded event: OrderPaid
 [EmailService] Sending receipt for ORD-2 ($999.0)
 [AuditLog] Recorded event: OrderPaid
-[VipAlerts] High-value order ORD-2!
-[System] Actor VipAlerts<NIL, 3> terminated (ForcefullyStopped(manual)).
+[DeadLetter] OrderPaid for VipAlerts<NIL, 3> dropped (actor stopped).
 [EmailService] Sending receipt for ORD-3 ($5000.0)
 [AuditLog] Recorded event: OrderPaid
 [System] Actor EventBus<NIL, 0> terminated (ForcefullyStopped(manual)).
@@ -1915,13 +1930,13 @@ Future<void> main() async {
 Output:
 
 ```txt
-[Analytics] Tracked UserLoggedIn
-[ProfileScreen] Rendering profile for @alice
-[Analytics] Tracked CartUpdated
-[CartBadge] Badge count -> 3
 
 --- Closing ProfileScreen ---
 [System] Actor ProfileScreen<NIL, 2> terminated (ForcefullyStopped(manual)).
+[Analytics] Tracked UserLoggedIn
+[DeadLetter] UserLoggedIn for ProfileScreen<NIL, 2> dropped (actor stopped).
+[Analytics] Tracked CartUpdated
+[CartBadge] Badge count -> 3
 [Analytics] Tracked UserLoggedIn
 [Analytics] Tracked UserLoggedOut
 [System] Actor EventBus<NIL, 0> terminated (ForcefullyStopped(manual)).
@@ -1971,6 +1986,8 @@ Future<void> main() async {
   for (var i = 0; i < 2; i++) {
     try {
       await breaker.executeAsync(chargePayment);
+      // CircuitBreakerOpenException or StateError is expected when rejecting calls.
+      // ignore: avoid_catching_errors
     } on StateError catch (e) {
       print('Call failed: $e');
     }
@@ -2005,7 +2022,7 @@ Call failed: Bad state: Payment gateway 503 (attempt #1)
 [System] Actor AskTemp_PaymentGatewayBreaker<NIL, 2> terminated (StoppedGracefully).
 Call failed: Bad state: Payment gateway 503 (attempt #2)
 [System] Actor AskTemp_PaymentGatewayBreaker<NIL, 3> terminated (StoppedGracefully).
-Fast-failed: CircuitBreakerOpenException(PaymentGatewayBreaker is OPEN; retry after 0:00:00.297866)
+Fast-failed: CircuitBreakerOpenException(PaymentGatewayBreaker is OPEN; retry after 0:00:00.297379)
 [CircuitBreaker] PaymentGatewayBreaker<NIL, 0>: open -> halfOpen
 [StateChange] open -> halfOpen
 [CircuitBreaker] PaymentGatewayBreaker<NIL, 0>: halfOpen -> closed
@@ -2078,16 +2095,16 @@ Output:
 
 ```txt
 --- Wave 1: Burst of 5 ---
-[+ 41 ms] Dispatched: Wave 1 - Push #1
-[+ 42 ms] Dispatched: Wave 1 - Push #2
-[+143 ms] Dispatched: Wave 1 - Push #3
-[+143 ms] Dispatched: Wave 1 - Push #4
-[+325 ms] Dispatched: Wave 1 - Push #5
+[+ 87 ms] Dispatched: Wave 1 - Push #1
+[+ 90 ms] Dispatched: Wave 1 - Push #2
+[+185 ms] Dispatched: Wave 1 - Push #3
+[+186 ms] Dispatched: Wave 1 - Push #4
+[+287 ms] Dispatched: Wave 1 - Push #5
 
 --- Wave 2: After idle pause ---
-[+367 ms] Dispatched: Wave 2 - Push #1
-[+468 ms] Dispatched: Wave 2 - Push #2
-[+469 ms] Dispatched: Wave 2 - Push #3
+[+416 ms] Dispatched: Wave 2 - Push #1
+[+519 ms] Dispatched: Wave 2 - Push #2
+[+519 ms] Dispatched: Wave 2 - Push #3
   [System] Actor NotificationGateway<NIL, 0> terminated (ForcefullyStopped(manual)).
   [System] Actor NotificationRateLimiter<NIL, 1> terminated (ForcefullyStopped(manual)).
   [DeadLetter] _TargetStopped for NotificationRateLimiter<NIL, 1> dropped (actor stopped).
@@ -2312,17 +2329,515 @@ Output:
 [Worker-0] Handled Book for alice (history: 1)
 [Worker-1] Handled Laptop for bob (history: 1)
 [Worker-0] Handled Pen for alice (history: 2)
-  [System] Actor worker-1-gen1<NIL, 2> terminated (Crashed(Bad state: Corrupted item on worker-1!)).
+  [System] Actor worker-1-1<NIL, 2> terminated (Crashed(Bad state: Corrupted item on worker-1!)).
 [Worker-1] Handled Monitor for charlie (history: 1)
 [AuditA] Config reloaded
 [AuditB] Config reloaded
-  [System] Actor worker-0-gen1<NIL, 1> terminated (ForcefullyStopped(parentStopped)).
-  [System] Actor worker-2-gen1<NIL, 3> terminated (ForcefullyStopped(parentStopped)).
-  [System] Actor worker-1-gen2<evt#9, 0> terminated (ForcefullyStopped(parentStopped)).
+  [System] Actor worker-0-1<NIL, 1> terminated (ForcefullyStopped(parentStopped)).
+  [System] Actor worker-2-1<NIL, 3> terminated (ForcefullyStopped(parentStopped)).
+  [System] Actor worker-1-2<evt#9, 0> terminated (ForcefullyStopped(parentStopped)).
   [System] Actor OrderShardPool<NIL, 0> terminated (ForcefullyStopped(manual)).
   [System] Actor AuditA<NIL, 4> terminated (ForcefullyStopped(manual)).
   [System] Actor AuditB<NIL, 5> terminated (ForcefullyStopped(manual)).
   [System] Actor AuditBroadcastGroup<NIL, 6> terminated (ForcefullyStopped(manual)).
   [DeadLetter] ActorTerminated<TaskMsg> for AuditBroadcastGroup<NIL, 6> dropped (actor stopped).
   [DeadLetter] ActorTerminated<TaskMsg> for AuditBroadcastGroup<NIL, 6> dropped (actor stopped).
+```
+
+### Event Sourcing & Persistence (`spawnEventSourced`)
+
+`spawnEventSourced` (and `createEventSourcedBehavior`) enables actors to persist every state transition as an immutable sequence of domain events in an `EventJournal`. When paired with `spawnSupervised`, a crashed actor automatically recovers its exact state on restart by loading the latest `StateSnapshot` and replaying subsequent events:
+
+- **Declarative Command Effects (`Effect`):** Your `commandHandler` stays pure and returns `Effect.persist(event)`, `Effect.persistAll(events)`, `Effect.none()`, or `Effect.stop()` with optional `thenRun` side-effect callbacks (such as replying to `replyTo`).
+- **Automatic Snapshots & Fast Replay:** Configure `snapshotEvery` to checkpoint `StateSnapshot` records automatically, minimizing replay time on startup or after a crash.
+- **Built-In Causal Audit Trail:** Every `PersistedEnvelope` records its monotonic `Scheduler.now` timestamp alongside the triggering `ActorEvent` metadata (`causalEvent`), giving you end-to-end traceability out of the box.
+
+```dart
+import 'dart:async';
+
+import 'package:actor_runtime/actors.dart';
+import 'package:actor_runtime/extensions/persistence.dart';
+import 'package:actor_runtime/extensions/supervision.dart';
+
+sealed class AccountCmd implements RequestMessage<AccountCmd> {
+  const AccountCmd();
+}
+
+final class Deposit extends AccountCmd with NoReplyRequest {
+  final int amount;
+  const Deposit(this.amount);
+}
+
+final class Withdraw extends AccountCmd {
+  final int amount;
+
+  @override
+  final ActorRef<String> replyTo;
+
+  const Withdraw(this.amount, this.replyTo);
+
+  @override
+  Withdraw withReplyTo(ActorRef<Object?> replyTo) =>
+      Withdraw(amount, replyTo.castTo());
+}
+
+final class SimulateCrash extends AccountCmd with NoReplyRequest {
+  const SimulateCrash();
+}
+
+final class GetBalance extends AccountCmd {
+  @override
+  final ActorRef<int> replyTo;
+
+  const GetBalance(this.replyTo);
+
+  @override
+  GetBalance withReplyTo(ActorRef<Object?> replyTo) =>
+      GetBalance(replyTo.castTo());
+}
+
+sealed class AccountEvent {}
+
+final class Deposited extends AccountEvent {
+  final int amount;
+  Deposited(this.amount);
+
+  @override
+  String toString() {
+    return 'Deposited(+$amount)';
+  }
+}
+
+final class Withdrawn extends AccountEvent {
+  final int amount;
+  Withdrawn(this.amount);
+
+  @override
+  String toString() {
+    return 'Withdrawn(-$amount)';
+  }
+}
+
+final class AccountState {
+  final int balance;
+  const AccountState(this.balance);
+}
+
+Behavior<AccountCmd> createBankAccount(
+  ActorContext<AccountCmd> ctx,
+  String accountId,
+  EventJournal journal,
+) {
+  return createEventSourcedBehavior<AccountCmd, AccountEvent, AccountState>(
+    ctx,
+    persistenceId: accountId,
+    journal: journal,
+    emptyState: const AccountState(0),
+    snapshotEvery: 3,
+    onRecoveryCompleted: (state) {
+      print(
+          '[Account:$accountId] Recovered state -> balance = ${state.balance}');
+    },
+    commandHandler: (ctx, state, cmd) {
+      switch (cmd) {
+        case Deposit(:final amount):
+          return Effect.persist(Deposited(amount));
+
+        case Withdraw(:final amount, :final replyTo):
+          if (state.balance < amount) {
+            return Effect.none(
+              thenRun: (_) => ctx.send(replyTo, 'Rejected: insufficient funds'),
+            );
+          }
+          return Effect.persist(
+            Withdrawn(amount),
+            thenRun: (newState) => ctx.send(
+                replyTo, 'Approved: new balance = ${newState.balance}'),
+          );
+
+        case SimulateCrash():
+          throw StateError('Hardware memory fault!');
+
+        case GetBalance(:final replyTo):
+          return Effect.none(
+            thenRun: (s) => ctx.send(replyTo, s.balance),
+          );
+      }
+    },
+    eventHandler: (state, event) {
+      return switch (event) {
+        Deposited(:final amount) => AccountState(state.balance + amount),
+        Withdrawn(:final amount) => AccountState(state.balance - amount),
+      };
+    },
+  );
+}
+
+Future<void> main() async {
+  final journal = InMemoryEventJournal();
+  final system = ActorSystem(onLog: (log) => print('  $log'));
+
+  // Wrap the Event-Sourced actor in a Supervisor so crashes trigger automatic recovery
+  final account = system.spawnSupervised<AccountCmd>(
+    'acc-42',
+    strategy: const RestartStrategy(),
+    (ctx) => createBankAccount(ctx, 'acc-42', journal),
+  );
+
+  system.send(account, Deposit(500));
+  system.send(account, Deposit(250));
+
+  final withdrawReply = await system.askAsync<AccountCmd, String>(
+    account,
+    (replyTo) => Withdraw(100, replyTo),
+  );
+  print('[Client] $withdrawReply');
+
+  // Crash the actor! Supervisor will respawn it and replay events from the journal.
+  system.send(account, SimulateCrash());
+  await Future<void>.delayed(const Duration(milliseconds: 30));
+
+  // Verify that the recovered balance is still 650 (500 + 250 - 100)
+  final balanceAfterCrash = await system.askAsync<AccountCmd, int>(
+    account,
+    (replyTo) {
+      return GetBalance(replyTo);
+    },
+  );
+  print('[Client] Balance after crash & recovery = $balanceAfterCrash');
+
+  print('\n=== AUDIT LOG WITH CAUSAL EVENT IDS ===');
+  for (final entry in journal.inspect<AccountEvent>('acc-42')) {
+    print('  $entry');
+  }
+
+  system.terminateAll();
+}
+```
+
+Output:
+
+```txt
+[Account:acc-42] Recovered state -> balance = 0
+  [System] Actor AskTemp_acc-42<NIL, 2> terminated (StoppedGracefully).
+[Client] Approved: new balance = 650
+  [System] Actor acc-42-1<NIL, 1> terminated (Crashed(Bad state: Hardware memory fault!)).
+  [Supervisor] acc-42<NIL, 0> restarting acc-42 immediately after crash: Bad state: Hardware memory fault!
+[Account:acc-42] Recovered state -> balance = 650
+  [System] Actor AskTemp_acc-42<NIL, 3> terminated (StoppedGracefully).
+[Client] Balance after crash & recovery = 650
+
+=== AUDIT LOG WITH CAUSAL EVENT IDS ===
+  PersistedEnvelope(acc-42#1: Deposited(+500), causal=4)
+  PersistedEnvelope(acc-42#2: Deposited(+250), causal=5)
+  PersistedEnvelope(acc-42#3: Withdrawn(-100), causal=6)
+  [System] Actor acc-42-2<evt#10, 0> terminated (ForcefullyStopped(parentStopped)).
+  [System] Actor acc-42<NIL, 0> terminated (ForcefullyStopped(manual)).
+```
+
+### Distributed Workflows & Sagas (`runSaga` & `startSaga`)
+
+When a business workflow spans multiple actors or external services (such as reserving inventory, charging a card, and booking delivery), a failure halfway through requires rolling back earlier steps. `runSaga` (and `ActorContext.startSaga` inside a `Behavior`) spawns a short-lived coordinator actor to orchestrate the workflow safely:
+
+- **Sequential Execution & State Threading:** Each `SagaStep` receives the context produced by the previous step (`TContext`) and advances the workflow only upon success.
+- **Automatic Reverse-Order Compensation:** If any step throws synchronously or fails asynchronously, the coordinator executes the `compensate` handlers of all previously completed steps in strict reverse order and reports both `compensatedSteps` and any `compensationErrors` via `SagaCompensated`.
+- **Non-Blocking Actor & Async APIs:** External callers can `await system.runSaga(...)` with a configurable `timeout`, while parent actors can call `ctx.startSaga(...)` to receive the `SagaResult` directly in their mailbox without blocking.
+
+```dart
+import 'dart:async';
+
+import 'package:actor_runtime/actors.dart';
+import 'package:actor_runtime/extensions/saga.dart';
+
+final class CheckoutData {
+  final String orderId;
+  final bool stockReserved;
+  final bool paymentCharged;
+  final String? trackingId;
+
+  const CheckoutData({
+    required this.orderId,
+    this.stockReserved = false,
+    this.paymentCharged = false,
+    this.trackingId,
+  });
+}
+
+Future<void> main() async {
+  final system = ActorSystem(onLog: (l) => print('  $l'));
+
+  final result = await system.runSaga<CheckoutData>(
+    'CheckoutSaga',
+    initialData: const CheckoutData(orderId: 'ORD-777'),
+    steps: [
+      // Step 1: Reserve inventory
+      SagaStep(
+        name: 'ReserveInventory',
+        action: (ctx, data) async {
+          print('[Step 1] Reserving items for ${data.orderId}');
+          return CheckoutData(orderId: data.orderId, stockReserved: true);
+        },
+        compensate: (ctx, data) async {
+          print(
+              '[Rollback 1] Released inventory reservation for ${data.orderId}');
+        },
+      ),
+      // Step 2: Charge payment
+      SagaStep(
+        name: 'ChargePayment',
+        action: (ctx, data) async {
+          print('[Step 2] Charging credit card for ${data.orderId}');
+          return CheckoutData(
+            orderId: data.orderId,
+            stockReserved: data.stockReserved,
+            paymentCharged: true,
+          );
+        },
+        compensate: (ctx, data) async {
+          print('[Rollback 2] Refunded credit card for ${data.orderId}');
+        },
+      ),
+      // Step 3: Schedule delivery (fails -> triggers Rollback 2 -> Rollback 1!)
+      SagaStep(
+        name: 'ScheduleDelivery',
+        action: (ctx, data) async {
+          throw StateError('Courier API offline');
+        },
+      ),
+    ],
+  );
+
+  switch (result) {
+    case SagaCompleted(:final data):
+      print('Order completed! Tracking: ${data.trackingId}');
+    case SagaCompensated(:final failedStep, :final error):
+      print('Order rolled back because "$failedStep" failed: $error');
+  }
+
+  system.terminateAll();
+}
+```
+
+Output:
+
+```txt
+  [Saga] CheckoutSaga<NIL, 0> executing step 1/3: "ReserveInventory"
+[Step 1] Reserving items for ORD-777
+  [Saga] CheckoutSaga<NIL, 0> executing step 2/3: "ChargePayment"
+[Step 2] Charging credit card for ORD-777
+  [Saga] CheckoutSaga<NIL, 0> executing step 3/3: "ScheduleDelivery"
+  [Saga] CheckoutSaga<NIL, 0> failed at step "ScheduleDelivery": Bad state: Courier API offline
+  [Saga] CheckoutSaga<NIL, 0> compensating step "ChargePayment"
+[Rollback 2] Refunded credit card for ORD-777
+  [Saga] CheckoutSaga<NIL, 0> compensating step "ReserveInventory"
+[Rollback 1] Released inventory reservation for ORD-777
+  [System] Actor CheckoutSaga<NIL, 0> terminated (StoppedGracefully).
+Order rolled back because "ScheduleDelivery" failed: Bad state: Courier API offline
+```
+
+### Location-Transparent Remoting (`ActorNode`)
+
+`ActorNode` extends location transparency across processes and machines over WebSockets. Callers interact with remote actors through a standard typed `ActorRef<Msg>`—using `send`, `ask`, or `askAsync`—without knowing whether the target lives in the same process or on another host:
+
+- **Expose & Connect (`expose` & `remoteRef`):** Bind an `ActorNode` to a port, expose local actors by string path (`node.expose('greeter', ref)`), and obtain typed proxy references from any peer (`node.remoteRef('ws://...', 'greeter')`).
+- **Automatic Request-Reply Bridging:** Messages implementing `RequestMessage` automatically wire ephemeral network reply bridges so `ask` and `askAsync` work transparently over WebSockets, complete with `replyTimeout` expiry and DeathWatch cleanup.
+- **Type-Safe JSON Serialization (`JsonCodecRegistry`):** Register `TypeSerializer` adapters once to encode and decode domain messages and replies across nodes (shared with `JsonFileEventJournal` for persistent event logs).
+
+```dart
+import 'dart:async';
+import 'dart:io';
+
+import 'package:actor_runtime/actors.dart';
+import 'package:actor_runtime/extensions/json_file_journal.dart';
+import 'package:actor_runtime/extensions/remote.dart';
+
+sealed class GreeterMsg implements RequestMessage<GreeterMsg> {
+  const GreeterMsg();
+}
+
+final class Greet extends GreeterMsg {
+  final String name;
+
+  @override
+  final ActorRef<String> replyTo;
+
+  const Greet(this.name, this.replyTo);
+
+  @override
+  Greet withReplyTo(ActorRef<Object?> newReplyTo) =>
+      Greet(name, newReplyTo.castTo());
+}
+
+Future<void> main() async {
+  // 1. Register shared JSON codecs on both nodes
+  final registry = JsonCodecRegistry()
+    ..register<Greet>(
+      TypeSerializer(
+        typeKey: 'Greet',
+        toJson: (m) => {'name': m.name},
+        fromJson: (json) => Greet(
+          json['name'] as String,
+          ActorRef<String>('placeholder'),
+        ),
+      ),
+    )
+    ..register<String>(
+      TypeSerializer(
+        typeKey: 'StringReply',
+        toJson: (v) => {'value': v},
+        fromJson: (json) => json['value'] as String,
+      ),
+    );
+
+  // 2. Start Server Node and expose a local Greeter actor
+  final serverSystem = ActorSystem(onLog: (l) => print('[Server] $l'));
+  final serverNode = ActorNode(system: serverSystem, registry: registry);
+  final port = await serverNode.bind(address: InternetAddress.loopbackIPv4);
+
+  final greeter = serverSystem.spawn<GreeterMsg>('Greeter', (ctx) {
+    return Behavior((msg) {
+      switch (msg) {
+        case Greet(:final name, :final replyTo):
+          ctx.send(replyTo, 'Hello, $name! (from port $port)');
+          return Behavior.same();
+      }
+    });
+  });
+  serverNode.expose('greeter', greeter);
+
+  // 3. Connect Client Node and obtain a transparent proxy ActorRef
+  final clientSystem = ActorSystem(onLog: (l) => print('[Client] $l'));
+  final clientNode = ActorNode(system: clientSystem, registry: registry);
+
+  final remoteGreeter = clientNode.remoteRef<GreeterMsg, String>(
+    'ws://${InternetAddress.loopbackIPv4.address}:$port',
+    'greeter',
+  );
+
+  // 4. Send a transparent request-reply over WebSocket using standard askAsync
+  final reply = await clientSystem.askAsync<GreeterMsg, String>(
+    remoteGreeter,
+    (replyTo) => Greet('Alice', replyTo),
+  );
+  print('Remote reply: $reply');
+
+  // 5. Clean shutdown
+  await clientNode.close();
+  await serverNode.close();
+  clientSystem.terminateAll();
+  serverSystem.terminateAll();
+}
+```
+
+Output:
+
+```txt
+[Server] [System] Actor InboundReplyBridge#_reply_1<NIL, 1> terminated (StoppedGracefully).
+[Client] [System] Actor RemoteReplyBridge#_reply_1<NIL, 2> terminated (StoppedGracefully).
+[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:46329)<NIL, 1> terminated (StoppedGracefully).
+Remote reply: Hello, Alice! (from port 46329)
+[Client] [System] Actor remote(greeter@ws://127.0.0.1:46329)<NIL, 0> terminated (ForcefullyStopped(manual)).
+[Server] [System] Actor Greeter<NIL, 0> terminated (ForcefullyStopped(manual)).
+```
+
+### Reactive State & Selectors (`spawnStateful` & `selectState`)
+
+`spawnStateful` brings Bloc / StateNotifier-style state management into the actor model without coupling your actor's core loop to Dart `Stream`s. An actor holds an immutable `State`, transitions synchronously on each incoming `Cmd`, and pushes updates only when state actually changes:
+
+- **Zero-Allocation Push Observers (`subscribeState` & `ActorObserver`):** Attach lightweight callbacks with optional initial snapshot replay (`replayCurrent: true`) and automatic change deduplication (`emitOnlyOnChange: true`).
+- **Fine-Grained Slice Selectors (`selectState` & `toSelectedStream`):** Subscribe to a derived slice of state (such as `state.name` or `state.unreadNotifications`) so observers and UI widgets rebuild only when their specific slice changes.
+- **Lazy Dart `Stream` Bridges (`toStateStream`):** Expose actor state or selected slices as standard lazy `Stream`s that subscribe on `listen` and unsubscribe cleanly on `cancel`.
+
+```dart
+import 'dart:async';
+
+import 'package:actor_runtime/actors.dart';
+import 'package:actor_runtime/extensions/stateful.dart';
+
+final class ProfileState {
+  final String name;
+  final int unreadNotifications;
+
+  const ProfileState({
+    required this.name,
+    required this.unreadNotifications,
+  });
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is ProfileState &&
+          name == other.name &&
+          unreadNotifications == other.unreadNotifications);
+
+  @override
+  int get hashCode => Object.hash(name, unreadNotifications);
+}
+
+sealed class ProfileCmd {}
+
+final class RenameUser extends ProfileCmd {
+  final String newName;
+  RenameUser(this.newName);
+}
+
+final class IncrementBadge extends ProfileCmd {}
+
+Future<void> main() async {
+  final system = ActorSystem();
+
+  final profileActor = system.spawnStateful<ProfileCmd, ProfileState>(
+    'UserProfile',
+    initialState: const ProfileState(name: 'Alice', unreadNotifications: 0),
+    onCommand: (ctx, state, cmd) {
+      return switch (cmd) {
+        RenameUser(:final newName) => ProfileState(
+            name: newName,
+            unreadNotifications: state.unreadNotifications,
+          ),
+        IncrementBadge() => ProfileState(
+            name: state.name,
+            unreadNotifications: state.unreadNotifications + 1,
+          ),
+      };
+    },
+  );
+
+  // Header widget cares ONLY about `name` — badge updates will NOT trigger it!
+  final headerSub = profileActor.selectState<ProfileState, String>(
+    system,
+    selector: (s) => s.name,
+    observer: ActorObserver(
+      onData: (name) => print('[Header UI] Rebuilt with name: $name'),
+    ),
+  );
+
+  // Badge widget cares ONLY about `unreadNotifications`
+  final badgeStreamSub = profileActor
+      .toSelectedStream<ProfileState, int>(
+        system,
+        selector: (s) => s.unreadNotifications,
+      )
+      .listen((count) => print('[Badge UI] Rebuilt with count: $count'));
+
+  system.send(profileActor, IncrementBadge()); // Triggers ONLY Badge UI
+  system.send(profileActor, IncrementBadge()); // Triggers ONLY Badge UI
+  system.send(profileActor, RenameUser('Bob')); // Triggers ONLY Header UI
+
+  await Future<void>.delayed(const Duration(milliseconds: 30));
+
+  headerSub.unsubscribe();
+  await badgeStreamSub.cancel();
+  system.terminateAll();
+}
+```
+
+Output:
+
+```txt
+[Header UI] Rebuilt with name: Alice
+[Badge UI] Rebuilt with count: 0
+[Badge UI] Rebuilt with count: 1
+[Badge UI] Rebuilt with count: 2
+[Header UI] Rebuilt with name: Bob
 ```
