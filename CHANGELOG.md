@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.3 (2026-12-24)
+
+### Added
+
+- **Unified Request-Reply Contract (RequestMessage&NoReplyRequest):** Promoted the request-reply routing contract to the core library via `RequestMessage`(with `replyTo` and `withReplyTo`) and the `NoReplyRequest` convenience mixin for fire-and-forget commands, unifying request-reply (ask, request) messaging for heterogeneous computing, independent of physical actor location (local, isolate, and remote execution boundaries).
+- **Dedicated Ask & Request Test Suite (`test/ask_test.dart`):** Added comprehensive unit tests covering successful replies, timeouts, target termination, builder exceptions, invalid reply types, concurrent asks, and parent-child lifecycle cleanup.
+- **Isolate Worker vs `compute()` Example (`example/isolate_worker_vs_compute.dart`):** Added a side-by-side demonstration comparing unstoppable `Isolate.run()` / `compute()` execution against `IsolateWorker` with hard mid-work cancellation via `AbortController` / `AbortSignal` and `worker.stop()`.
+
+### Changed
+
+- **Enforced `RequestMessage<Msg>` Across Ask APIs:** Constrained `askInternal`, `ActorSystemExtension.ask`, `ActorSystemExtension.askAsync`, `ActorSystemExtension.request`, and `ActorContext.ask` to require `Msg extends RequestMessage<Msg>`, adding runtime response type validation (`msg is Res`) with descriptive `StateError` reporting.
+- **Migrated Isolate Bridge to `RequestMessage<Msg>`:** Replaced the isolate-specific `IsolateMessage<Msg>` interface with the unified `RequestMessage<Msg>` contract across `spawnInIsolate`, `spawnIsolateWorker`, and examples.
+
 ## 0.1.2 (2026-12-24)
 
 ### Added

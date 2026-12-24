@@ -31,14 +31,15 @@ This library is the result of close engineering collaboration between human arch
 
 The library provides a pragmatic, type-safe implementation of the Actor Model tailored for Dart's asynchronous execution model.
 
-* **Independent & Lightweight Actor Systems:** Everything lives and executes inside an `ActorSystem`. Systems are completely self-contained and lightweight—you can spin up as many independent actor systems as needed within a single application or test suite without global state collisions.
-* **Behavior-Driven Design:** Actors are not defined by mutable classes, but by declarative `Behavior` descriptions. A behavior defines how an actor reacts to incoming immutable messages and can dynamically transition to a new behavior (`become`) for subsequent messages.
-* **Location-Transparent References:** An actor is exposed externally only as an `ActorRef`—an immutable, lightweight address containing no business logic. Interaction happens strictly via asynchronous message passing.
-* **Contextual Bridge:** During message processing, an actor receives an `ActorContext`. It acts as a dedicated, per-actor bridge to the underlying `ActorSystem`, exposing core primitives (`spawn`, `watch`, `send`, `ask`, `stop`, `scheduleSelf`, etc.) while delegating actual execution and scheduling back to the system.
+* **Independent & Lightweight Actor Systems:** Everything lives and executes inside an `ActorSystem`. Systems are completely self-contained and lightweight - you can spin up as many independent actor systems as needed within a single application or test suite without global state collisions.
+* **Behavior-Driven Design:** Actors are not defined by mutable classes, but by declarative, strongly typed `Behavior<Msg>` descriptions. A behavior defines how an actor reacts to incoming immutable messages and can dynamically transition to a new behavior (`become`) for subsequent messages.
+* **Location-Transparent References:** An actor is exposed externally only as a strongly typed `ActorRef<Msg>`- an immutable, lightweight address containing no business logic. Interaction happens strictly via asynchronous message passing.
+* **Contextual Bridge:** During message processing, an actor receives an `ActorContext<Msg>`. It acts as a dedicated, per-actor bridge to the underlying `ActorSystem`, exposing core primitives (`spawn`, `watch`, `send`, `ask`, `stop`, `scheduleSelf`, etc.) while delegating actual execution and scheduling back to the system.
+* **Unified Request-Reply Contract:** Alongside standard messaging (`send`), the core library provides a strongly typed request-reply contract (`RequestMessage<Msg>` and `NoReplyRequest<Msg>`) that unifies `ask` and `request` interactions for heterogeneous computing—independent of physical actor location (local, isolate, or remote).
 
 ### Actor Lifecycle & Execution (`ActorCell`)
 
-Under the hood, an actor's runtime state, mailbox, behavior stack, and hierarchy are encapsulated inside an internal `ActorCell`. When a message arrives, the cell dequeues it sequentially, binds the current `ActorContext`, invokes the active `Behavior`, and handles state transitions or unhandled failures—guaranteeing single-threaded execution semantics per actor without locks.
+Under the hood, an actor's runtime state, mailbox, behavior stack, and hierarchy are encapsulated inside an internal `ActorCell`. When a message arrives, the cell dequeues it sequentially, binds the current `ActorContext<Msg>`, invokes the active `Behavior<Msg>`, and handles state transitions or unhandled failures—guaranteeing single-threaded execution semantics per actor without locks.
 
 ### Causal Event Model
 
@@ -979,7 +980,7 @@ import 'package:actor_runtime/extensions/isolate_actor.dart';
 import 'package:actor_runtime/extensions/isolate_worker.dart';
 
 Future<void> main() async {
-  final system = ActorSystem(onLog: (String log) => print('  $log'));
+  final system = ActorSystem(onLog: (log) => print('  $log'));
 
   await _runActorIsolateExample(system);
   await _runWorkerFacadeExample(system);
@@ -989,7 +990,9 @@ Future<void> main() async {
 
 /// Shared CPU-bound computation executed inside the worker isolate.
 int countPrimes(int maxNumber) {
-  if (maxNumber < 2) return 0;
+  if (maxNumber < 2) {
+    return 0;
+  }
 
   var count = 0;
   for (var n = 2; n <= maxNumber; n++) {
@@ -1000,13 +1003,17 @@ int countPrimes(int maxNumber) {
         break;
       }
     }
-    if (isPrime) count++;
+
+    if (isPrime) {
+      count++;
+    }
   }
+
   return count;
 }
 
 Behavior<HeavyMathMsg> createHeavyMathActor(ActorContext<HeavyMathMsg> ctx) {
-  return Behavior<HeavyMathMsg>((HeavyMathMsg msg) {
+  return Behavior<HeavyMathMsg>((msg) {
     switch (msg) {
       case ComputePrimeCount(:final maxNumber, :final replyTo):
         final count = countPrimes(maxNumber);
@@ -1024,21 +1031,21 @@ Future<void> _runActorIsolateExample(ActorSystem system) async {
     createHeavyMathActor,
   );
 
-  final heartbeat = Timer.periodic(const Duration(milliseconds: 75), (Timer t) {
+  final heartbeat = Timer.periodic(const Duration(milliseconds: 75), (t) {
     print('[Main Thread] Heartbeat #${t.tick} (UI responsive)');
   });
 
   final done = Completer<void>();
   system.request<HeavyMathMsg, int>(
     mathActor,
-    (ActorRef<int> replyTo) => ComputePrimeCount(3000000, replyTo),
+    (replyTo) => ComputePrimeCount(3000000, replyTo),
     timeout: const Duration(seconds: 5),
-    onDone: (int primeCount) {
+    onDone: (primeCount) {
       heartbeat.cancel();
       print('[Main Thread] Actor result: $primeCount primes found.');
       done.complete();
     },
-    onError: (Object error, StackTrace _) {
+    onError: (error, _) {
       heartbeat.cancel();
       print('[Main Thread] Actor failed: $error');
       done.complete();
@@ -1057,7 +1064,7 @@ Future<void> _runWorkerFacadeExample(ActorSystem system) async {
     countPrimes,
   );
 
-  final heartbeat = Timer.periodic(const Duration(milliseconds: 75), (Timer t) {
+  final heartbeat = Timer.periodic(const Duration(milliseconds: 75), (t) {
     print('[Main Thread] Heartbeat #${t.tick} (UI responsive)');
   });
 
@@ -1065,12 +1072,12 @@ Future<void> _runWorkerFacadeExample(ActorSystem system) async {
   worker.execute(
     3000000,
     timeout: const Duration(seconds: 5),
-    onDone: (int primeCount) {
+    onDone: (primeCount) {
       heartbeat.cancel();
       print('[Main Thread] Worker result: $primeCount primes found.');
       done.complete();
     },
-    onError: (Object error, StackTrace _) {
+    onError: (error, _) {
       heartbeat.cancel();
       print('[Main Thread] Worker failed: $error');
       done.complete();
@@ -1090,17 +1097,23 @@ final class ComputePrimeCount extends HeavyMathMsg {
   ComputePrimeCount(this.maxNumber, this.replyTo);
 
   @override
-  ComputePrimeCount copyWith(ActorRef<Object?> replyTo) =>
+  ComputePrimeCount withReplyTo(ActorRef<Object?> replyTo) =>
       ComputePrimeCount(maxNumber, replyTo.castTo());
 }
 
-sealed class HeavyMathMsg implements IsolateMessage<HeavyMathMsg> {}
+sealed class HeavyMathMsg implements RequestMessage<HeavyMathMsg> {}
 ```
 
 Output:
 
 ```txt
 --- Full Actor Bridge (spawnInIsolate + request) ---
+[Main Thread] Heartbeat #1 (UI responsive)
+[Main Thread] Heartbeat #2 (UI responsive)
+[Main Thread] Heartbeat #3 (UI responsive)
+[Main Thread] Heartbeat #4 (UI responsive)
+[Main Thread] Heartbeat #5 (UI responsive)
+[Main Thread] Heartbeat #6 (UI responsive)
 [Main Thread] Heartbeat #7 (UI responsive)
 [Main Thread] Heartbeat #8 (UI responsive)
 [Main Thread] Heartbeat #9 (UI responsive)
@@ -1112,21 +1125,56 @@ Output:
 [Main Thread] Heartbeat #15 (UI responsive)
 [Main Thread] Heartbeat #16 (UI responsive)
 [Main Thread] Heartbeat #17 (UI responsive)
+[Main Thread] Heartbeat #18 (UI responsive)
+[Main Thread] Heartbeat #19 (UI responsive)
+[Main Thread] Heartbeat #20 (UI responsive)
+[Main Thread] Heartbeat #21 (UI responsive)
+[Main Thread] Heartbeat #22 (UI responsive)
+[Main Thread] Heartbeat #23 (UI responsive)
+[Main Thread] Heartbeat #24 (UI responsive)
+[Main Thread] Heartbeat #25 (UI responsive)
+[Main Thread] Heartbeat #26 (UI responsive)
+[Main Thread] Heartbeat #27 (UI responsive)
+[Main Thread] Heartbeat #28 (UI responsive)
 [Main Thread] Heartbeat #29 (UI responsive)
+[Main Thread] Heartbeat #30 (UI responsive)
+[Main Thread] Heartbeat #31 (UI responsive)
 [Main Thread] Actor result: 216816 primes found.
   [System] Actor AskTemp_MathIsolateActor<NIL, 1> terminated (StoppedGracefully).
   [System] Actor MathIsolateActor<NIL, 0> terminated (ForcefullyStopped(manual)).
 
 --- IsolateWorker Facade (spawnIsolateWorker + execute) ---
+[Main Thread] Heartbeat #1 (UI responsive)
+[Main Thread] Heartbeat #2 (UI responsive)
+[Main Thread] Heartbeat #3 (UI responsive)
+[Main Thread] Heartbeat #4 (UI responsive)
+[Main Thread] Heartbeat #5 (UI responsive)
+[Main Thread] Heartbeat #6 (UI responsive)
+[Main Thread] Heartbeat #7 (UI responsive)
+[Main Thread] Heartbeat #8 (UI responsive)
+[Main Thread] Heartbeat #9 (UI responsive)
+[Main Thread] Heartbeat #10 (UI responsive)
+[Main Thread] Heartbeat #11 (UI responsive)
+[Main Thread] Heartbeat #12 (UI responsive)
+[Main Thread] Heartbeat #13 (UI responsive)
+[Main Thread] Heartbeat #14 (UI responsive)
+[Main Thread] Heartbeat #15 (UI responsive)
+[Main Thread] Heartbeat #16 (UI responsive)
+[Main Thread] Heartbeat #17 (UI responsive)
+[Main Thread] Heartbeat #18 (UI responsive)
+[Main Thread] Heartbeat #19 (UI responsive)
+[Main Thread] Heartbeat #20 (UI responsive)
+[Main Thread] Heartbeat #21 (UI responsive)
+[Main Thread] Heartbeat #22 (UI responsive)
+[Main Thread] Heartbeat #23 (UI responsive)
+[Main Thread] Heartbeat #24 (UI responsive)
+[Main Thread] Heartbeat #25 (UI responsive)
 [Main Thread] Heartbeat #26 (UI responsive)
+[Main Thread] Heartbeat #27 (UI responsive)
 [Main Thread] Worker result: 216816 primes found.
   [System] Actor AskTemp_MathIsolateWorker<NIL, 3> terminated (StoppedGracefully).
   [System] Actor MathIsolateWorker<NIL, 2> terminated (ForcefullyStopped(manual)).
 ```
-
-### Polymorphic Stateful Isolate Actors (`ReplyTo<Msg, Res>` + `askAsync` / `request`)
-
-This example demonstrates a stateful isolate actor (`createHeavyMathActor`) that maintains internal state across messages (a computation cache and request counter) and handles a polymorphic `sealed class` protocol with different response types (`int`, `String`) as well as fire-and-forget commands (`ClearCache`):
 
 ### Polymorphic Stateful Isolate Actors (`IsolateMessage<Msg>` + `askAsync` / `request`)
 
@@ -1215,10 +1263,16 @@ Behavior<HeavyMathMsg> createHeavyMathActor(
   int requestCount = 0,
 }) {
   bool isPrime(int n) {
-    if (n < 2) return false;
-    for (var i = 2; i * i <= n; i++) {
-      if (n % i == 0) return false;
+    if (n < 2) {
+      return false;
     }
+
+    for (var i = 2; i * i <= n; i++) {
+      if (n % i == 0) {
+        return false;
+      }
+    }
+
     return true;
   }
 
@@ -1266,13 +1320,7 @@ Behavior<HeavyMathMsg> createHeavyMathActor(
 }
 
 /// Fire-and-forget command (`tell`): resets actor state without a reply.
-final class ClearCache extends HeavyMathMsg {
-  @override
-  ActorRef<Object?>? get replyTo => null;
-
-  @override
-  ClearCache copyWith(ActorRef<Object?> replyTo) => this;
-}
+final class ClearCache extends HeavyMathMsg with NoReplyRequest {}
 
 /// Request returning an [int] (number of primes).
 final class ComputePrimeCount extends HeavyMathMsg {
@@ -1284,7 +1332,7 @@ final class ComputePrimeCount extends HeavyMathMsg {
   ComputePrimeCount(this.maxNumber, this.replyTo);
 
   @override
-  ComputePrimeCount copyWith(ActorRef<Object?> replyTo) =>
+  ComputePrimeCount withReplyTo(ActorRef<Object?> replyTo) =>
       ComputePrimeCount(maxNumber, replyTo.castTo());
 }
 
@@ -1296,11 +1344,11 @@ final class GetCacheSummary extends HeavyMathMsg {
   GetCacheSummary(this.replyTo);
 
   @override
-  GetCacheSummary copyWith(ActorRef<Object?> replyTo) =>
+  GetCacheSummary withReplyTo(ActorRef<Object?> replyTo) =>
       GetCacheSummary(replyTo.castTo());
 }
 
-sealed class HeavyMathMsg implements IsolateMessage<HeavyMathMsg> {}
+sealed class HeavyMathMsg implements RequestMessage<HeavyMathMsg> {}
 ```
 
 Output:
@@ -1318,13 +1366,10 @@ Output:
 [Main UI Thread] Heartbeat #9 (UI responsive)
 [Main UI Thread] Heartbeat #10 (UI responsive)
 [Main UI Thread] Heartbeat #11 (UI responsive)
-[Main UI Thread] Heartbeat #12 (UI responsive)
-[Main UI Thread] Heartbeat #13 (UI responsive)
 [Main UI Thread] Heartbeat #14 (UI responsive)
 [Main]    -> Computed primes: 216816
   [System] Actor AskTemp_MathIsolateActor<NIL, 1> terminated (StoppedGracefully).
 [Main] 2. Sending same ComputePrimeCount via system.askAsync...
-[Main UI Thread] Heartbeat #15 (UI responsive)
   [System] Actor AskTemp_MathIsolateActor<NIL, 2> terminated (StoppedGracefully).
 [Main]    -> Cached primes: 216816
 [Main] 3. Querying GetCacheSummary via system.askAsync...
@@ -1334,6 +1379,139 @@ Output:
   [System] Actor AskTemp_MathIsolateActor<NIL, 4> terminated (StoppedGracefully).
 [Main]    -> After reset: totalRequests=0, cachedKeys=[]
   [System] Actor MathIsolateActor<NIL, 0> terminated (ForcefullyStopped(manual)).
+```
+
+### Hard Cancellation & Managed Lifecycle (`IsolateWorker` vs `compute()`)
+
+This example runs two sequential 5-step synchronous computations (`_steppedComputation`, 2000 ms total) and triggers an `AbortController` signal at 1000 ms, highlighting the key operational difference between one-shot isolate helpers and a managed `IsolateWorker`:
+
+* **Unstoppable One-Shot Execution (`Isolate.run()` / `compute()`):** Once started, the caller holds only a `Future` with no handle to the underlying `Isolate`. Triggering `AbortSignal` cannot terminate the background thread—it keeps burning CPU through all 5 steps until completion.
+* **Immediate Hard Termination (`IsolateWorker` + `worker.stop()`):** Because `IsolateWorker` is backed by a supervised `ActorRef` inside `ActorSystem`, wiring `signal.listen` to `worker.stop()` immediately kills the backing isolate mid-execution (stopping at step 2/5), cancels pending `execute` requests via `onError`, and cleans up temporary ask actors.
+
+```dart
+import 'dart:async';
+import 'dart:isolate';
+
+import 'package:actor_runtime/actors.dart';
+import 'package:actor_runtime/extensions/abort_controller.dart';
+import 'package:actor_runtime/extensions/isolate_worker.dart';
+
+Future<void> main() async {
+  final system = ActorSystem(onLog: (log) => print('  $log'));
+
+  await _runComputeExample();
+  print('\n--------------------------------------------------\n');
+  await _runWorkerFacadeExample(system);
+
+  system.terminateAll();
+}
+
+String _steppedComputation(int steps) {
+  for (var step = 1; step <= steps; step++) {
+    final sw = Stopwatch()..start();
+    while (sw.elapsed < const Duration(milliseconds: 400)) {}
+    print('[Isolate] step $step/$steps');
+  }
+  print('[Isolate] Done');
+  return 'Completed $steps steps';
+}
+
+Future<void> _runComputeExample() async {
+  print('--- 1. Isolate.run() / compute() (Unstoppable) ---');
+
+  final abortController = AbortController();
+  final startedAt = DateTime.now();
+
+  abortController.signal.listen((e) {
+    final elapsed = DateTime.now().difference(startedAt).inMilliseconds;
+    print(
+        '[Main Thread] Aborted ($e) at ${elapsed}ms -> cannot stop Isolate.run()');
+  });
+
+  final abortTimer = Timer(const Duration(milliseconds: 1000), () {
+    final elapsed = DateTime.now().difference(startedAt).inMilliseconds;
+    print('[Main Thread] Triggering abort at ${elapsed}ms...');
+    abortController.abort();
+  });
+
+  final result = await Isolate.run(() => _steppedComputation(5));
+  abortTimer.cancel();
+
+  print('[Main Thread] Result: $result');
+}
+
+Future<void> _runWorkerFacadeExample(ActorSystem system) async {
+  print('--- 2. IsolateWorker (Hard Stop via AbortSignal) ---');
+
+  final worker = system.spawnIsolateWorker<int, String>(
+    'SteppedIsolateWorker',
+    _steppedComputation,
+  );
+
+  final abortController = AbortController();
+  final startedAt = DateTime.now();
+  final done = Completer<void>();
+
+  abortController.signal.listen((e) {
+    final elapsed = DateTime.now().difference(startedAt).inMilliseconds;
+    print('[Main Thread] Aborted ($e) at ${elapsed}ms -> stopping worker');
+    worker.stop();
+  });
+
+  final abortTimer = Timer(const Duration(milliseconds: 1000), () {
+    final elapsed = DateTime.now().difference(startedAt).inMilliseconds;
+    print('[Main Thread] Triggering abort at ${elapsed}ms...');
+    abortController.abort();
+  });
+
+  worker.execute(
+    5,
+    timeout: const Duration(seconds: 5),
+    onDone: (result) {
+      abortTimer.cancel();
+      print('[Main Thread] Result: $result');
+      if (!done.isCompleted) done.complete();
+    },
+    onError: (error, _) {
+      abortTimer.cancel();
+      print('[Main Thread] Worker failed: $error');
+      if (!done.isCompleted) done.complete();
+    },
+  );
+
+  await done.future;
+
+  // Wait 1200ms to prove steps 4..5 never run
+  await Future<void>.delayed(const Duration(milliseconds: 1200));
+  print('[Main Thread] Exit.');
+}
+```
+
+Output:
+
+```txt
+--- 1. Isolate.run() / compute() (Unstoppable) ---
+[Isolate] step 1/5
+[Isolate] step 2/5
+[Main Thread] Triggering abort at 1007ms...
+[Main Thread] Aborted (AbortException) at 1009ms -> cannot stop Isolate.run()
+[Isolate] step 3/5
+[Isolate] step 4/5
+[Isolate] step 5/5
+[Isolate] Done
+[Main Thread] Result: Completed 5 steps
+
+--------------------------------------------------
+
+--- 2. IsolateWorker (Hard Stop via AbortSignal) ---
+[Isolate] step 1/5
+[Isolate] step 2/5
+[Main Thread] Triggering abort at 1002ms...
+[Main Thread] Aborted (AbortException) at 1002ms -> stopping worker
+  [System] Actor SteppedIsolateWorker<NIL, 0> terminated (ForcefullyStopped(manual)).
+[Main Thread] Worker failed: Bad state: Target actor SteppedIsolateWorker<NIL, 0> terminated before replying (ForcefullyStopped(manual))
+  [System] Actor AskTemp_SteppedIsolateWorker<NIL, 1> terminated (StoppedGracefully).
+[Main Thread] Exit.
 ```
 
 ### Causal Audit & Event Diagrams (`CausalTracer` & Formatters)

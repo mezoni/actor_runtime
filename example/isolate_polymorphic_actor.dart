@@ -76,10 +76,16 @@ Behavior<HeavyMathMsg> createHeavyMathActor(
   int requestCount = 0,
 }) {
   bool isPrime(int n) {
-    if (n < 2) return false;
-    for (var i = 2; i * i <= n; i++) {
-      if (n % i == 0) return false;
+    if (n < 2) {
+      return false;
     }
+
+    for (var i = 2; i * i <= n; i++) {
+      if (n % i == 0) {
+        return false;
+      }
+    }
+
     return true;
   }
 
@@ -127,13 +133,7 @@ Behavior<HeavyMathMsg> createHeavyMathActor(
 }
 
 /// Fire-and-forget command (`tell`): resets actor state without a reply.
-final class ClearCache extends HeavyMathMsg {
-  @override
-  ActorRef<Object?>? get replyTo => null;
-
-  @override
-  ClearCache copyWith(ActorRef<Object?> replyTo) => this;
-}
+final class ClearCache extends HeavyMathMsg with NoReplyRequest {}
 
 /// Request returning an [int] (number of primes).
 final class ComputePrimeCount extends HeavyMathMsg {
@@ -145,7 +145,7 @@ final class ComputePrimeCount extends HeavyMathMsg {
   ComputePrimeCount(this.maxNumber, this.replyTo);
 
   @override
-  ComputePrimeCount copyWith(ActorRef<Object?> replyTo) =>
+  ComputePrimeCount withReplyTo(ActorRef<Object?> replyTo) =>
       ComputePrimeCount(maxNumber, replyTo.castTo());
 }
 
@@ -157,8 +157,8 @@ final class GetCacheSummary extends HeavyMathMsg {
   GetCacheSummary(this.replyTo);
 
   @override
-  GetCacheSummary copyWith(ActorRef<Object?> replyTo) =>
+  GetCacheSummary withReplyTo(ActorRef<Object?> replyTo) =>
       GetCacheSummary(replyTo.castTo());
 }
 
-sealed class HeavyMathMsg implements IsolateMessage<HeavyMathMsg> {}
+sealed class HeavyMathMsg implements RequestMessage<HeavyMathMsg> {}

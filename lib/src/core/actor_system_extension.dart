@@ -3,6 +3,7 @@ import 'dart:async';
 import '_ask.dart';
 import 'actor_ref.dart';
 import 'actor_system.dart';
+import 'messages.dart';
 
 extension ActorSystemExtension on ActorSystem {
   /// Sends a request built by [messageBuilder] to [target] using a pure
@@ -12,7 +13,7 @@ extension ActorSystemExtension on ActorSystem {
   /// invokes [onSuccess] with the reply or [onError] if [target] terminates
   /// before replying ([StateError]) or fails to respond within [timeout]
   /// ([TimeoutException]).
-  void ask<Msg, Res>({
+  void ask<Msg extends RequestMessage<Msg>, Res>({
     required ActorRef<Msg> target,
     required Msg Function(ActorRef<Res> replyTo) messageBuilder,
     required void Function(Res response) onSuccess,
@@ -36,7 +37,7 @@ extension ActorSystemExtension on ActorSystem {
   /// blocking the caller. Completes with a [TimeoutException] if [target] does
   /// not reply within [timeout], or a [StateError] if [target] terminates before
   /// replying.
-  Future<Res> askAsync<Msg, Res>(
+  Future<Res> askAsync<Msg extends RequestMessage<Msg>, Res>(
     ActorRef<Msg> target,
     Msg Function(ActorRef<Res> replyTo) messageBuilder, {
     Duration? timeout,
@@ -143,7 +144,7 @@ extension ActorSystemExtension on ActorSystem {
   /// blocking the caller. Invokes [onError] with a [TimeoutException] if
   /// [target] does not reply within [timeout], or a [StateError] if [target]
   /// terminates before replying.
-  void request<Msg, Res>(
+  void request<Msg extends RequestMessage<Msg>, Res>(
     ActorRef<Msg> target,
     Msg Function(ActorRef<Res> replyTo) messageBuilder, {
     required void Function(Res response) onDone,

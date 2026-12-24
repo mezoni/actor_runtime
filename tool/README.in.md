@@ -31,14 +31,15 @@ This library is the result of close engineering collaboration between human arch
 
 The library provides a pragmatic, type-safe implementation of the Actor Model tailored for Dart's asynchronous execution model.
 
-* **Independent & Lightweight Actor Systems:** Everything lives and executes inside an `ActorSystem`. Systems are completely self-contained and lightweight—you can spin up as many independent actor systems as needed within a single application or test suite without global state collisions.
-* **Behavior-Driven Design:** Actors are not defined by mutable classes, but by declarative `Behavior` descriptions. A behavior defines how an actor reacts to incoming immutable messages and can dynamically transition to a new behavior (`become`) for subsequent messages.
-* **Location-Transparent References:** An actor is exposed externally only as an `ActorRef`—an immutable, lightweight address containing no business logic. Interaction happens strictly via asynchronous message passing.
-* **Contextual Bridge:** During message processing, an actor receives an `ActorContext`. It acts as a dedicated, per-actor bridge to the underlying `ActorSystem`, exposing core primitives (`spawn`, `watch`, `send`, `ask`, `stop`, `scheduleSelf`, etc.) while delegating actual execution and scheduling back to the system.
+* **Independent & Lightweight Actor Systems:** Everything lives and executes inside an `ActorSystem`. Systems are completely self-contained and lightweight - you can spin up as many independent actor systems as needed within a single application or test suite without global state collisions.
+* **Behavior-Driven Design:** Actors are not defined by mutable classes, but by declarative, strongly typed `Behavior<Msg>` descriptions. A behavior defines how an actor reacts to incoming immutable messages and can dynamically transition to a new behavior (`become`) for subsequent messages.
+* **Location-Transparent References:** An actor is exposed externally only as a strongly typed `ActorRef<Msg>`- an immutable, lightweight address containing no business logic. Interaction happens strictly via asynchronous message passing.
+* **Contextual Bridge:** During message processing, an actor receives an `ActorContext<Msg>`. It acts as a dedicated, per-actor bridge to the underlying `ActorSystem`, exposing core primitives (`spawn`, `watch`, `send`, `ask`, `stop`, `scheduleSelf`, etc.) while delegating actual execution and scheduling back to the system.
+* **Unified Request-Reply Contract:** Alongside standard messaging (`send`), the core library provides a strongly typed request-reply contract (`RequestMessage<Msg>` and `NoReplyRequest<Msg>`) that unifies `ask` and `request` interactions for heterogeneous computing—independent of physical actor location (local, isolate, or remote).
 
 ### Actor Lifecycle & Execution (`ActorCell`)
 
-Under the hood, an actor's runtime state, mailbox, behavior stack, and hierarchy are encapsulated inside an internal `ActorCell`. When a message arrives, the cell dequeues it sequentially, binds the current `ActorContext`, invokes the active `Behavior`, and handles state transitions or unhandled failures—guaranteeing single-threaded execution semantics per actor without locks.
+Under the hood, an actor's runtime state, mailbox, behavior stack, and hierarchy are encapsulated inside an internal `ActorCell`. When a message arrives, the cell dequeues it sequentially, binds the current `ActorContext<Msg>`, invokes the active `Behavior<Msg>`, and handles state transitions or unhandled failures—guaranteeing single-threaded execution semantics per actor without locks.
 
 ### Causal Event Model
 
@@ -140,10 +141,6 @@ This example executes the same CPU-intensive prime-counting computation (`countP
 
 {{example:example/isolate_example.dart}}
 
-### Polymorphic Stateful Isolate Actors (`ReplyTo<Msg, Res>` + `askAsync` / `request`)
-
-This example demonstrates a stateful isolate actor (`createHeavyMathActor`) that maintains internal state across messages (a computation cache and request counter) and handles a polymorphic `sealed class` protocol with different response types (`int`, `String`) as well as fire-and-forget commands (`ClearCache`):
-
 ### Polymorphic Stateful Isolate Actors (`IsolateMessage<Msg>` + `askAsync` / `request`)
 
 This example demonstrates a stateful isolate actor (`createHeavyMathActor`) that maintains internal state across messages (a computation cache and request counter) and handles a polymorphic `sealed class` protocol with different response types (`int`, `String`) as well as fire-and-forget commands (`ClearCache`):
@@ -153,6 +150,15 @@ This example demonstrates a stateful isolate actor (`createHeavyMathActor`) that
 * **Multiple Interaction Styles:** Demonstrates event-driven `system.request` callbacks, `Future`-based `system.askAsync` calls (serving cached results immediately without blocking the host event loop), and fire-and-forget `system.send` commands on the same isolate actor.
 
 {{example:example/isolate_polymorphic_actor.dart}}
+
+### Hard Cancellation & Managed Lifecycle (`IsolateWorker` vs `compute()`)
+
+This example runs two sequential 5-step synchronous computations (`_steppedComputation`, 2000 ms total) and triggers an `AbortController` signal at 1000 ms, highlighting the key operational difference between one-shot isolate helpers and a managed `IsolateWorker`:
+
+* **Unstoppable One-Shot Execution (`Isolate.run()` / `compute()`):** Once started, the caller holds only a `Future` with no handle to the underlying `Isolate`. Triggering `AbortSignal` cannot terminate the background thread—it keeps burning CPU through all 5 steps until completion.
+* **Immediate Hard Termination (`IsolateWorker` + `worker.stop()`):** Because `IsolateWorker` is backed by a supervised `ActorRef` inside `ActorSystem`, wiring `signal.listen` to `worker.stop()` immediately kills the backing isolate mid-execution (stopping at step 2/5), cancels pending `execute` requests via `onError`, and cleans up temporary ask actors.
+
+{{example:example/isolate_worker_vs_compute.dart}}
 
 ### Causal Audit & Event Diagrams (`CausalTracer` & Formatters)
 

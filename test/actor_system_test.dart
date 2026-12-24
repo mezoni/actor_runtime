@@ -219,40 +219,6 @@ void main() {
       expect(clientProbe.expectMessage<String>(), 'done:work:2');
     });
 
-    test('7. Ask pattern (successful reply & timeout cleanup)', () async {
-      final echo = kit.system.spawn<({String text, ActorRef<String> replyTo})>(
-        'Echo',
-        (ctx) => Behavior((msg) {
-          if (msg.text != 'hang') {
-            ctx.send(msg.replyTo, 'echo:${msg.text}');
-          }
-          return Behavior.same();
-        }),
-      );
-
-      // 7a. Successful ask
-      final replyFuture = kit.system
-          .askAsync<({String text, ActorRef<String> replyTo}), String>(
-        echo,
-        (replyTo) => (text: 'ping', replyTo: replyTo),
-      );
-      kit.flush();
-      expect(await replyFuture, 'echo:ping');
-      expect(kit.system.activeActorCount, 1); // Temp actor cleaned up
-
-      // 7b. Timed-out ask
-      final timeoutFuture = kit.system
-          .askAsync<({String text, ActorRef<String> replyTo}), String>(
-        echo,
-        (replyTo) => (text: 'hang', replyTo: replyTo),
-        timeout: const Duration(milliseconds: 100),
-      );
-      kit.advanceTime(const Duration(milliseconds: 100));
-
-      await expectLater(timeoutFuture, throwsA(isA<TimeoutException>()));
-      expect(kit.system.activeActorCount, 1); // Timed-out temp actor cleaned up
-    });
-
     test('8. pipeTo bridges external Future & preserves causal activator',
         () async {
       final events = <ActorEvent>[];
@@ -291,46 +257,6 @@ void main() {
       expect(events[1].activatorId, events[0].id);
 
       tracedSystem.terminateAll();
-    });
-
-    test('10. Ask fails fast when target actor is dead or crashes mid-flight',
-        () async {
-      final fragile =
-          kit.system.spawn<({String cmd, ActorRef<String> replyTo})>(
-        'Fragile',
-        (ctx) => Behavior((msg) {
-          if (msg.cmd == 'crash') {
-            throw StateError('Worker exploded');
-          }
-          ctx.send(msg.replyTo, 'ok');
-          return Behavior.same();
-        }),
-      );
-
-      // 10a. Target crashes while processing ask -> fails immediately without waiting for timeout
-      final crashFuture =
-          kit.system.askAsync<({String cmd, ActorRef<String> replyTo}), String>(
-        fragile,
-        (replyTo) => (cmd: 'crash', replyTo: replyTo),
-        timeout: const Duration(seconds: 10),
-      );
-      kit.flush();
-
-      await expectLater(crashFuture, throwsA(isA<StateError>()));
-      expect(
-          kit.system.activeActorCount, 0); // Both fragile and tempActor stopped
-
-      // 10b. Target is already stopped before ask is called -> fails immediately
-      final deadFuture =
-          kit.system.askAsync<({String cmd, ActorRef<String> replyTo}), String>(
-        fragile,
-        (replyTo) => (cmd: 'ping', replyTo: replyTo),
-        timeout: const Duration(seconds: 10),
-      );
-      kit.flush();
-
-      await expectLater(deadFuture, throwsA(isA<StateError>()));
-      expect(kit.system.activeActorCount, 0);
     });
 
     test('11. Scheduled timers are cancelled on stop & preserve activatorId',

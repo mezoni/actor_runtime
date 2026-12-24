@@ -19,10 +19,9 @@ final class IsolateWorker<Req, Res> {
   }) {
     _system.request<_WorkerEnvelope<Req, Res>, _WorkerOutcome<Res>>(
       _ref,
-      (ActorRef<_WorkerOutcome<Res>> replyTo) =>
-          _WorkerEnvelope<Req, Res>(message, replyTo),
+      (replyTo) => _WorkerEnvelope<Req, Res>(message, replyTo),
       timeout: timeout,
-      onDone: (_WorkerOutcome<Res> outcome) {
+      onDone: (outcome) {
         switch (outcome) {
           case _WorkerSuccess<Res>(:final value):
             onDone(value);
@@ -39,7 +38,7 @@ final class IsolateWorker<Req, Res> {
 }
 
 final class _WorkerEnvelope<Req, Res>
-    implements IsolateMessage<_WorkerEnvelope<Req, Res>> {
+    implements RequestMessage<_WorkerEnvelope<Req, Res>> {
   final Req payload;
 
   @override
@@ -48,7 +47,7 @@ final class _WorkerEnvelope<Req, Res>
   const _WorkerEnvelope(this.payload, this.replyTo);
 
   @override
-  _WorkerEnvelope<Req, Res> copyWith(ActorRef<Object?> replyTo) =>
+  _WorkerEnvelope<Req, Res> withReplyTo(ActorRef<Object?> replyTo) =>
       _WorkerEnvelope<Req, Res>(payload, replyTo.castTo());
 }
 
@@ -76,8 +75,7 @@ extension IsolateWorkerExtension on ActorSystem {
   ) {
     final ref = spawnInIsolate<_WorkerEnvelope<Req, Res>>(
       name,
-      (ActorContext<_WorkerEnvelope<Req, Res>> ctx) =>
-          Behavior<_WorkerEnvelope<Req, Res>>((_WorkerEnvelope<Req, Res> msg) {
+      (ctx) => Behavior<_WorkerEnvelope<Req, Res>>((msg) {
         try {
           final value = handler(msg.payload);
           ctx.send(msg.replyTo, _WorkerSuccess<Res>(value));

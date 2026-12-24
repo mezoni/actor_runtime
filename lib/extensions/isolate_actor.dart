@@ -4,27 +4,6 @@ import 'dart:isolate';
 
 import '../actors.dart';
 
-/// Factory function creating the root [Behavior] inside a dedicated isolate.
-typedef RemoteBehaviorFactory<Msg> = Behavior<Msg> Function(
-  ActorContext<Msg> ctx,
-);
-
-/// Contract for messages handled by actors spawned via
-/// [IsolateActorExtension.spawnInIsolate].
-///
-/// Implementing this interface lets the isolate bridge automatically extract
-/// and rebind [replyTo] targets across isolate boundaries without manual
-/// `extractReplyTo` / `replaceReplyTo` closures.
-abstract interface class IsolateMessage<Msg> {
-  /// The reply target expecting a response, or `null` for fire-and-forget
-  /// (`tell`) messages.
-  ActorRef<Object?>? get replyTo;
-
-  /// Returns a copy of this message with [replyTo] replaced by an
-  /// isolate-local bridge reference.
-  Msg copyWith(ActorRef<Object?> replyTo);
-}
-
 /// Error thrown when an isolate actor fails with an unsendable exception or
 /// exits unexpectedly without completing normally.
 final class RemoteError implements Exception {
@@ -47,9 +26,9 @@ extension IsolateActorExtension on ActorSystem {
   /// Messages are strictly queued in FIFO order and flushed to the worker
   /// isolate via a single scheduled drain loop once the isolate completes its
   /// startup handshake.
-  ActorRef<Msg> spawnInIsolate<Msg extends IsolateMessage<Msg>>(
+  ActorRef<Msg> spawnInIsolate<Msg extends RequestMessage<Msg>>(
     String name,
-    RemoteBehaviorFactory<Msg> factory,
+    BehaviorFactory<Msg> factory,
   ) {
     final mainReceivePort = ReceivePort();
     final pendingEnvelopes = ListQueue<_RemoteEnvelope<Msg>>();
@@ -231,7 +210,7 @@ extension IsolateActorExtension on ActorSystem {
   }
 }
 
-void _isolateWorkerEntry<Msg extends IsolateMessage<Msg>>(
+void _isolateWorkerEntry<Msg extends RequestMessage<Msg>>(
   _WorkerInit<Msg> init,
 ) {
   final workerReceivePort = ReceivePort();
@@ -304,7 +283,7 @@ void _isolateWorkerEntry<Msg extends IsolateMessage<Msg>>(
           },
         );
 
-        final patchedMsg = payload.copyWith(replyBridge);
+        final patchedMsg = payload.withReplyTo(replyBridge);
         workerSystem.send(workerActor, patchedMsg);
       } else {
         workerSystem.send(workerActor, payload);
@@ -348,9 +327,9 @@ final class _ShutdownIsolate {
   const _ShutdownIsolate();
 }
 
-final class _WorkerInit<Msg extends IsolateMessage<Msg>> {
+final class _WorkerInit<Msg extends RequestMessage<Msg>> {
   final String name;
-  final RemoteBehaviorFactory<Msg> factory;
+  final BehaviorFactory<Msg> factory;
   final SendPort mainPort;
 
   const _WorkerInit({

@@ -5,6 +5,7 @@ import 'actor_context.dart';
 import 'actor_ref.dart';
 import 'actor_system_extension.dart';
 import 'behavior.dart';
+import 'messages.dart';
 
 extension ActorContextExtension<Msg> on ActorContext<Msg> {
   /// Sends a request built by [messageBuilder] to [target] and adapts the
@@ -19,7 +20,7 @@ extension ActorContextExtension<Msg> on ActorContext<Msg> {
   /// responder's turn when the outcome arrives. Keep them pure, side-effect-free
   /// transformations into [Msg]; perform all state updates and error handling
   /// inside this actor's [Behavior] upon receiving the mapped message.
-  void ask<TargetMsg, Res>({
+  void ask<TargetMsg extends RequestMessage<TargetMsg>, Res>({
     required ActorRef<TargetMsg> target,
     required TargetMsg Function(ActorRef<Res> replyTo) messageBuilder,
     required Msg Function(Res response) onSuccess,

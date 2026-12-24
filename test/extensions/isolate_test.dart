@@ -245,17 +245,17 @@ final class _Add extends _CounterMsg {
   ActorRef<Object?>? get replyTo => null;
 
   @override
-  _Add copyWith(ActorRef<Object?> replyTo) => this;
+  _Add withReplyTo(ActorRef<Object?> replyTo) => this;
 }
 
-sealed class _CounterMsg implements IsolateMessage<_CounterMsg> {}
+sealed class _CounterMsg implements RequestMessage<_CounterMsg> {}
 
 final class _CrashAsync extends _CounterMsg {
   @override
   ActorRef<Object?>? get replyTo => null;
 
   @override
-  _CrashAsync copyWith(ActorRef<Object?> replyTo) => this;
+  _CrashAsync withReplyTo(ActorRef<Object?> replyTo) => this;
 }
 
 final class _CrashTyped extends _CounterMsg {
@@ -263,7 +263,7 @@ final class _CrashTyped extends _CounterMsg {
   ActorRef<Object?>? get replyTo => null;
 
   @override
-  _CrashTyped copyWith(ActorRef<Object?> replyTo) => this;
+  _CrashTyped withReplyTo(ActorRef<Object?> replyTo) => this;
 }
 
 final class _CrashUnsendable extends _CounterMsg {
@@ -271,7 +271,7 @@ final class _CrashUnsendable extends _CounterMsg {
   ActorRef<Object?>? get replyTo => null;
 
   @override
-  _CrashUnsendable copyWith(ActorRef<Object?> replyTo) => this;
+  _CrashUnsendable withReplyTo(ActorRef<Object?> replyTo) => this;
 }
 
 final class _GetIsolateHash extends _CounterMsg {
@@ -281,7 +281,7 @@ final class _GetIsolateHash extends _CounterMsg {
   _GetIsolateHash(this.replyTo);
 
   @override
-  _GetIsolateHash copyWith(ActorRef<Object?> replyTo) =>
+  _GetIsolateHash withReplyTo(ActorRef<Object?> replyTo) =>
       _GetIsolateHash(replyTo.castTo());
 }
 
@@ -292,7 +292,8 @@ final class _GetLabel extends _CounterMsg {
   _GetLabel(this.replyTo);
 
   @override
-  _GetLabel copyWith(ActorRef<Object?> replyTo) => _GetLabel(replyTo.castTo());
+  _GetLabel withReplyTo(ActorRef<Object?> replyTo) =>
+      _GetLabel(replyTo.castTo());
 }
 
 final class _GetTotal extends _CounterMsg {
@@ -302,7 +303,8 @@ final class _GetTotal extends _CounterMsg {
   _GetTotal(this.replyTo);
 
   @override
-  _GetTotal copyWith(ActorRef<Object?> replyTo) => _GetTotal(replyTo.castTo());
+  _GetTotal withReplyTo(ActorRef<Object?> replyTo) =>
+      _GetTotal(replyTo.castTo());
 }
 
 final class _KillIsolate extends _CounterMsg {
@@ -310,7 +312,7 @@ final class _KillIsolate extends _CounterMsg {
   ActorRef<Object?>? get replyTo => null;
 
   @override
-  _KillIsolate copyWith(ActorRef<Object?> replyTo) => this;
+  _KillIsolate withReplyTo(ActorRef<Object?> replyTo) => this;
 }
 
 final class _StopSelf extends _CounterMsg {
@@ -318,5 +320,5 @@ final class _StopSelf extends _CounterMsg {
   ActorRef<Object?>? get replyTo => null;
 
   @override
-  _StopSelf copyWith(ActorRef<Object?> replyTo) => this;
+  _StopSelf withReplyTo(ActorRef<Object?> replyTo) => this;
 }

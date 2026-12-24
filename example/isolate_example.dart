@@ -5,7 +5,7 @@ import 'package:actor_runtime/extensions/isolate_actor.dart';
 import 'package:actor_runtime/extensions/isolate_worker.dart';
 
 Future<void> main() async {
-  final system = ActorSystem(onLog: (String log) => print('  $log'));
+  final system = ActorSystem(onLog: (log) => print('  $log'));
 
   await _runActorIsolateExample(system);
   await _runWorkerFacadeExample(system);
@@ -15,7 +15,9 @@ Future<void> main() async {
 
 /// Shared CPU-bound computation executed inside the worker isolate.
 int countPrimes(int maxNumber) {
-  if (maxNumber < 2) return 0;
+  if (maxNumber < 2) {
+    return 0;
+  }
 
   var count = 0;
   for (var n = 2; n <= maxNumber; n++) {
@@ -26,13 +28,17 @@ int countPrimes(int maxNumber) {
         break;
       }
     }
-    if (isPrime) count++;
+
+    if (isPrime) {
+      count++;
+    }
   }
+
   return count;
 }
 
 Behavior<HeavyMathMsg> createHeavyMathActor(ActorContext<HeavyMathMsg> ctx) {
-  return Behavior<HeavyMathMsg>((HeavyMathMsg msg) {
+  return Behavior<HeavyMathMsg>((msg) {
     switch (msg) {
       case ComputePrimeCount(:final maxNumber, :final replyTo):
         final count = countPrimes(maxNumber);
@@ -50,21 +56,21 @@ Future<void> _runActorIsolateExample(ActorSystem system) async {
     createHeavyMathActor,
   );
 
-  final heartbeat = Timer.periodic(const Duration(milliseconds: 75), (Timer t) {
+  final heartbeat = Timer.periodic(const Duration(milliseconds: 75), (t) {
     print('[Main Thread] Heartbeat #${t.tick} (UI responsive)');
   });
 
   final done = Completer<void>();
   system.request<HeavyMathMsg, int>(
     mathActor,
-    (ActorRef<int> replyTo) => ComputePrimeCount(3000000, replyTo),
+    (replyTo) => ComputePrimeCount(3000000, replyTo),
     timeout: const Duration(seconds: 5),
-    onDone: (int primeCount) {
+    onDone: (primeCount) {
       heartbeat.cancel();
       print('[Main Thread] Actor result: $primeCount primes found.');
       done.complete();
     },
-    onError: (Object error, StackTrace _) {
+    onError: (error, _) {
       heartbeat.cancel();
       print('[Main Thread] Actor failed: $error');
       done.complete();
@@ -83,7 +89,7 @@ Future<void> _runWorkerFacadeExample(ActorSystem system) async {
     countPrimes,
   );
 
-  final heartbeat = Timer.periodic(const Duration(milliseconds: 75), (Timer t) {
+  final heartbeat = Timer.periodic(const Duration(milliseconds: 75), (t) {
     print('[Main Thread] Heartbeat #${t.tick} (UI responsive)');
   });
 
@@ -91,12 +97,12 @@ Future<void> _runWorkerFacadeExample(ActorSystem system) async {
   worker.execute(
     3000000,
     timeout: const Duration(seconds: 5),
-    onDone: (int primeCount) {
+    onDone: (primeCount) {
       heartbeat.cancel();
       print('[Main Thread] Worker result: $primeCount primes found.');
       done.complete();
     },
-    onError: (Object error, StackTrace _) {
+    onError: (error, _) {
       heartbeat.cancel();
       print('[Main Thread] Worker failed: $error');
       done.complete();
@@ -116,8 +122,8 @@ final class ComputePrimeCount extends HeavyMathMsg {
   ComputePrimeCount(this.maxNumber, this.replyTo);
 
   @override
-  ComputePrimeCount copyWith(ActorRef<Object?> replyTo) =>
+  ComputePrimeCount withReplyTo(ActorRef<Object?> replyTo) =>
       ComputePrimeCount(maxNumber, replyTo.castTo());
 }
 
-sealed class HeavyMathMsg implements IsolateMessage<HeavyMathMsg> {}
+sealed class HeavyMathMsg implements RequestMessage<HeavyMathMsg> {}

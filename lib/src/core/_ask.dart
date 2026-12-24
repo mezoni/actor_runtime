@@ -3,6 +3,7 @@ import 'actor_context.dart';
 import 'actor_ref.dart';
 import 'actor_system.dart';
 import 'behavior.dart';
+import 'messages.dart';
 import 'termination.dart';
 
 /// Core implementation of the request-response (`ask`) pattern.
@@ -14,13 +15,15 @@ import 'termination.dart';
 ///
 /// Guarantees that at most one of [onSuccess] or [onError] is invoked:
 /// - Invokes [onSuccess] when [target] replies with a message of type [Res].
+/// - Invokes [onError] with a [StateError] if [target] replies with an
+///   unexpected message type.
 /// - Invokes [onError] with a [TimeoutException] if [timeout] expires first.
 /// - Invokes [onError] with a [StateError] if [target] terminates before
 ///   replying or if the temporary responder is stopped prematurely (for
 ///   example, when [parent] stops).
 /// - Catches synchronous exceptions thrown by [messageBuilder], stops the
 ///   temporary responder, and forwards the error to [onError].
-void askInternal<Msg, Res>({
+void askInternal<Msg extends RequestMessage<Msg>, Res>({
   required ActorSystem system,
   required ActorRef<Msg> target,
   required Msg Function(ActorRef<Res> replyTo) messageBuilder,
@@ -56,7 +59,16 @@ void askInternal<Msg, Res>({
 
       if (!settled) {
         settled = true;
-        onSuccess(msg as Res);
+        if (msg is Res) {
+          onSuccess(msg);
+        } else {
+          onError(
+            StateError(
+              'Expected reply of type $Res from $target, but received ${msg.runtimeType}: $msg',
+            ),
+            StackTrace.current,
+          );
+        }
       }
 
       return Behavior.stopped();
