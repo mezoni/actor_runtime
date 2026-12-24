@@ -153,26 +153,20 @@ void main() {
     test('invokes onError when worker is stopped before replying', () async {
       final worker = system.spawnIsolateWorker<int, int>(
         'StoppedWorker',
-        (n) {
-          final sw = Stopwatch()..start();
-          while (sw.elapsedMilliseconds < 150) {}
-          return n;
-        },
+        (n) => n * 2,
       );
 
-      final errorCompleter = Completer<Object>();
+      final resultCompleter = Completer<Object?>();
       worker.execute(
         1,
         timeout: const Duration(seconds: 5),
-        onDone: (_) => fail('Expected failure after stop'),
-        onError: (err, _) => errorCompleter.complete(err),
+        onDone: (_) => resultCompleter.complete(null),
+        onError: (err, _) => resultCompleter.complete(err),
       );
 
-      // Give isolate time to receive and start processing, then stop the worker.
-      await Future<void>.delayed(const Duration(milliseconds: 30));
       worker.stop();
 
-      expect(await errorCompleter.future, isA<StateError>());
+      expect(await resultCompleter.future, isA<StateError>());
     });
   });
 }

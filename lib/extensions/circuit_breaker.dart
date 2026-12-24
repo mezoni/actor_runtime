@@ -263,6 +263,7 @@ final class _CallFailed<R> extends CircuitBreakerMsg with NoReplyRequest {
 
   final StackTrace stackTrace;
 
+  @override
   final ActorRef<CircuitOutcome<R>> replyTo;
 
   final bool wasTrial;
@@ -282,6 +283,7 @@ final class _CallFailed<R> extends CircuitBreakerMsg with NoReplyRequest {
 final class _CallSucceeded<R> extends CircuitBreakerMsg with NoReplyRequest {
   final R value;
 
+  @override
   final ActorRef<CircuitOutcome<R>> replyTo;
 
   final bool wasTrial;

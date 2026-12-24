@@ -217,7 +217,7 @@ Behavior<C> createEventSourcedBehavior<C, E, S>(
   machine.recover(onRecoveryCompleted);
 
   return Behavior<C>(
-    (command) => machine.handleCommand(command),
+    machine.handleCommand,
     onStop: onStop,
   );
 }

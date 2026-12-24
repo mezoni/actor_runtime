@@ -189,7 +189,7 @@ final class _SupervisorMachine<Msg> {
         ctx.spawn<Msg>(childNameBuilder(childName, _generation), childFactory);
     ctx.watch<Msg>(
       target: _activeChild,
-      onTerminated: (signal) => _ChildTerminated<Msg>(signal),
+      onTerminated: _ChildTerminated<Msg>.new,
     );
 
     if (strategy case BackoffRestartStrategy(:final resetAfter)

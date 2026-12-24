@@ -243,6 +243,7 @@ class VirtualTimeScheduler implements Scheduler {
   VirtualTimeScheduler({this.maxTasksPerAdvance = 100000});
 
   /// Current elapsed virtual time since the scheduler was created.
+  @override
   Duration get now => _now;
 
   /// Advances virtual time by [duration], executing all active tasks due at or

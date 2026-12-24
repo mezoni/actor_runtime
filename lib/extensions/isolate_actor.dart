@@ -36,37 +36,46 @@ extension IsolateActorExtension on ActorSystem {
 
     Isolate? isolate;
     SendPort? workerSendPort;
-    var isStopped = false;
+    var isStopping = false;
+    var isPortClosed = false;
     var isFlushScheduled = false;
     var isFlushing = false;
 
-    void cleanup() {
-      if (isStopped) {
+    void closeMainPort() {
+      if (isPortClosed) {
+        return;
+      }
+      isPortClosed = true;
+      mainReceivePort.close();
+    }
+
+    void requestStop() {
+      if (isStopping) {
         return;
       }
 
-      isStopped = true;
+      isStopping = true;
       pendingEnvelopes.clear();
       for (final port in activeReplyPorts) {
         port.close();
       }
-
       activeReplyPorts.clear();
-      mainReceivePort.close();
+
+      workerSendPort?.send(const _ShutdownIsolate());
       isolate?.kill(priority: Isolate.immediate);
-      isolate = null;
+      closeMainPort();
     }
 
     void flush() {
       isFlushScheduled = false;
       final port = workerSendPort;
-      if (isStopped || port == null || isFlushing) {
+      if (isStopping || port == null || isFlushing) {
         return;
       }
 
       isFlushing = true;
       try {
-        while (!isStopped && pendingEnvelopes.isNotEmpty) {
+        while (!isStopping && pendingEnvelopes.isNotEmpty) {
           port.send(pendingEnvelopes.removeFirst());
         }
       } finally {
@@ -75,7 +84,7 @@ extension IsolateActorExtension on ActorSystem {
     }
 
     void scheduleFlush() {
-      if (isStopped ||
+      if (isStopping ||
           workerSendPort == null ||
           isFlushScheduled ||
           isFlushing) {
@@ -87,7 +96,7 @@ extension IsolateActorExtension on ActorSystem {
     }
 
     void enqueue(_RemoteEnvelope<Msg> envelope) {
-      if (isStopped) {
+      if (isStopping) {
         return;
       }
 
@@ -113,7 +122,7 @@ extension IsolateActorExtension on ActorSystem {
               replyReceiver.listen((reply) {
                 activeReplyPorts.remove(replyReceiver);
                 replyReceiver.close();
-                if (!isStopped) {
+                if (!isStopping) {
                   send(hostReplyRef, reply);
                 }
               });
@@ -125,10 +134,7 @@ extension IsolateActorExtension on ActorSystem {
 
             return Behavior.same();
           },
-          onStop: () {
-            workerSendPort?.send(const _ShutdownIsolate());
-            cleanup();
-          },
+          onStop: requestStop,
         );
       },
     );
@@ -136,14 +142,27 @@ extension IsolateActorExtension on ActorSystem {
     final proxyRef = ActorRef<Msg>.castFrom(rawProxyRef);
 
     void failProxy(Object error, StackTrace stackTrace) {
-      cleanup();
+      requestStop();
       if (activeActors.contains(rawProxyRef)) {
         send(rawProxyRef, _ProxyCrashSignal(error, stackTrace));
       }
     }
 
     mainReceivePort.listen((message) {
-      if (isStopped) {
+      if (message == null) {
+        isolate = null;
+        closeMainPort();
+        if (!isStopping) {
+          final error = RemoteError(
+            'Isolate "$name" exited unexpectedly without completing',
+            '',
+          );
+          failProxy(error, StackTrace.empty);
+        }
+        return;
+      }
+
+      if (isStopping) {
         return;
       }
 
@@ -154,7 +173,7 @@ extension IsolateActorExtension on ActorSystem {
           break;
 
         case _IsolateCompleted():
-          cleanup();
+          requestStop();
           stop(rawProxyRef);
           break;
 
@@ -169,15 +188,6 @@ extension IsolateActorExtension on ActorSystem {
           );
 
           failProxy(error, error.stackTrace);
-          break;
-
-        case null:
-          final error = RemoteError(
-            'Isolate "$name" exited unexpectedly without completing',
-            '',
-          );
-
-          failProxy(error, StackTrace.empty);
           break;
       }
     });
@@ -194,13 +204,14 @@ extension IsolateActorExtension on ActorSystem {
         onExit: mainReceivePort.sendPort,
       ).then(
         (spawned) {
-          if (isStopped) {
+          if (isStopping) {
             spawned.kill(priority: Isolate.immediate);
           } else {
             isolate = spawned;
           }
         },
         onError: (Object error, StackTrace stackTrace) {
+          closeMainPort();
           failProxy(error, stackTrace);
         },
       ),
@@ -210,11 +221,12 @@ extension IsolateActorExtension on ActorSystem {
   }
 }
 
-void _isolateWorkerEntry<Msg extends RequestMessage<Msg>>(
+Future<void> _isolateWorkerEntry<Msg extends RequestMessage<Msg>>(
   _WorkerInit<Msg> init,
-) {
-  final workerReceivePort = ReceivePort();
+) async {
+  await Future<void>.delayed(Duration.zero);
 
+  final workerReceivePort = ReceivePort();
   var isWorkerClosed = false;
 
   void closeWorker() {

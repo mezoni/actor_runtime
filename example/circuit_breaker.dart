@@ -31,6 +31,8 @@ Future<void> main() async {
   for (var i = 0; i < 2; i++) {
     try {
       await breaker.executeAsync(chargePayment);
+      // CircuitBreakerOpenException or StateError is expected when rejecting calls.
+      // ignore: avoid_catching_errors
     } on StateError catch (e) {
       print('Call failed: $e');
     }

@@ -25,6 +25,9 @@ Actor model library with typed behaviors and causal event tracking, inspired by 
     - [Supervision \& Fault Tolerance (`spawnSupervised`)](#supervision--fault-tolerance-spawnsupervised)
     - [Routers \& Worker Pools (`spawnPool` \& `spawnGroup`)](#routers--worker-pools-spawnpool--spawngroup)
     - [Event Sourcing \& Persistence (`spawnEventSourced`)](#event-sourcing--persistence-spawneventsourced)
+    - [Distributed Workflows \& Sagas (`runSaga` \& `startSaga`)](#distributed-workflows--sagas-runsaga--startsaga)
+    - [Location-Transparent Remoting (`ActorNode`)](#location-transparent-remoting-actornode)
+    - [Reactive State \& Selectors (`spawnStateful` \& `selectState`)](#reactive-state--selectors-spawnstateful--selectstate)
 
 ## Installation
 
@@ -291,3 +294,33 @@ When a single actor becomes a bottleneck—or when you want to partition state b
 - **Built-In Causal Audit Trail:** Every `PersistedEnvelope` records its monotonic `Scheduler.now` timestamp alongside the triggering `ActorEvent` metadata (`causalEvent`), giving you end-to-end traceability out of the box.
 
 {{example:example/persistence.dart}}
+
+### Distributed Workflows & Sagas (`runSaga` & `startSaga`)
+
+When a business workflow spans multiple actors or external services (such as reserving inventory, charging a card, and booking delivery), a failure halfway through requires rolling back earlier steps. `runSaga` (and `ActorContext.startSaga` inside a `Behavior`) spawns a short-lived coordinator actor to orchestrate the workflow safely:
+
+- **Sequential Execution & State Threading:** Each `SagaStep` receives the context produced by the previous step (`TContext`) and advances the workflow only upon success.
+- **Automatic Reverse-Order Compensation:** If any step throws synchronously or fails asynchronously, the coordinator executes the `compensate` handlers of all previously completed steps in strict reverse order and reports both `compensatedSteps` and any `compensationErrors` via `SagaCompensated`.
+- **Non-Blocking Actor & Async APIs:** External callers can `await system.runSaga(...)` with a configurable `timeout`, while parent actors can call `ctx.startSaga(...)` to receive the `SagaResult` directly in their mailbox without blocking.
+
+{{example:example/saga.dart}}
+
+### Location-Transparent Remoting (`ActorNode`)
+
+`ActorNode` extends location transparency across processes and machines over WebSockets. Callers interact with remote actors through a standard typed `ActorRef<Msg>`—using `send`, `ask`, or `askAsync`—without knowing whether the target lives in the same process or on another host:
+
+- **Expose & Connect (`expose` & `remoteRef`):** Bind an `ActorNode` to a port, expose local actors by string path (`node.expose('greeter', ref)`), and obtain typed proxy references from any peer (`node.remoteRef('ws://...', 'greeter')`).
+- **Automatic Request-Reply Bridging:** Messages implementing `RequestMessage` automatically wire ephemeral network reply bridges so `ask` and `askAsync` work transparently over WebSockets, complete with `replyTimeout` expiry and DeathWatch cleanup.
+- **Type-Safe JSON Serialization (`JsonCodecRegistry`):** Register `TypeSerializer` adapters once to encode and decode domain messages and replies across nodes (shared with `JsonFileEventJournal` for persistent event logs).
+
+{{example:example/remote.dart}}
+
+### Reactive State & Selectors (`spawnStateful` & `selectState`)
+
+`spawnStateful` brings Bloc / StateNotifier-style state management into the actor model without coupling your actor's core loop to Dart `Stream`s. An actor holds an immutable `State`, transitions synchronously on each incoming `Cmd`, and pushes updates only when state actually changes:
+
+- **Zero-Allocation Push Observers (`subscribeState` & `ActorObserver`):** Attach lightweight callbacks with optional initial snapshot replay (`replayCurrent: true`) and automatic change deduplication (`emitOnlyOnChange: true`).
+- **Fine-Grained Slice Selectors (`selectState` & `toSelectedStream`):** Subscribe to a derived slice of state (such as `state.name` or `state.unreadNotifications`) so observers and UI widgets rebuild only when their specific slice changes.
+- **Lazy Dart `Stream` Bridges (`toStateStream`):** Expose actor state or selected slices as standard lazy `Stream`s that subscribe on `listen` and unsubscribe cleanly on `cancel`.
+
+{{example:example/stateful_actor.dart}}
