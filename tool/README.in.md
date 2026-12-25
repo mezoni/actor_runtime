@@ -26,7 +26,7 @@ Actor model library with typed behaviors and causal event tracking, inspired by 
     - [Routers \& Worker Pools (`spawnPool` \& `spawnGroup`)](#routers--worker-pools-spawnpool--spawngroup)
     - [Event Sourcing \& Persistence (`spawnEventSourced`)](#event-sourcing--persistence-spawneventsourced)
     - [Distributed Workflows \& Sagas (`runSaga` \& `startSaga`)](#distributed-workflows--sagas-runsaga--startsaga)
-    - [Location-Transparent Remoting (`ActorNode`)](#location-transparent-remoting-actornode)
+    - [Location-Transparent Remoting \& Pluggable Transports (`ActorNode`)](#location-transparent-remoting--pluggable-transports-actornode)
     - [Reactive State \& Selectors (`spawnStateful` \& `selectState`)](#reactive-state--selectors-spawnstateful--selectstate)
 
 ## Installation
@@ -58,11 +58,11 @@ This library is the result of close engineering collaboration between human arch
 
 The library provides a pragmatic, type-safe implementation of the Actor Model tailored for Dart's asynchronous execution model.
 
-- **Independent & Lightweight Actor Systems:** Everything lives and executes inside an `ActorSystem`. Systems are completely self-contained and lightweight - you can spin up as many independent actor systems as needed within a single application or test suite without global state collisions.
-- **Behavior-Driven Design:** Actors are not defined by mutable classes, but by declarative, strongly typed `Behavior<Msg>` descriptions. A behavior defines how an actor reacts to incoming immutable messages and can dynamically transition to a new behavior (`become`) for subsequent messages.
-- **Location-Transparent References:** An actor is exposed externally only as a strongly typed `ActorRef<Msg>`- an immutable, lightweight address containing no business logic. Interaction happens strictly via asynchronous message passing.
-- **Contextual Bridge:** During message processing, an actor receives an `ActorContext<Msg>`. It acts as a dedicated, per-actor bridge to the underlying `ActorSystem`, exposing core primitives (`spawn`, `watch`, `send`, `ask`, `stop`, `scheduleSelf`, etc.) while delegating actual execution and scheduling back to the system.
-- **Unified Request-Reply Contract:** Alongside standard messaging (`send`), the core library provides a strongly typed request-reply contract (`RequestMessage<Msg>` and `NoReplyRequest<Msg>`) that unifies `ask` and `request` interactions for heterogeneous computing—independent of physical actor location (local, isolate, or remote).
+- **Independent, Lightweight & Deterministic Systems:** Everything lives and executes inside an `ActorSystem`. Systems are completely self-contained and lightweight—spin up as many independent actor systems as needed without global state collisions, and swap the underlying `Scheduler` (with monotonic `now` clock tracking) to run time-dependent logic deterministically in tests.
+- **Composable Behavior-Driven Design:** Actors are not defined by mutable classes, but by declarative, strongly typed `Behavior<Msg>` state transitions (`become`). Because behaviors are pure, composable descriptions, higher-level patterns—such as supervision, rate limiting, routing, state machines, and event sourcing—wrap around any actor without altering its core logic.
+- **Location-Transparent References:** An actor is exposed externally only as an immutable, lightweight `ActorRef<Msg>` containing no business logic. Callers interact strictly via asynchronous message passing, allowing the exact same actor reference contract to span local mailboxes, background isolates, and pluggable network transports.
+- **Contextual Bridge & Lifecycle Supervision:** During message processing, an actor receives an `ActorContext<Msg>`—a dedicated bridge to the runtime exposing core primitives (`spawn`, `watch`, `send`, `ask`, `stop`, `scheduleSelf`, `now`) and `DeathWatch` lifecycle notifications while delegating actual scheduling back to the system.
+- **Unified Request-Reply & Causal Observability:** Alongside fire-and-forget messaging (`send`), the core runtime provides a typed request-reply contract (`RequestMessage<Msg>` and `NoReplyRequest`) that unifies `ask`, `request`, and `askAsync` across local, isolate, and remote boundaries, paired with non-invasive causal `<T, M, A, P>` event hooks (`onEvent`) for end-to-end tracing.
 
 ### Actor Lifecycle & Execution (`ActorCell`)
 
@@ -107,17 +107,20 @@ The core library stays minimal by design, exposing clean hooks and context primi
 - `event_upcasting`
 - `fsm_behavior_logic`
 - `fsm`
+- `in_memory_transport`
 - `isolate_actor`
 - `isolate_worker`
 - `json_file_journal`
 - `observable`
 - `persistence`
-- `remote`
+- `remote_node`
+- `remote_transport`
 - `routers`
 - `saga`
 - `stateful`
 - `supervision`
 - `throttler`
+- `websocket_transport`
 
 ## Examples
 
@@ -308,12 +311,16 @@ When a business workflow spans multiple actors or external services (such as res
 
 {{example:example/saga.dart}}
 
-### Location-Transparent Remoting (`ActorNode`)
+### Location-Transparent Remoting & Pluggable Transports (`ActorNode`)
 
-`ActorNode` extends location transparency across processes and machines over WebSockets. Callers interact with remote actors through a standard typed `ActorRef<Msg>`—using `send`, `ask`, or `askAsync`—without knowing whether the target lives in the same process or on another host:
+`ActorNode` extends location transparency across processes, isolates, and network hosts over a pluggable **`RemoteTransport`** abstraction (`lib/extensions/remote_transport.dart`). Callers interact with remote actors through a standard typed `ActorRef<Msg>`—using `send`, `ask`, or `askAsync`—without knowing whether the target lives locally or on another machine, and without coupling actor logic to a specific wire protocol:
 
-- **Expose & Connect (`expose` & `remoteRef`):** Bind an `ActorNode` to a port, expose local actors by string path (`node.expose('greeter', ref)`), and obtain typed proxy references from any peer (`node.remoteRef('ws://...', 'greeter')`).
-- **Automatic Request-Reply Bridging:** Messages implementing `RequestMessage` automatically wire ephemeral network reply bridges so `ask` and `askAsync` work transparently over WebSockets, complete with `replyTimeout` expiry and DeathWatch cleanup.
+- **Pluggable Transport Architecture (`RemoteTransport` & `RemoteSession`):** `ActorNode` (`lib/extensions/remote_node.dart`) is completely decoupled from `dart:io` sockets. Swap transports with a single parameter:
+  - **`WebSocketTransport` (`lib/extensions/websocket_transport.dart`):** Production-ready `dart:io` HTTP/WebSocket transport (`node.listen('127.0.0.1:0')` / `node.remoteRef('ws://...', 'greeter')`) for cross-process and cross-host communication.
+  - **`InMemoryTransport` (`lib/extensions/in_memory_transport.dart`):** Pure-Dart virtual transport backed by `InMemoryNetwork` for fast, deterministic multi-node tests (`ActorTestKit`) and Web/Wasm environments without OS port contention.
+  - **Custom Transports:** Implement `RemoteTransport` and `RemoteSession` to plug in raw TCP, gRPC streams, or browser WebSockets without changing any actor or routing code.
+- **Expose & Connect (`listen`, `expose`, & `remoteRef`):** Bind an `ActorNode` to any transport endpoint, publish local actors under named string paths (`node.expose('greeter', ref)`), and obtain typed proxy references from any peer (`node.remoteRef(endpoint, 'greeter')`).
+- **Automatic Request-Reply Bridging:** Messages implementing `RequestMessage` automatically wire ephemeral reply bridges bound via `DeathWatch` so `ask` and `askAsync` (including caller-side `timeout` cancellation) work transparently across any transport.
 - **Type-Safe JSON Serialization (`JsonCodecRegistry`):** Register `TypeSerializer` adapters once to encode and decode domain messages and replies across nodes (shared with `JsonFileEventJournal` for persistent event logs).
 
 {{example:example/remote.dart}}

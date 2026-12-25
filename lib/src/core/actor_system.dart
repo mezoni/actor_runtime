@@ -11,7 +11,7 @@ import 'termination.dart';
 
 /// Root runtime container managing actor lifecycles, message scheduling,
 /// DeathWatch subscriptions, and causal event tracing.
-class ActorSystem {
+final class ActorSystem {
   /// Optional diagnostic sink receiving system lifecycle logs, unhandled
   /// message warnings, dead-letter notices, and cleanup errors.
   final void Function(String log)? onLog;

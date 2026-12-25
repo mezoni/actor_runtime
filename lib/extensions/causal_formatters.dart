@@ -1,8 +1,15 @@
 import 'causal_tracer.dart';
 
-/// Pure presentation converters operating strictly on top of [CausalTracer].
+/// Pure presentation formatting extension operating non-invasively on top of
+/// [CausalTracer] to render recorded causal graphs as human-readable ASCII
+/// trees for console diagnostics and test failure output.
 extension CausalAsciiFormatter on CausalTracer {
-  /// Renders all causal reaction trees as an indented ASCII hierarchy.
+  /// Renders all retained causal reaction trees (including any orphaned
+  /// subtrees whose parent activator was evicted) as an indented ASCII
+  /// hierarchy.
+  ///
+  /// When [includePayload] is `true`, appends each message's `toString()`
+  /// payload representation alongside its runtime type and causal identifiers.
   String toAsciiTrees({bool includePayload = false}) {
     final trees = buildAllTrees();
     if (trees.isEmpty) {
@@ -60,11 +67,20 @@ extension CausalAsciiFormatter on CausalTracer {
   }
 }
 
-/// Exports recorded causal `<T, M, A, P>` relationships as a Mermaid.js flowchart.
+/// Pure presentation formatting extension operating non-invasively on top of
+/// [CausalTracer] to export recorded Clinger `<T, M, A, P>` causal graphs as
+/// Mermaid.js diagrams for documentation, issue reports, and visual debugging.
 extension CausalMermaidFormatter on CausalTracer {
-  /// Generates a Mermaid `flowchart TD` diagram showing:
-  /// - Solid arrows (`-->`): causal activation (`activatorId`)
-  /// - Dotted arrows (`-.->`): receipt ordering (`precursor`) or actor creation (`created`)
+  /// Generates a Mermaid `flowchart TD` diagram visualizing causal message
+  /// activation, receipt ordering, and child actor creation across all
+  /// retained events:
+  /// - **Solid arrows (`-->`):** Causal activation links connecting a parent
+  ///   event (`activatorId`) to the outbound message events it triggered.
+  /// - **Dotted arrows (`-.->`):** Causal actor-creation links (`created`)
+  ///   connecting a spawning event (`creationEventId`) to the first event of
+  ///   each spawned child actor, plus sequential receipt-order links
+  ///   (`precursor`) within each actor's mailbox when [showPrecursorLinks] is
+  ///   `true`.
   String toMermaidFlowchart({bool showPrecursorLinks = true}) {
     final all = events;
     if (all.isEmpty) {

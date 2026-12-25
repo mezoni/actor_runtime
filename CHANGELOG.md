@@ -2,10 +2,12 @@
 
 ## 0.1.4 (2026-12-25)
 
-### Changed
+### Added
 
-- **Refactored Request-Reply Example (`example/request_reply.dart`):** Replaced manual `correlationId` and `pendingOrders` tracking maps with `RequestMessage<AirlineMsg>` and `ActorContext.ask`, decoupling `AirlineMsg` from `OrderMsg` and adding built-in timeout and failure handling.
-- **Updated Request-Reply Documentation (`README.md`):** Updated the Request-Reply section to reflect `RequestMessage` location transparency and scoped `ctx.ask` usage.
+- **Pluggable Remote Transport Contracts (`lib/extensions/remote_transport.dart`):** Introduced transport-agnostic `RemoteTransport`, `RemoteSession`, and `RemoteFrameHandler` abstractions decoupling `ActorNode` from `dart:io` sockets for cross-platform and custom-transport support.
+- **In-Memory Virtual Transport (`lib/extensions/in_memory_transport.dart`):** Added pure-Dart `InMemoryTransport` and `InMemoryNetwork` with microtask-scheduled frame delivery, pre-attach frame buffering, and ephemeral `:0` endpoint allocation for fast, deterministic testing without OS port contention.
+- **`dart:io` WebSocket Transport (`lib/extensions/websocket_transport.dart`):** Extracted `WebSocketTransport` implementing `RemoteTransport` over `HttpServer` and `WebSocket`, rejecting non-upgrade HTTP requests with `400 Bad Request` and managing active socket lifecycles.
+- **Modular Transport & Remote Node Test Suites (`test/extensions/in_memory_transport_test.dart`, `test/extensions/websocket_transport_test.dart`, & `test/extensions/remote_node_test.dart`):** Added isolated transport tests alongside `ActorTestKit`-driven virtual-time lifecycle tests covering request-reply routing, ordered streaming, DeathWatch failure propagation, and deterministic `TimeoutException` cleanup.
 - **Actor Event Bus (`ActorEventBus`):** Added a typed Pub-Sub event bus supporting exact type matching, subtype hierarchies (`matchSubtypes`), named topics, and automatic DeathWatch cleanup when subscribers terminate or unsubscribe.
 - **Event Bus Examples (`example/event_bus.dart` & `example/event_bus_lifecycle.dart`):** Added examples demonstrating domain event routing and automatic subscription cleanup for UI/screen-scoped actors.
 - **Event Bus Test Suite (`test/event_bus_test.dart`):** Added unit tests covering type/topic routing, reentrant unsubscription, dead-subscriber handling, and idempotent cleanup.
@@ -22,16 +24,22 @@
 - **Persistence Example & Tests (`example/persistence.dart` & `test/persistence_test.dart`):** Added a self-healing bank account example combining Event Sourcing with Supervision, along with unit tests covering causal audit logs, snapshot recovery across crashes, batch `persistAll` snapshot intervals, and graceful `Effect.stop` lifecycle hooks.
 - **Actor Sagas & Compensation (`runSaga` & `startSaga`):** Added a multi-step process manager extension (`ActorSystem.runSaga` for `async/await` callers and `ActorContext.startSaga` for non-blocking actor-driven orchestration) that executes sequential `SagaStep` actions and performs automatic reverse-order compensation on failure, reporting `compensatedSteps` and partial `compensationErrors`.
 - **Saga Example & Tests (`example/saga.dart` & `test/saga_test.dart`):** Added an e-commerce checkout rollback example and unit tests covering sequential completion, reverse-order compensation, partial compensation failures, actor-driven `startSaga`, and deterministic timeout cancellation.
-- **WebSocket Remote Transport (`ActorNode`):** Added location-transparent WebSocket remoting (`ActorNode.bind`, `ActorNode.expose`, `ActorNode.remoteRef`, and `ActorNode.close`) backed by `JsonCodecRegistry` serialization, automatic `RequestMessage` reply bridging with configurable `replyTimeout`, and DeathWatch cleanup for exposed targets and outbound proxies.
 - **File-Backed JSONL Event Journal & Upcasting (`JsonFileEventJournal` & `UpcastingEventJournal`):** Added durable append-only `.jsonl` event storage with atomic snapshot checkpoints, collision-safe file naming, and schema migration pipelines (`TypedEventUpcaster` & `EventUpcasterChain`).
-- **Remote & Journal Examples & Tests (`example/remote.dart`, `test/extensions/actor_remote_test.dart`, & `test/extensions/json_file_journal_test.dart`):** Added end-to-end WebSocket request-reply examples and lifecycle test suites.
+- **Journal Test Suite (`test/extensions/json_file_journal_test.dart`):** Added persistence and upcasting lifecycle tests.
 - **Reactive Stateful Actors (`spawnStateful`, `selectState`, & `toSelectedStream`):** Added Bloc/StateNotifier-style reactive actor behaviors (`ActorSystem.spawnStateful`, `ActorContext.spawnStateful`, and `createStatefulBehavior`) with deduplicated state emissions (`emitOnlyOnChange`), initial snapshot replay (`replayCurrent`), derived slice selectors (`selectState` and `toSelectedStream`), lazy `toStateStream` adapters, independent observer subscription entries, and immediate completion when subscribing to terminated actors.
 - **Stateful Actor Example & Tests (`example/stateful_actor.dart` & `test/extensions/stateful_actor_test.dart`):** Added a UI slice-selection example and unit tests covering state deduplication, re-entrant unsubscription inside `onData`, duplicate observer isolation, late subscription cleanup, and child lifecycle propagation.
 
+### Changed
+
+- **Decomposed Remote Remoting into Transport-Agnostic `ActorNode` (`lib/extensions/remote_node.dart`):** Replaced monolithic `lib/extensions/remote.dart` and `ActorNode.bind` with `ActorNode(transport: ...)` and `ActorNode.listen(endpoint)`, delegating wire I/O to pluggable `RemoteTransport` implementations while preserving `expose`, `remoteRef`, `JsonCodecRegistry` serialization, and DeathWatch cleanup.
+- **Updated Remote Example (`example/remote_example.dart`):** Updated the runnable remoting example to configure `WebSocketTransport` explicitly on `ActorNode` and demonstrate both immediate and timed-out `askAsync` calls.
+- **Refactored Request-Reply Example (`example/request_reply.dart`):** Replaced manual `correlationId` and `pendingOrders` tracking maps with `RequestMessage<AirlineMsg>` and `ActorContext.ask`, decoupling `AirlineMsg` from `OrderMsg` and adding built-in timeout and failure handling.
+- **Updated Request-Reply Documentation (`README.md`):** Updated the Request-Reply section to reflect `RequestMessage` location transparency and scoped `ctx.ask` usage.
+
 ### Fixed
 
-- **Silent Hang in ActorNode.remoteRef Reply Bridges**: Removed the duplicate replyTimeout timer from RemoteReplyBridge and bound its lifecycle directly to the local replyTo actor via DeathWatch (ctx.watch). Previously, if the bridge expired before askAsync timed out (or during debugger pauses), it stopped silently without notifying the caller, causing askAsync to hang indefinitely instead of throwing a TimeoutException
-- **Clarified Dead-Letter Log Format**: Updated dead-letter log output to include an explicit reason: prefix (dropped (reason: actor stopped)) for better readability and log parsing.
+- **Silent Hang in `ActorNode.remoteRef` Reply Bridges:** Removed the duplicate `replyTimeout` timer from `RemoteReplyBridge` and bound its lifecycle directly to the local `replyTo` actor via `DeathWatch` (`ctx.watch`). Previously, if the bridge expired before `askAsync` timed out (or during debugger pauses), it stopped silently without notifying the caller, causing `askAsync` to hang indefinitely instead of throwing a `TimeoutException`.
+- **Clarified Dead-Letter Log Format:** Updated dead-letter log output to include an explicit `reason:` prefix (`dropped (reason: actor stopped)`) for better readability and log parsing.
 
 ## 0.1.3 (2026-12-24)
 

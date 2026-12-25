@@ -8,7 +8,12 @@ typedef AnyBehavior = Behavior<Object?>;
 
 typedef BehaviorFactory<Msg> = Behavior<Msg> Function(ActorContext<Msg> ctx);
 
-/// Customizes the name assigned to a spawned child actor incarnation.
+/// Callback signature customizing the actor name assigned to each spawned
+/// child incarnation during supervision.
+///
+/// Receives the configured [baseName] and the 0-based (or 1-based) [generation]
+/// counter incremented on each restart, returning the unique name passed to
+/// `ctx.spawn`.
 typedef ChildNameBuilder = String Function(String baseName, int generation);
 
 /// Defines how an actor reacts to an incoming message of type [Msg] and

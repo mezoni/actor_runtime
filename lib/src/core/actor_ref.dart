@@ -6,7 +6,7 @@ typedef AnyActorRef = ActorRef<Object?>;
 /// Uniquely identifies a specific actor incarnation using Clinger `<creation, index>`
 /// causal naming, ensuring that a restarted or newly spawned actor with the same
 /// [name] never collides with a previous instance.
-class ActorRef<Msg> {
+final class ActorRef<Msg> {
   /// Human-readable diagnostic name assigned when spawning the actor.
   final String name;
 

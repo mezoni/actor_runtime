@@ -2,75 +2,108 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:actor_runtime/actors.dart';
+import 'package:actor_runtime/extensions/in_memory_transport.dart';
 import 'package:actor_runtime/extensions/json_file_journal.dart';
-import 'package:actor_runtime/extensions/remote.dart';
+import 'package:actor_runtime/extensions/remote_node.dart';
+import 'package:actor_runtime/extensions/remote_transport.dart';
+import 'package:actor_runtime/extensions/websocket_transport.dart';
 
 sealed class GreeterMsg implements RequestMessage<GreeterMsg> {
   const GreeterMsg();
 }
 
-final class _DelayedReply extends GreeterMsg {
-  final String text;
-  @override
-  final ActorRef<String> replyTo;
-
-  const _DelayedReply(this.text, this.replyTo);
-
-  @override
-  _DelayedReply withReplyTo(ActorRef<Object?> newReplyTo) =>
-      _DelayedReply(text, newReplyTo.castTo());
-}
-
 final class Greet extends GreeterMsg {
   final String name;
+  final Duration delay;
 
   @override
   final ActorRef<String> replyTo;
 
-  const Greet(this.name, this.replyTo);
+  const Greet(
+    this.name,
+    this.replyTo, {
+    this.delay = Duration.zero,
+  });
 
   @override
-  Greet withReplyTo(ActorRef<Object?> newReplyTo) =>
-      Greet(name, newReplyTo.castTo());
+  Greet withReplyTo(ActorRef<Object?> newReplyTo) => Greet(
+        name,
+        newReplyTo.castTo<String>(),
+        delay: delay,
+      );
 }
 
-Future<void> main() async {
-  // 1. Register shared JSON codecs on both nodes
-  final registry = JsonCodecRegistry()
+final class _SendDelayedReply extends GreeterMsg {
+  final String text;
+
+  @override
+  final ActorRef<String> replyTo;
+
+  const _SendDelayedReply(this.text, this.replyTo);
+
+  @override
+  _SendDelayedReply withReplyTo(ActorRef<Object?> newReplyTo) =>
+      _SendDelayedReply(text, newReplyTo.castTo<String>());
+}
+
+JsonCodecRegistry _buildRegistry() {
+  return JsonCodecRegistry()
     ..register<Greet>(
-      TypeSerializer(
+      TypeSerializer<Greet>(
         typeKey: 'Greet',
-        toJson: (m) => {'name': m.name},
+        toJson: (msg) => {
+          'name': msg.name,
+          'delayMs': msg.delay.inMilliseconds,
+        },
         fromJson: (json) => Greet(
           json['name'] as String,
           ActorRef<String>('placeholder'),
+          delay: Duration(milliseconds: (json['delayMs'] as int?) ?? 0),
         ),
       ),
     )
     ..register<String>(
-      TypeSerializer(
-        typeKey: 'StringReply',
-        toJson: (v) => {'value': v},
+      TypeSerializer<String>(
+        typeKey: 'String',
+        toJson: (value) => {'value': value},
         fromJson: (json) => json['value'] as String,
       ),
     );
+}
 
-  // 2. Start Server Node and expose a local Greeter actor
-  final serverSystem = ActorSystem(onLog: (l) => print('[Server] $l'));
-  final serverNode = ActorNode(system: serverSystem, registry: registry);
-  final port = await serverNode.bind(address: InternetAddress.loopbackIPv4);
+Future<void> _runScenario({
+  required String label,
+  required RemoteTransport serverTransport,
+  required RemoteTransport clientTransport,
+  required String bindEndpoint,
+  required String Function(String bound) toClientUrl,
+}) async {
+  print('=== $label ===');
+  final registry = _buildRegistry();
+  final serverSystem = ActorSystem(onLog: (msg) => print('[Server] $msg'));
+  final clientSystem = ActorSystem(onLog: (msg) => print('[Client] $msg'));
+
+  final serverNode = ActorNode(
+    system: serverSystem,
+    registry: registry,
+    transport: serverTransport,
+  );
+  final bound = await serverNode.listen(bindEndpoint);
+  final targetUrl = toClientUrl(bound);
 
   final greeter = serverSystem.spawn<GreeterMsg>('Greeter', (ctx) {
     return Behavior((msg) {
       switch (msg) {
-        case Greet(:final name, :final replyTo):
-          ctx.scheduleSelf(
-            _DelayedReply('Hello, $name! (from port $port)', replyTo),
-            const Duration(seconds: 2),
-          );
+        case Greet(:final name, :final delay, :final replyTo):
+          final text = 'Hello, $name! (from $bound)';
+          if (delay > Duration.zero) {
+            ctx.scheduleSelf(_SendDelayedReply(text, replyTo), delay);
+          } else {
+            ctx.send(replyTo, text);
+          }
           return Behavior.same();
 
-        case _DelayedReply(:final text, :final replyTo):
+        case _SendDelayedReply(:final text, :final replyTo):
           ctx.send(replyTo, text);
           return Behavior.same();
       }
@@ -78,37 +111,59 @@ Future<void> main() async {
   });
   serverNode.expose('greeter', greeter);
 
-  // 3. Connect Client Node and obtain a transparent proxy ActorRef
-  final clientSystem = ActorSystem(onLog: (l) => print('[Client] $l'));
-  final clientNode = ActorNode(system: clientSystem, registry: registry);
-
+  final clientNode = ActorNode(
+    system: clientSystem,
+    registry: registry,
+    transport: clientTransport,
+  );
   final remoteGreeter = clientNode.remoteRef<GreeterMsg, String>(
-    'ws://${InternetAddress.loopbackIPv4.address}:$port',
+    targetUrl,
     'greeter',
   );
 
-  // 4. Send a transparent request-reply over WebSocket using standard askAsync
+  // 1. Standard request-reply
   final reply = await clientSystem.askAsync<GreeterMsg, String>(
     remoteGreeter,
     (replyTo) => Greet('Alice', replyTo),
   );
   print('Remote reply: $reply');
 
-  // 5. Send a request with an explicit timeout and handle TimeoutException
+  // 2. Request with caller-side timeout
   try {
-    final timedReply = await clientSystem.askAsync<GreeterMsg, String>(
+    await clientSystem.askAsync<GreeterMsg, String>(
       remoteGreeter,
-      (replyTo) => Greet('Bob', replyTo),
-      timeout: const Duration(seconds: 1),
+      (replyTo) => Greet('Bob', replyTo, delay: const Duration(seconds: 3)),
+      timeout: const Duration(milliseconds: 200),
     );
-    print('Remote reply: $timedReply');
   } on TimeoutException catch (e) {
     print('Remote request timed out: $e');
   }
 
-  // 6. Clean shutdown
   await clientNode.close();
   await serverNode.close();
   clientSystem.terminateAll();
   serverSystem.terminateAll();
+}
+
+Future<void> main() async {
+  // Step 1: Run over pure-Dart InMemoryTransport (no OS ports required)
+  final virtualNet = InMemoryNetwork();
+  await _runScenario(
+    label: 'Step 1: InMemoryTransport',
+    serverTransport: InMemoryTransport(network: virtualNet),
+    clientTransport: InMemoryTransport(network: virtualNet),
+    bindEndpoint: 'inmem://greeter-host:0',
+    toClientUrl: (bound) => bound,
+  );
+
+  print('');
+
+  // Step 2: Run the exact same actor code over real WebSocketTransport
+  await _runScenario(
+    label: 'Step 2: WebSocketTransport',
+    serverTransport: WebSocketTransport(),
+    clientTransport: WebSocketTransport(),
+    bindEndpoint: '${InternetAddress.loopbackIPv4.address}:0',
+    toClientUrl: (bound) => 'ws://$bound',
+  );
 }

@@ -4,13 +4,27 @@ import 'dart:io';
 import '../actors.dart';
 import 'persistence.dart';
 
-/// Registry mapping runtime Dart types and string type tags to [TypeSerializer]s.
+/// Registry mapping runtime Dart types and string type discriminators to
+/// [TypeSerializer] instances for polymorphic JSON serialization.
+///
+/// Used across persistence journals and remote messaging nodes to encode typed
+/// Dart messages, commands, events, and snapshots into self-describing JSON
+/// maps (tagged with their `typeKey`) and reconstruct the corresponding typed
+/// instances upon deserialization.
 class JsonCodecRegistry {
   final Map<Type, TypeSerializer<Object?>> _byType = {};
 
   final Map<String, TypeSerializer<Object?>> _byKey = {};
 
   /// Decodes a tagged JSON envelope back into its strongly-typed Dart object.
+  ///
+  /// Reads the type discriminator from [tagged], looks up the matching
+  /// [TypeSerializer] registered via [register], and invokes its `fromJson`
+  /// factory on the serialized payload.
+  ///
+  /// Throws a [StateError] or [ArgumentError] (or [FormatException] if the
+  /// envelope structure is malformed) when no serializer is registered for the
+  /// envelope's type tag.
   Object? decode(Map<String, dynamic> tagged) {
     final typeKey = tagged['type'] as String?;
     if (typeKey == null) {
@@ -29,6 +43,13 @@ class JsonCodecRegistry {
   }
 
   /// Encodes [value] into a tagged JSON envelope `{"type": ..., "payload": ...}`.
+  ///
+  /// Looks up the [TypeSerializer] registered for `value.runtimeType` (or a
+  /// matching registered supertype) via [register] and serializes [value] into
+  /// the `"payload"` map alongside its string `"type"` discriminator.
+  ///
+  /// Throws a [StateError] if no serializer is registered for [value]'s runtime
+  /// type.
   Map<String, dynamic> encode(Object? value) {
     if (value == null) {
       throw StateError('Cannot serialize null event or snapshot payload.');
@@ -47,9 +68,15 @@ class JsonCodecRegistry {
     };
   }
 
-  /// Registers a [TypeSerializer] for type [T].
+  /// Registers a [TypeSerializer] for Dart type [T] and its discriminator
+  /// `serializer.typeKey`.
   ///
-  /// Throws [ArgumentError] if [T] or [serializer.typeKey] is already registered.
+  /// Associates both the runtime type [T] (used during [encode]) and the
+  /// string `serializer.typeKey` (used during [decode]) with [serializer] so
+  /// values of type [T] can round-trip through JSON envelopes.
+  ///
+  /// Throws an [ArgumentError] if a serializer is already registered for type
+  /// [T] or if `serializer.typeKey` collides with an existing registration.
   void register<T>(TypeSerializer<T> serializer) {
     if (_byType.containsKey(T)) {
       throw ArgumentError(
@@ -67,9 +94,18 @@ class JsonCodecRegistry {
   }
 }
 
-/// Synchronous, append-only JSON Lines (`.jsonl`) file-backed [EventJournal].
+/// Synchronous, append-only JSON Lines (`.jsonl`) file-backed [EventJournal]
+/// implementation for event-sourced actors.
+///
+/// Persists each persistence ID's event stream in its own `.jsonl` file under
+/// [directory], encoding domain events into self-describing JSON envelopes via
+/// [registry] and appending one serialized JSON line per event.
 class JsonFileEventJournal implements EventJournal {
+  /// Directory on disk where per-entity `.jsonl` event log files are stored.
   final Directory directory;
+
+  /// Codec registry used to serialize outgoing domain events and deserialize
+  /// persisted event envelopes during recovery replay.
   final JsonCodecRegistry registry;
 
   JsonFileEventJournal({
@@ -235,22 +271,42 @@ class JsonFileEventJournal implements EventJournal {
   }
 }
 
-/// Serializer contract converting strongly-typed Dart objects to/from JSON maps.
+/// Standalone serializer contract converting strongly-typed Dart objects of
+/// type [T] to and from JSON maps.
+///
+/// Pairs a unique [typeKey] discriminator with bidirectional [toJson] and
+/// [fromJson] conversion callbacks so typed values can be serialized across
+/// persistence journals, network transports, or codec registries (such as
+/// [JsonCodecRegistry]).
 final class TypeSerializer<T> {
+  /// Unique string discriminator identifying type [T] in serialized JSON
+  /// envelopes (for example, `'Greet'` or `'OrderCreated'`).
   final String typeKey;
+
+  /// Converts a strongly-typed instance [value] of type [T] into a JSON-safe
+  /// field map.
   final Map<String, dynamic> Function(T value) toJson;
+
+  /// Reconstructs an instance of type [T] from its serialized JSON field map.
   final T Function(Map<String, dynamic> json) fromJson;
 
+  /// Creates a [TypeSerializer] associating [typeKey] with bidirectional
+  /// [toJson] and [fromJson] conversion callbacks for type [T].
   TypeSerializer({
     required this.typeKey,
     required this.toJson,
     required this.fromJson,
   });
 
+  /// Deserializes [json] into an instance of type [T] by invoking [fromJson].
   T decode(Map<String, Object?> json) {
     return fromJson(json);
   }
 
+  /// Serializes [value] into a JSON field map by casting [value] to [T] and
+  /// invoking [toJson].
+  ///
+  /// Throws a [TypeError] if [value] is not an instance of [T].
   Map<String, Object?> encode(Object? value) {
     return toJson(value as T);
   }

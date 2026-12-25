@@ -1,7 +1,16 @@
 import '../actors.dart';
 import 'isolate_actor.dart';
 
-/// Event-driven facade hiding actor references and isolate boundaries.
+/// High-level, event-driven facade over `spawnInIsolate` that hides [ActorRef],
+/// [RequestMessage] envelopes, and `Isolate` boundaries behind a simple
+/// request-response API.
+///
+/// Ideal for offloading CPU-bound tasks (such as JSON parsing, cryptography,
+/// image processing, or heavy calculations) to a reusable background worker
+/// isolate without manually defining actor message protocols.
+///
+/// Obtain an instance via [IsolateWorkerExtension.spawnIsolateWorker] and call
+/// [stop] when the worker is no longer needed to terminate the backing isolate.
 final class IsolateWorker<Req, Res> {
   final ActorSystem _system;
 
@@ -9,8 +18,13 @@ final class IsolateWorker<Req, Res> {
 
   IsolateWorker._(this._system, this._ref);
 
-  /// Sends [message] to the reusable worker actor in the isolate and invokes
-  /// [onDone] with the reply or [onError] if processing fails or times out.
+  /// Dispatches [message] to the background worker isolate and invokes either
+  /// [onDone] with the computed [Res] or [onError] if execution throws or
+  /// exceeds [timeout].
+  ///
+  /// Exceptions thrown inside the worker's handler are caught in the isolate
+  /// and forwarded to [onError] without crashing or terminating the reusable
+  /// worker isolate, allowing subsequent [execute] calls to proceed normally.
   void execute(
     Req message, {
     required void Function(Res response) onDone,
@@ -35,7 +49,10 @@ final class IsolateWorker<Req, Res> {
     );
   }
 
-  /// Stops the worker actor and terminates its backing isolate.
+  /// Stops the underlying proxy actor and terminates the background worker
+  /// isolate.
+  ///
+  /// Idempotent: subsequent calls after the worker has stopped have no effect.
   void stop() {
     _system.stop(_ref);
   }
@@ -73,9 +90,18 @@ final class _WorkerSuccess<T> extends _WorkerOutcome<T> {
   const _WorkerSuccess(this.value);
 }
 
+/// Convenience extension on [ActorSystem] for spawning reusable stateless
+/// request-reply background workers backed by dedicated [Isolate]s.
 extension IsolateWorkerExtension on ActorSystem {
-  /// Spawns a stateless request-reply worker in a dedicated isolate on top of
-  /// [spawnInIsolate].
+  /// Spawns a reusable background worker named [name] inside a dedicated
+  /// physical [Isolate] that processes incoming [Req] payloads with [handler]
+  /// and returns [Res] outcomes.
+  ///
+  /// Unlike raw [spawnInIsolate], exceptions thrown by [handler] are caught per
+  /// request and delivered to the caller's `onError` callback without killing
+  /// the worker isolate. Both [Req] and [Res] (as well as any thrown error
+  /// objects and [handler] closure) must satisfy Dart's [Isolate.spawn] and
+  /// [SendPort.send] object-transfer constraints.
   IsolateWorker<Req, Res> spawnIsolateWorker<Req, Res>(
     String name,
     Res Function(Req message) handler,

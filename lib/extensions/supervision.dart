@@ -3,8 +3,27 @@ import 'dart:math';
 
 import '../actors.dart';
 
-/// Builds a transparent proxy-supervisor [Behavior] that spawns and monitors a
-/// managed child actor created by [childFactory].
+/// Builds a transparent proxy-supervisor [Behavior] that spawns, monitors,
+/// and manages the lifecycle of a child actor created by [childFactory] under
+/// [strategy].
+///
+/// The supervisor preserves a stable external [ActorRef] across child restarts
+/// and coordinates failure handling inside [ctx]:
+/// - **Child naming:** Names each spawned incarnation using [childNameBuilder]
+///   (or defaults to a generation-suffixed [childName] on subsequent restarts).
+/// - **Failure handling:** Watches the active child via `DeathWatch`. When the
+///   child crashes, applies [strategy] (defaults to [RestartStrategy]):
+///   - [StopStrategy]: Terminates the supervisor immediately.
+///   - [EscalateStrategy]: Propagates the failure upward by crashing the
+///     supervisor itself.
+///   - [RestartStrategy]: Respawns the child immediately while enforcing
+///     sliding-window restart rate limits via the system scheduler clock.
+///   - [BackoffRestartStrategy]: Delays respawn using exponential backoff
+///     (with optional jitter seeded by [random]), stashing incoming messages in
+///     a bounded buffer up to [stashCapacity] and replaying them once the new
+///     child incarnation starts.
+/// - **Clean shutdown:** Cancels any pending backoff or reset timers when the
+///   supervisor stops.
 Behavior<Object?> createSupervisedBehavior<Msg>(
   ActorContext<Object?> ctx, {
   required String childName,
@@ -145,29 +164,41 @@ void _validateStrategy(SupervisionStrategy strategy) {
   }
 }
 
-/// Supervision strategy that restarts a crashed child after an exponentially
-/// increasing delay with optional random jitter, buffering incoming messages
-/// while awaiting restart.
+/// Supervision strategy that restarts a crashed child actor after an
+/// exponentially increasing delay with optional random jitter, stashing
+/// incoming messages while awaiting respawn.
+///
+/// Ideal for actors managing external resources (such as database connections,
+/// remote network peers, or hardware devices) where immediate tight-loop
+/// restarts would overwhelm the downstream service. Incoming messages received
+/// during the backoff window are buffered in a bounded stash and replayed in
+/// order once the new child incarnation starts.
 final class BackoffRestartStrategy extends SupervisionStrategy {
-  /// Initial delay before the first restart attempt.
+  /// Base delay before the first restart attempt (`attempt == 0`).
+  ///
+  /// Subsequent attempts double this duration (`minBackoff * 2^attempt`) up
+  /// to [maxBackoff].
   final Duration minBackoff;
 
-  /// Upper bound on the computed backoff delay between restart attempts.
+  /// Upper bound capping the exponential backoff delay between consecutive
+  /// restart attempts.
   final Duration maxBackoff;
 
-  /// Non-negative jitter factor (e.g., `0.2` adds up to +20% random variance)
-  /// applied to prevent synchronized thundering-herd restarts.
+  /// Non-negative jitter factor (for example, `0.2` adds up to `+20%` random
+  /// variance) applied to desynchronize concurrent restarts and prevent
+  /// thundering-herd spikes.
   final double randomFactor;
 
   /// Optional maximum number of consecutive restart attempts before the
-  /// supervisor gives up and stops (`null` allows unlimited restarts).
+  /// supervisor stops permanently (`null` allows unlimited restarts).
   final int? maxRestarts;
 
-  /// Duration of crash-free operation required after a restart before the
-  /// exponential backoff attempt counter resets to zero.
+  /// Duration of continuous crash-free execution required after a restart
+  /// before the exponential backoff counter resets to zero.
   final Duration resetAfter;
 
-  /// Creates a [BackoffRestartStrategy] with exponential delay parameters.
+  /// Creates a [BackoffRestartStrategy] with configurable exponential backoff,
+  /// jitter, restart ceiling, and health-reset thresholds.
   const BackoffRestartStrategy({
     this.minBackoff = const Duration(milliseconds: 100),
     this.maxBackoff = const Duration(seconds: 10),
@@ -177,28 +208,36 @@ final class BackoffRestartStrategy extends SupervisionStrategy {
   });
 }
 
-/// Supervision strategy that propagates a child's failure upward by rethrowing
-/// the original uncaught exception with its stack trace from the supervisor.
+/// Supervision strategy that propagates a child actor's failure upward by
+/// rethrowing the original uncaught exception with its preserved stack trace
+/// from the supervisor.
 ///
-/// Causes the supervisor itself to terminate with [Crashed], allowing a higher
-/// ancestor or DeathWatch observer to decide how to handle the failure.
+/// Causes the supervisor itself to terminate with [Crashed], delegating
+/// recovery decisions to an enclosing supervisor, higher-level ancestor, or
+/// `DeathWatch` observer.
 final class EscalateStrategy extends SupervisionStrategy {
-  /// Creates an [EscalateStrategy].
   const EscalateStrategy();
 }
 
 /// Supervision strategy that immediately respawns a crashed child actor,
 /// optionally enforcing a sliding-window restart rate limit.
+///
+/// Tracks crash timestamps against the monotonic system scheduler clock
+/// (`Scheduler.now`). If the number of restarts within [withinTimeRange]
+/// exceeds [maxRestarts], the supervisor stops permanently instead of entering
+/// an unbounded crash loop.
 final class RestartStrategy extends SupervisionStrategy {
   /// Optional maximum number of restarts permitted within [withinTimeRange]
-  /// before the supervisor stops (`null` allows unlimited restarts).
+  /// before the supervisor gives up and stops (`null` allows unlimited
+  /// immediate restarts).
   final int? maxRestarts;
 
-  /// Sliding time window used to evaluate the [maxRestarts] rate limit.
+  /// Sliding time window over which [maxRestarts] is evaluated using the
+  /// scheduler's monotonic clock.
   final Duration withinTimeRange;
 
   /// Creates an immediate [RestartStrategy] with an optional sliding-window
-  /// restart limit.
+  /// restart rate limit.
   const RestartStrategy({
     this.maxRestarts,
     this.withinTimeRange = const Duration(seconds: 10),
@@ -206,16 +245,27 @@ final class RestartStrategy extends SupervisionStrategy {
 }
 
 /// Supervision strategy that permanently stops the supervisor without
-/// restarting whenever the supervised child crashes.
+/// attempting a restart whenever the supervised child actor crashes.
+///
+/// Useful when a child actor represents a one-shot task or unrecoverable
+/// session whose failure should cleanly terminate the entire supervised
+/// subtree rather than respawn.
 final class StopStrategy extends SupervisionStrategy {
-  /// Creates a [StopStrategy].
   const StopStrategy();
 }
 
 /// Sealed base hierarchy defining how a supervisor reacts when its managed
 /// child actor terminates due to an unhandled exception ([Crashed]).
+///
+/// Choose one of the built-in strategies to control fault recovery:
+/// - [RestartStrategy]: Respawns the child immediately, with optional
+///   sliding-window rate limits.
+/// - [BackoffRestartStrategy]: Delays respawns with exponential backoff and
+///   jitter while stashing incoming messages.
+/// - [StopStrategy]: Terminates the supervisor permanently on child failure.
+/// - [EscalateStrategy]: Rethrows the child's uncaught error upward so an
+///   enclosing supervisor or ancestor can handle it.
 sealed class SupervisionStrategy {
-  /// Base constant constructor for supervision strategies.
   const SupervisionStrategy();
 }
 
@@ -429,14 +479,23 @@ final class _SupervisorMachine<Msg> {
   }
 }
 
-/// Supervision spawning extensions on [ActorContext].
+/// Convenience extension on [ActorContext] for spawning supervised child actors
+/// from inside a parent actor's [Behavior].
 extension SupervisedActorContextExtension<ParentMsg>
     on ActorContext<ParentMsg> {
   /// Spawns a supervised child actor named [name] owned by this actor ([self]),
-  /// wrapping [factory] with the given [strategy] and [stashCapacity].
+  /// wrapping [factory] with the specified fault-recovery [strategy].
   ///
-  /// Returns a stable [ActorRef<Msg>] pointing to the supervisor proxy so callers
-  /// remain unaffected when the underlying child incarnation restarts.
+  /// Returns a stable [ActorRef<Msg>] pointing to the supervisor proxy so
+  /// external callers and peer actors keep a valid reference across child
+  /// restarts:
+  /// - [strategy]: determines how child crashes are handled (defaults to
+  ///   [RestartStrategy]).
+  /// - [stashCapacity]: maximum number of incoming messages buffered while
+  ///   awaiting a delayed respawn under [BackoffRestartStrategy].
+  /// - [random]: optional random source used for backoff jitter calculation.
+  /// - [childNameBuilder]: optional callback customizing the name assigned to
+  ///   each restarted child incarnation.
   ActorRef<Msg> spawnSupervised<Msg>(
     String name,
     BehaviorFactory<Msg> factory, {
@@ -464,13 +523,22 @@ extension SupervisedActorContextExtension<ParentMsg>
   }
 }
 
-/// Supervision spawning extensions on [ActorSystem].
+/// Convenience extension on [ActorSystem] for spawning root-level supervised
+/// actors at the top of the actor hierarchy.
 extension SupervisedActorSystemExtension on ActorSystem {
-  /// Spawns a root-level supervised actor named [name], wrapping [factory] with
-  /// the given [strategy] and [stashCapacity].
+  /// Spawns a root-level supervised actor named [name] on this [ActorSystem],
+  /// wrapping [factory] with the specified fault-recovery [strategy].
   ///
-  /// Returns a stable [ActorRef<Msg>] pointing to the supervisor proxy so callers
-  /// remain unaffected when the underlying child incarnation restarts.
+  /// Returns a stable [ActorRef<Msg>] pointing to the supervisor proxy so
+  /// external callers and peer actors keep a valid reference across child
+  /// restarts:
+  /// - [strategy]: determines how child crashes are handled (defaults to
+  ///   [RestartStrategy]).
+  /// - [stashCapacity]: maximum number of incoming messages buffered while
+  ///   awaiting a delayed respawn under [BackoffRestartStrategy].
+  /// - [random]: optional random source used for backoff jitter calculation.
+  /// - [childNameBuilder]: optional callback customizing the name assigned to
+  ///   each restarted child incarnation.
   ActorRef<Msg> spawnSupervised<Msg>(
     String name,
     BehaviorFactory<Msg> factory, {

@@ -4,6 +4,20 @@ import '../actors.dart';
 
 /// Creates a Bloc / StateNotifier-style [Behavior] managing a reactive [State]
 /// driven by incoming commands of type [Cmd].
+///
+/// Initializes the actor with [initialState] and processes each incoming [Cmd]
+/// sequentially through [onCommand], passing a typed `ActorContext<Cmd>` so
+/// transitions can schedule follow-up commands or interact with child actors.
+///
+/// External subscribers attach via [ActorObserver] and receive pushed updates
+/// without coupling the actor's mailbox to Dart [Stream]s:
+/// - When [emitOnlyOnChange] is `true` (the default), observers are notified
+///   only when the state returned by [onCommand] is not equal (`!=`) to the
+///   previous state.
+/// - When [replayCurrent] is `true` (the default), newly attached observers
+///   immediately receive the current [State] upon subscription.
+/// - When the actor stops, all active observers receive an `onComplete`
+///   notification, and [onStop] (if provided) is invoked for cleanup.
 Behavior<Object?> createStatefulBehavior<Cmd, State>(
   ActorContext<Object?> ctx, {
   required State initialState,
@@ -45,7 +59,18 @@ Behavior<Object?> createStatefulBehavior<Cmd, State>(
   );
 }
 
-/// Converts any [ActorObserver]-based subscription into a lazy Dart [Stream].
+/// Converts any [ActorObserver]-based subscription into a lazy, single-subscription
+/// Dart [Stream<S>].
+///
+/// The provided [subscribe] callback is not invoked until a listener attaches
+/// to the returned stream (`onListen`), avoiding unnecessary actor traffic
+/// while the stream has no subscribers:
+/// - `onData` events from the [ActorObserver] are forwarded to the stream.
+/// - `onError` events are forwarded as stream errors.
+/// - `onComplete` closes the stream controller cleanly.
+///
+/// Canceling the stream subscription automatically calls
+/// [ActorSubscription.unsubscribe] to detach the underlying actor observer.
 Stream<S> toActorStream<S>(
   ActorSubscription Function(ActorObserver<S> observer) subscribe,
 ) {
@@ -82,23 +107,34 @@ Stream<S> toActorStream<S>(
   return controller.stream;
 }
 
-/// Function signature transforming current [state] and incoming [command]
-/// into the next [State].
+/// Function signature transforming the current [state] and an incoming
+/// [command] into the next [State].
+///
+/// Receives a typed [ActorContext<Cmd>] (`ctx`), allowing the transition
+/// handler to spawn children, schedule timers, or dispatch side-effect
+/// messages while computing the new state.
 typedef StateTransition<Cmd, State> = State Function(
   ActorContext<Cmd> ctx,
   State state,
   Cmd command,
 );
 
-/// Observer contract for receiving pushed values, errors, and completion signals
-/// from a reactive actor without coupling the actor to Dart `Stream`s.
+/// Observer contract for receiving pushed values, errors, and completion
+/// signals from a reactive actor without coupling the actor to Dart [Stream]s.
 final class ActorObserver<D> {
+  /// Invoked whenever the observed actor emits a new state or data value [D].
   final void Function(D data) onData;
 
+  /// Optional callback invoked when the observed actor encounters or reports
+  /// an error.
   final void Function(Object error, [StackTrace? stackTrace])? onError;
 
+  /// Optional callback invoked once when the observed actor stops and will
+  /// emit no further values.
   final void Function()? onComplete;
 
+  /// Creates an [ActorObserver] with a required [onData] handler and optional
+  /// [onError] and [onComplete] callbacks.
   ActorObserver({
     required this.onData,
     this.onError,
@@ -113,18 +149,24 @@ final class ActorSubscription {
 
   final void Function() _unsubscribe;
 
+  /// Creates an active [ActorSubscription] backed by the given [_unsubscribe]
+  /// callback.
   ActorSubscription(this._unsubscribe);
 
-  /// Creates an already-disposed subscription (used when subscribing to a
-  /// terminated actor).
+  /// Creates an already-disposed subscription, typically returned when
+  /// attempting to subscribe to an already stopped actor.
   ActorSubscription.disposed()
       : _isDisposed = true,
         _unsubscribe = _voidCallback;
 
+  /// Whether [unsubscribe] has already been called on this handle.
   bool get isDisposed {
     return _isDisposed;
   }
 
+  /// Detaches the associated observer from the reactive actor.
+  ///
+  /// Idempotent: subsequent calls after the first have no effect.
   void unsubscribe() {
     if (_isDisposed) {
       return;
@@ -216,8 +258,26 @@ final class _UnsubscribeState<State> {
   _UnsubscribeState(this.entry);
 }
 
+/// Convenience extension on [ActorContext] for spawning supervised child
+/// stateful actors from inside a parent actor's [Behavior].
 extension StatefulActorContextExtension<ParentMsg> on ActorContext<ParentMsg> {
-  /// Spawns a child stateful actor owned by this actor (`self`).
+  /// Spawns a child stateful actor named [name] owned by this actor (`self`).
+  ///
+  /// The child is initialized with [initialState] and processes incoming
+  /// commands of type [Cmd] sequentially through [onCommand]. Because it is
+  /// spawned via this context, its lifecycle is bound to the parent actor and
+  /// governed by the parent's supervision strategy.
+  ///
+  /// - [emitOnlyOnChange]: when `true` (the default), attached observers are
+  ///   notified only when the next state differs (`!=`) from the current state.
+  /// - [replayCurrent]: when `true` (the default), newly subscribed observers
+  ///   immediately receive the latest state upon subscription.
+  /// - [idleTimeout]: optional inactivity duration after which the child actor
+  ///   automatically stops if no messages arrive.
+  /// - [onStop]: optional cleanup callback invoked when the child stops.
+  ///
+  /// Returns a typed [ActorRef<Cmd>] for sending commands or subscribing to
+  /// state updates.
   ActorRef<Cmd> spawnStateful<Cmd, State>(
     String name, {
     required State initialState,
@@ -250,7 +310,20 @@ extension StatefulActorContextExtension<ParentMsg> on ActorContext<ParentMsg> {
 /// `spawnStateful`.
 extension StatefulActorRefExtension<Cmd> on ActorRef<Cmd> {
   /// Subscribes to a derived slice [Selected] of [State], notifying [observer]
-  /// only when the selected value actually changes (`nextSelected != previousSelected`).
+  /// only when the selected value actually changes
+  /// (`nextSelected != previousSelected`).
+  ///
+  /// Uses [selector] to project each incoming [State] emitted by this actor on
+  /// [system] into a [Selected] value, suppressing duplicate notifications when
+  /// unrelated fields of [State] change.
+  ///
+  /// Forwards `onError` and `onComplete` signals directly to [observer]. If
+  /// this actor is already stopped on [system], invokes
+  /// `observer.onComplete` immediately and returns
+  /// [ActorSubscription.disposed].
+  ///
+  /// Returns an [ActorSubscription] handle that detaches the underlying
+  /// subscription when disposed.
   ActorSubscription selectState<State, Selected>(
     ActorSystem system, {
     required Selected Function(State state) selector,
@@ -276,7 +349,19 @@ extension StatefulActorRefExtension<Cmd> on ActorRef<Cmd> {
     );
   }
 
-  /// Subscribes an [ActorObserver<State>] to full state updates from this actor.
+  /// Subscribes an [ActorObserver<State>] to full state updates emitted by this
+  /// actor on [system].
+  ///
+  /// If the actor was created with `replayCurrent: true`, [observer] receives
+  /// the current [State] asynchronously once the subscription message is
+  /// processed by the actor's mailbox.
+  ///
+  /// If this actor is already stopped on [system], invokes
+  /// `observer.onComplete` immediately and returns
+  /// [ActorSubscription.disposed].
+  ///
+  /// Returns an [ActorSubscription] handle that detaches [observer] when
+  /// disposed.
   ActorSubscription subscribeState<State>(
     ActorSystem system,
     ActorObserver<State> observer,
@@ -305,6 +390,13 @@ extension StatefulActorRefExtension<Cmd> on ActorRef<Cmd> {
 
   /// Exposes a derived slice [Selected] of [State] as a lazy, deduplicated
   /// Dart [Stream<Selected>].
+  ///
+  /// Subscribes to this actor on [system] only when the returned stream is
+  /// listened to, projects each state with [selector], and emits only when the
+  /// selected value changes (`nextSelected != previousSelected`).
+  ///
+  /// Canceling the stream subscription automatically disposes the underlying
+  /// [ActorSubscription]; when the actor stops, the stream closes cleanly.
   Stream<Selected> toSelectedStream<State, Selected>(
     ActorSystem system, {
     required Selected Function(State state) selector,
@@ -320,7 +412,14 @@ extension StatefulActorRefExtension<Cmd> on ActorRef<Cmd> {
     );
   }
 
-  /// Exposes full state updates from this actor as a lazy Dart [Stream<State>].
+  /// Exposes full state updates from this actor on [system] as a lazy Dart
+  /// [Stream<State>].
+  ///
+  /// Subscribes to this actor only when the returned stream receives a
+  /// listener, forwarding emitted states, errors, and completion signals.
+  ///
+  /// Canceling the stream subscription automatically disposes the underlying
+  /// [ActorSubscription]; when the actor stops, the stream closes cleanly.
   Stream<State> toStateStream<State>(ActorSystem system) {
     return toActorStream<State>(
       (observer) => subscribeState<State>(system, observer),
@@ -328,9 +427,25 @@ extension StatefulActorRefExtension<Cmd> on ActorRef<Cmd> {
   }
 }
 
-/// Ergonomic extensions for spawning stateful actors on [ActorSystem].
+/// Convenience extensions for spawning root stateful actors on [ActorSystem].
 extension StatefulActorSystemExtension on ActorSystem {
-  /// Spawns a root stateful actor exposing a typed [ActorRef<Cmd>].
+  /// Spawns a root stateful actor named [name] exposing a typed [ActorRef<Cmd>].
+  ///
+  /// Initializes the actor with [initialState] and processes incoming
+  /// commands of type [Cmd] sequentially through [onCommand]. Because it is
+  /// spawned directly on this [ActorSystem], it runs as a top-level actor
+  /// governed by the system's root supervision strategy.
+  ///
+  /// - [emitOnlyOnChange]: when `true` (the default), attached observers are
+  ///   notified only when the next state differs (`!=`) from the current state.
+  /// - [replayCurrent]: when `true` (the default), newly subscribed observers
+  ///   immediately receive the latest state upon subscription.
+  /// - [idleTimeout]: optional inactivity duration after which the actor
+  ///   automatically stops if no messages arrive.
+  /// - [onStop]: optional cleanup callback invoked when the actor stops.
+  ///
+  /// Returns a typed [ActorRef<Cmd>] for sending commands or subscribing to
+  /// state updates.
   ActorRef<Cmd> spawnStateful<Cmd, State>(
     String name, {
     required State initialState,

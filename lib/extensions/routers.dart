@@ -2,7 +2,19 @@ import 'dart:math';
 
 import '../actors.dart';
 
-/// Creates a group router [Behavior] forwarding messages across pre-existing [routees].
+/// Creates a group router [Behavior] that distributes incoming messages of type
+/// [Msg] across a set of pre-existing external [routees].
+///
+/// Unlike a pool router, a group router does not own or respawn its routees:
+/// - **Deduplication & monitoring:** Deduplicates [routees] and monitors each
+///   active routee via `DeathWatch`, automatically pruning terminated actors
+///   from the routing table without respawning them.
+/// - **Routing strategy:** Selects target routees using [strategy] (defaults
+///   to [RoundRobinRouting] if omitted).
+/// - **Empty-group handling:** Applies [emptyPolicy] whenever no live routees
+///   remain (either immediately upon creation or after the last routee stops),
+///   stopping the router under [EmptyPoolPolicy.stopRouter] or silently
+///   dropping messages under [EmptyPoolPolicy.dropMessages].
 Behavior<Object?> createGroupRouter<Msg>(
   ActorContext<Object?> ctx, {
   required List<ActorRef<Msg>> routees,
@@ -33,7 +45,26 @@ Behavior<Object?> createGroupRouter<Msg>(
   });
 }
 
-/// Creates a pool router [Behavior] that spawns and monitors [poolSize] child workers.
+/// Creates a pool router [Behavior] that spawns, owns, and monitors a fixed-size
+/// pool of [poolSize] child worker actors created by [workerFactory].
+///
+/// Coordinates worker lifecycle and message distribution inside [ctx]:
+/// - **Worker spawning & naming:** Spawns [poolSize] child actors indexed from
+///   `0` to `poolSize - 1`, naming each worker via [childNameBuilder] (or a
+///   default index-suffixed name).
+/// - **Routing strategy:** Distributes incoming messages of type [Msg] across
+///   live workers using [strategy] (defaults to [RoundRobinRouting] if
+///   omitted).
+/// - **Crash recovery & pruning:** Watches all workers via `DeathWatch`. When a
+///   worker terminates with an unhandled error (`Crashed`) and
+///   [restartCrashedWorkers] is `true`, spawns a replacement worker at the same
+///   slot; when a worker stops gracefully (or when [restartCrashedWorkers] is
+///   `false`), removes it from the active pool.
+/// - **Empty-pool handling:** Applies [emptyPolicy] if no live workers remain,
+///   stopping the router under [EmptyPoolPolicy.stopRouter] or silently
+///   dropping messages under [EmptyPoolPolicy.dropMessages].
+///
+/// Throws an [ArgumentError] if [poolSize] is less than `1`.
 Behavior<Object?> createPoolRouter<Msg>(
   ActorContext<Object?> ctx, {
   required int poolSize,
@@ -74,7 +105,13 @@ Behavior<Object?> createPoolRouter<Msg>(
   });
 }
 
-/// Delivers every incoming message to all currently active routees.
+/// Routing strategy that delivers every incoming message to all currently
+/// active routees in the pool or group.
+///
+/// Useful for fan-out notifications, cache invalidation broadcasts, or
+/// pub-sub-style worker coordination where every live routee must process each
+/// message independently. If no active routees are available, delivery is
+/// deferred to the router's configured [EmptyPoolPolicy].
 final class BroadcastRouting<Msg> implements RoutingStrategy<Msg> {
   const BroadcastRouting();
 
@@ -88,10 +125,21 @@ final class BroadcastRouting<Msg> implements RoutingStrategy<Msg> {
   }
 }
 
-/// Routes messages with the same extracted key to the same active routee.
+/// Routing strategy that consistently maps incoming messages with the same
+/// extracted key to the same active routee.
+///
+/// Uses [keyExtractor] to derive a routing key from each message and hashes
+/// that key across the list of currently active routees, preserving per-entity
+/// ordering and locality (such as routing all commands for a given `orderId`
+/// or `userId` to the same worker) as long as the active routee set remains
+/// unchanged.
 final class ConsistentHashRouting<Msg> implements RoutingStrategy<Msg> {
+  /// Callback extracting the deterministic routing key (such as an entity ID
+  /// or tenant identifier) from an incoming [message].
   final Object? Function(Msg message) keyExtractor;
 
+  /// Creates a [ConsistentHashRouting] strategy that selects target routees
+  /// based on the hash of the key returned by [keyExtractor].
   ConsistentHashRouting(this.keyExtractor);
 
   @override
@@ -106,16 +154,25 @@ final class ConsistentHashRouting<Msg> implements RoutingStrategy<Msg> {
   }
 }
 
-/// Policy determining how a router behaves when no active workers remain.
+/// Policy determining how a pool or group router behaves when no active
+/// routees remain in its routing table.
 enum EmptyPoolPolicy {
-  /// Terminates the router actor itself when the last worker stops.
+  /// Automatically stops the router actor itself as soon as no live routees
+  /// remain (either on startup if all initial routees are dead, or after the
+  /// last active routee terminates).
   stopRouter,
 
-  /// Keeps the router alive and logs/drops incoming messages until stopped.
+  /// Keeps the router actor alive even when empty, logging and discarding
+  /// subsequent incoming messages until the router is manually stopped.
   dropMessages,
 }
 
-/// Selects a single active routee uniformly at random for each message.
+/// Routing strategy that selects a single active routee uniformly at random
+/// for each incoming message.
+///
+/// Optionally accepts a custom [Random] generator (useful for seeded
+/// deterministic testing), defaulting to a standard unseeded [Random]
+/// instance.
 final class RandomRouting<Msg> implements RoutingStrategy<Msg> {
   final Random _random;
 
@@ -131,7 +188,11 @@ final class RandomRouting<Msg> implements RoutingStrategy<Msg> {
   }
 }
 
-/// Distributes messages sequentially across active routees in circular order.
+/// Routing strategy that distributes incoming messages sequentially across
+/// active routees in circular order (`0, 1, ..., N - 1, 0, ...`).
+///
+/// Balances load evenly across all live workers or group members when
+/// processing costs per message are roughly uniform.
 final class RoundRobinRouting<Msg> implements RoutingStrategy<Msg> {
   int _index = 0;
 
@@ -147,8 +208,19 @@ final class RoundRobinRouting<Msg> implements RoutingStrategy<Msg> {
   }
 }
 
-/// Strategy interface determining which worker(s) receive an incoming [message].
+/// Strategy contract determining which active routee(s) receive an incoming
+/// [message] in a pool or group router.
+///
+/// Built-in implementations include [RoundRobinRouting], [RandomRouting],
+/// [BroadcastRouting], and [ConsistentHashRouting]. Custom strategies can
+/// implement [select] to customize load balancing, sharding, or multicast
+/// fan-out.
 abstract interface class RoutingStrategy<Msg> {
+  /// Selects zero, one, or multiple target actors from the non-empty list of
+  /// currently active [routees] to receive [message].
+  ///
+  /// Returning an empty list causes the router to drop [message] for that
+  /// turn without stopping the router.
   List<ActorRef<Msg>> select(List<ActorRef<Msg>> routees, Msg message);
 }
 
@@ -293,7 +365,20 @@ final class _SlotTerminated<Msg> {
   _SlotTerminated(this.slotIndex, this.signal);
 }
 
+/// Convenience extension on [ActorContext] for spawning supervised child pool
+/// and group routers from inside a parent actor's [Behavior].
 extension ActorRouterContextExtension<ParentMsg> on ActorContext<ParentMsg> {
+  /// Spawns a child group router named [name] owned by this actor (`self`)
+  /// that distributes messages of type [Msg] across pre-existing [routees].
+  ///
+  /// The router deduplicates [routees], monitors them via `DeathWatch`, and
+  /// prunes terminated actors without respawning them:
+  /// - [strategy]: routing algorithm selecting target routees (defaults to
+  ///   [RoundRobinRouting]).
+  /// - [emptyPolicy]: behavior applied when no live routees remain (defaults
+  ///   to [EmptyPoolPolicy.stopRouter]).
+  ///
+  /// Returns a typed [ActorRef<Msg>] addressing the group router.
   ActorRef<Msg> spawnGroup<Msg>(
     String name, {
     required List<ActorRef<Msg>> routees,

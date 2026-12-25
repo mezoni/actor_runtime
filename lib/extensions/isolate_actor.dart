@@ -84,11 +84,19 @@ Future<void> _isolateWorkerEntry<Msg extends RequestMessage<Msg>>(
   });
 }
 
-/// Error thrown when an isolate actor fails with an unsendable exception or
-/// exits unexpectedly without completing normally.
+/// Exception thrown when an actor running inside a background [Isolate] fails
+/// with an error that cannot be sent directly across isolate boundaries (or
+/// exits unexpectedly without completing normally).
+///
+/// Preserves the formatted error [message] and original [stackTrace] captured
+/// inside the worker isolate so callers and supervisors on the host
+/// [ActorSystem] can inspect or escalate the failure safely.
 final class RemoteError implements Exception {
+  /// Human-readable description of the unhandled exception or unexpected exit
+  /// captured in the worker isolate.
   final String message;
 
+  /// Stack trace recorded inside the worker isolate when the failure occurred.
   final StackTrace stackTrace;
 
   RemoteError(this.message, [String stackTraceString = ''])
@@ -149,12 +157,27 @@ final class _WorkerInit<Msg extends RequestMessage<Msg>> {
   });
 }
 
+/// Convenience extension on [ActorSystem] for spawning actors backed by
+/// dedicated physical background [Isolate]s.
 extension IsolateActorExtension on ActorSystem {
-  /// Spawns an actor running inside a dedicated physical [Isolate].
+  /// Spawns a root-level proxy actor named [name] on this [ActorSystem] that
+  /// executes [factory] inside a dedicated physical worker [Isolate].
   ///
-  /// Messages are strictly queued in FIFO order and flushed to the worker
-  /// isolate via a single scheduled drain loop once the isolate completes its
-  /// startup handshake.
+  /// Coordinates cross-isolate communication and lifecycle transparently:
+  /// - **Ordered FIFO delivery:** Outbound messages of type [Msg] are buffered
+  ///   while the worker isolate performs its startup handshake and drained
+  ///   strictly in FIFO order once ready.
+  /// - **Request-reply bridging:** Because [Msg] implements [RequestMessage],
+  ///   temporary local reply ports are wired automatically for each outbound
+  ///   request so replies from the worker isolate route back to the caller's
+  ///   `replyTo` actor without manual port management.
+  /// - **Failure & lifecycle propagation:** Unhandled exceptions or unexpected
+  ///   worker isolate exits are propagated to the local proxy as [Crashed]
+  ///   failures (wrapping unsendable errors in [RemoteError]), while stopping
+  ///   the local proxy cleanly terminates the underlying [Isolate].
+  ///
+  /// Note: [factory] and all message/reply payloads must satisfy Dart's
+  /// [Isolate.spawn] and [SendPort.send] object-transfer constraints.
   ActorRef<Msg> spawnInIsolate<Msg extends RequestMessage<Msg>>(
     String name,
     BehaviorFactory<Msg> factory,

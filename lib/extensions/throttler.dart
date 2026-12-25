@@ -4,12 +4,26 @@ import 'dart:collection';
 import '../actors.dart';
 
 /// Creates a fixed-window rate-limiting proxy [Behavior] that forwards
-/// messages of type [Msg] to [target] at most [maxMessages] per [perDuration].
+/// messages of type [Msg] to [target] at a maximum rate of [maxMessages] per
+/// [perDuration].
 ///
-/// - Burst messages up to [maxMessages] are forwarded immediately.
-/// - Excess messages are buffered (up to [bufferCapacity]) and drained
-///   sequentially as refill ticks fire.
-/// - Automatically stops and cancels pending timers when [target] terminates.
+/// The behavior manages throughput and lifecycle automatically inside [ctx]:
+/// - **Immediate burst:** Up to [maxMessages] arriving within the current
+///   window are forwarded immediately to [target].
+/// - **Bounded buffering:** Excess messages are queued in an internal FIFO
+///   buffer up to [bufferCapacity] and drained in order as window refill timers
+///   fire on the system scheduler.
+/// - **Overflow handling:** When the buffer is full, [overflowPolicy]
+///   determines whether to discard the incoming message
+///   ([ThrottleOverflowPolicy.dropNew]), evict the oldest queued message
+///   ([ThrottleOverflowPolicy.dropOldest]), or throw a [StateError]
+///   ([ThrottleOverflowPolicy.throwError]).
+/// - **Lifecycle binding:** Watches [target] via `DeathWatch`; stops
+///   immediately if [target] is already dead or terminates later, canceling any
+///   pending refill timer on shutdown.
+///
+/// Throws an [ArgumentError] if [maxMessages] is less than `1`, [perDuration]
+/// is zero or negative, or [bufferCapacity] is less than `1`.
 Behavior<Object?> createThrottlerBehavior<Msg>(
   ActorContext<Object?> ctx, {
   required ActorRef<Msg> target,
@@ -74,16 +88,19 @@ Behavior<Object?> createThrottlerBehavior<Msg>(
   });
 }
 
-/// Policy applied when incoming messages arrive while the throttler's
-/// internal buffer is completely full.
+/// Strategy applied when an incoming message arrives while a throttler's
+/// internal FIFO buffer has reached `bufferCapacity`.
 enum ThrottleOverflowPolicy {
-  /// Silently drops the newly arriving message and logs a warning.
+  /// Discards the newly arriving message and logs a warning without disturbing
+  /// messages already queued in the buffer.
   dropNew,
 
-  /// Evicts the oldest buffered message to make room for the newest one.
+  /// Evicts the oldest message at the head of the buffer to make room for the
+  /// newly arriving message at the tail.
   dropOldest,
 
-  /// Throws a [StateError] (crashing the throttler for supervision).
+  /// Throws a [StateError] on overflow, crashing the throttler so an enclosing
+  /// supervisor can decide whether to stop, restart, or escalate.
   throwError,
 }
 
@@ -189,8 +206,21 @@ final class _ThrottlerMachine<Msg> {
   }
 }
 
+/// Convenience extension on [ActorContext] for spawning supervised child
+/// rate-limiting throttler proxies from inside a parent actor's [Behavior].
 extension ActorThrottlerContextExtension<ParentMsg> on ActorContext<ParentMsg> {
-  /// Spawns a child throttler proxy owned by this actor (`self`).
+  /// Spawns a child fixed-window throttler proxy named [name] owned by this
+  /// actor (`self`) that forwards messages of type [Msg] to [target] at most
+  /// [maxMessages] per [perDuration].
+  ///
+  /// Excess messages are queued in an internal FIFO buffer up to
+  /// [bufferCapacity] and handled according to [overflowPolicy] when full
+  /// (defaults to [ThrottleOverflowPolicy.dropNew]). The throttler
+  /// automatically terminates and cancels pending refill timers if either this
+  /// parent actor or [target] stops.
+  ///
+  /// Throws an [ArgumentError] if [maxMessages] is less than `1`, [perDuration]
+  /// is zero or negative, or [bufferCapacity] is less than `1`.
   ActorRef<Msg> spawnThrottler<Msg>(
     String name, {
     required ActorRef<Msg> target,
@@ -217,10 +247,22 @@ extension ActorThrottlerContextExtension<ParentMsg> on ActorContext<ParentMsg> {
   }
 }
 
-/// Ergonomic extensions for wrapping any [ActorRef<Msg>] in a rate-limiting throttler.
+/// Convenience extension on [ActorSystem] for spawning root fixed-window
+/// rate-limiting throttler proxies at the top level of the actor hierarchy.
 extension ActorThrottlerSystemExtension on ActorSystem {
-  /// Spawns a root throttler proxy limiting delivery to [target] to at most
-  /// [maxMessages] per [perDuration].
+  /// Spawns a root fixed-window throttler proxy named [name] on this
+  /// [ActorSystem] that forwards messages of type [Msg] to [target] at a
+  /// maximum rate of [maxMessages] per [perDuration].
+  ///
+  /// Burst messages up to [maxMessages] are forwarded immediately, while
+  /// excess messages are queued in a bounded FIFO buffer of size
+  /// [bufferCapacity] and drained as refill windows tick. When the buffer is
+  /// full, [overflowPolicy] governs how new messages are handled (defaults to
+  /// [ThrottleOverflowPolicy.dropNew]). Automatically terminates and cancels
+  /// pending timers when [target] stops.
+  ///
+  /// Throws an [ArgumentError] if [maxMessages] is less than `1`, [perDuration]
+  /// is zero or negative, or [bufferCapacity] is less than `1`.
   ActorRef<Msg> spawnThrottler<Msg>(
     String name, {
     required ActorRef<Msg> target,

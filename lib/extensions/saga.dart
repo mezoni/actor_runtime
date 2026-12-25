@@ -2,10 +2,27 @@ import 'dart:async';
 
 import '../actors.dart';
 
-/// Creates a short-lived coordinator [Behavior] executing [steps] sequentially
-/// with actor-driven reverse-order compensation upon failure.
+/// Creates a self-contained coordinator [Behavior] that executes [steps]
+/// sequentially and orchestrates reverse-order compensation on failure.
 ///
-/// Invokes [onResult] right before the coordinator stops.
+/// The coordinator drives progression through internal actor messages using
+/// [ctx], ensuring state transitions remain serialized inside the actor's
+/// mailbox without shared mutable state:
+///
+/// 1. Starts with [initialData] and runs each [SagaStep.action] in order,
+///    passing the updated `TContext` from one step to the next.
+/// 2. If all [steps] succeed (or if [steps] is empty), invokes [onResult] with
+///    [SagaCompleted] and stops the actor.
+/// 3. If any step throws or returns a failed [Future], halts forward execution
+///    and runs [SagaStep.compensate] for every previously completed step in
+///    reverse order (last completed first). Compensation errors are captured in
+///    [SagaCompensated.compensationErrors] without aborting remaining rollbacks.
+/// 4. Invokes [onResult] with [SagaCompensated] once rollback finishes and
+///    stops the actor.
+///
+/// This behavior is single-use and automatically transitions to
+/// `Behavior.stopped()` immediately after delivering the final [SagaResult]
+/// to [onResult].
 Behavior<Object?> createSagaBehavior<TContext>(
   ActorContext<Object?> ctx, {
   required TContext initialData,
@@ -47,13 +64,31 @@ Behavior<Object?> createSagaBehavior<TContext>(
 /// Step [failedStep] failed with [error], and previously completed steps were
 /// rolled back in reverse order.
 final class SagaCompensated<TContext> extends SagaResult<TContext> {
+  /// Name of the step whose forward action failed and triggered rollback.
   final String failedStep;
+
+  /// Error or exception thrown by [failedStep].
   final Object error;
+
+  /// Stack trace associated with [error].
   final StackTrace stackTrace;
+
+  /// Latest accumulated context data available right before [failedStep]
+  /// failed.
   final TContext lastData;
+
+  /// Names of the previously completed steps that were successfully rolled
+  /// back, ordered from most recent to oldest.
   final List<String> compensatedSteps;
+
+  /// Errors thrown by individual compensation handlers during rollback, keyed
+  /// by step name.
+  ///
+  /// Empty if all compensating actions succeeded without errors.
   final Map<String, Object> compensationErrors;
 
+  /// Creates a [SagaCompensated] result describing the failed step, rollback
+  /// outcome, and any errors encountered during compensation.
   const SagaCompensated({
     required this.failedStep,
     required this.error,
@@ -64,15 +99,27 @@ final class SagaCompensated<TContext> extends SagaResult<TContext> {
   });
 }
 
-/// All steps completed successfully with final [data].
+/// Outcome indicating that all saga steps completed successfully with the
+/// final accumulated [data].
 final class SagaCompleted<TContext> extends SagaResult<TContext> {
+  /// Final context value returned by the last step in the saga, or the
+  /// initial data if the saga contained no steps.
   final TContext data;
 
+  /// Creates a [SagaCompleted] result holding the final [data].
   SagaCompleted(this.data);
 }
 
-/// Outcome returned when a Saga finishes execution.
+/// Outcome returned when a Saga finishes execution, carrying either the final
+/// accumulated context or details about the failure and rollback.
+///
+/// Exhaustively pattern-match on this sealed hierarchy to handle both
+/// terminal outcomes:
+/// - [SagaCompleted]: all steps succeeded and produced the final `TContext`.
+/// - [SagaCompensated]: a step failed and previously completed steps were
+///   rolled back in reverse order.
 sealed class SagaResult<TContext> {
+  /// Base constructor for [SagaResult] subtypes.
   const SagaResult();
 }
 
@@ -85,7 +132,7 @@ final class SagaStep<TContext> {
 
   /// Forward operation executed during saga progression.
   ///
-  /// Receives the saga actor's [ctx] and current accumulated [data], returning
+  /// Receives the saga actor's `ctx` and current accumulated `data`, returning
   /// the updated context for subsequent steps. Throwing or returning a failed
   /// [Future] triggers compensation of previously completed steps in reverse
   /// order.
@@ -94,7 +141,7 @@ final class SagaStep<TContext> {
 
   /// Optional rollback operation invoked when this or a later step fails.
   ///
-  /// Receives the saga actor's [ctx] and the [data] state produced when this
+  /// Receives the saga actor's `ctx` and the `data` state produced when this
   /// step completed, undoing the side effects performed by [action].
   final Future<void> Function(ActorContext<Object?> ctx, TContext data)?
       compensate;
@@ -290,11 +337,20 @@ final class _StepSucceeded<TContext> {
   _StepSucceeded(this.stepIndex, this.nextData);
 }
 
-/// Ergonomic extension on [ActorContext] to spawn a child Saga from inside
-/// an actor [Behavior] without blocking on a [Future].
+/// Convenience extension on [ActorContext] for launching a child Saga from
+/// inside an actor's [Behavior] without blocking its mailbox on a [Future].
 extension ActorSagaContextExtension<ParentMsg> on ActorContext<ParentMsg> {
-  /// Spawns a child Saga coordinator and delivers its [SagaResult] back to
-  /// `self` mapped via [onResult].
+  /// Spawns a child Saga coordinator actor named [name] and sends its final
+  /// [SagaResult] back to `self` mapped via [onResult].
+  ///
+  /// The child coordinator executes [steps] sequentially starting from
+  /// [initialData], rolling back completed steps in reverse order if any step
+  /// fails. Once the saga finishes (with either [SagaCompleted] or
+  /// [SagaCompensated]), the outcome is converted using [onResult] and
+  /// dispatched to the parent actor's mailbox before the child stops itself.
+  ///
+  /// Returns the [ActorRef] of the spawned child coordinator, allowing the
+  /// parent to watch or stop it early if needed.
   ActorRef<Object?> startSaga<TContext>(
     String name, {
     required TContext initialData,
@@ -318,9 +374,22 @@ extension ActorSagaContextExtension<ParentMsg> on ActorContext<ParentMsg> {
   }
 }
 
-/// Ergonomic extension on [ActorSystem] to run a Saga and await its [SagaResult].
+/// Convenience extension on [ActorSystem] for running a Saga from asynchronous
+/// application code and awaiting its [SagaResult].
 extension ActorSagaSystemExtension on ActorSystem {
-  /// Spawns and executes a multi-step Saga with automatic rollback compensation.
+  /// Spawns a temporary root Saga coordinator named [name], executes [steps]
+  /// sequentially starting from [initialData], and completes with the final
+  /// [SagaResult].
+  ///
+  /// Returns [SagaCompleted] if all steps succeed, or [SagaCompensated] if a
+  /// step fails and previously completed steps are rolled back in reverse
+  /// order.
+  ///
+  /// If [timeout] is non-null and the saga does not finish within the allotted
+  /// duration, the coordinator is forcefully stopped and the returned [Future]
+  /// completes with a [TimeoutException]. If the coordinator is terminated
+  /// externally before producing a result, the [Future] completes with a
+  /// [StateError].
   Future<SagaResult<TContext>> runSaga<TContext>(
     String name, {
     required TContext initialData,
@@ -328,7 +397,6 @@ extension ActorSagaSystemExtension on ActorSystem {
     Duration? timeout = const Duration(seconds: 30),
   }) {
     final completer = Completer<SagaResult<TContext>>();
-
     final sagaActor = spawn<Object?>(
       name,
       (ctx) {

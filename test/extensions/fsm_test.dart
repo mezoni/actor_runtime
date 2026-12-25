@@ -3,249 +3,10 @@ import 'dart:async';
 import 'package:actor_runtime/actors.dart';
 import 'package:actor_runtime/extensions/abort_controller.dart';
 import 'package:actor_runtime/extensions/actor_test_kit.dart';
-
-import 'package:actor_runtime/extensions/observable.dart';
 import 'package:actor_runtime/extensions/fsm.dart';
 import 'package:actor_runtime/extensions/fsm_behavior_logic.dart';
-
+import 'package:actor_runtime/extensions/observable.dart';
 import 'package:test/test.dart';
-
-enum _TestState { idle, loading, ready, failed }
-
-final class _StartParallelLoad extends _TestMsg {
-  final Completer<String> fastTask;
-  final Completer<String> slowTask;
-  final Duration fastTimeout;
-  final Duration slowTimeout;
-
-  _StartParallelLoad({
-    required this.fastTask,
-    required this.slowTask,
-    required this.fastTimeout,
-    required this.slowTimeout,
-  });
-}
-
-final class _StartLoad extends _TestMsg {
-  final bool shouldFailInAction;
-  final Completer<String>? externalTask;
-  final bool ignoreErrors;
-  final Duration? timeout;
-  final bool omitOnTimeout;
-
-  _StartLoad({
-    this.shouldFailInAction = false,
-    this.externalTask,
-    this.ignoreErrors = false,
-    this.timeout,
-    this.omitOnTimeout = false,
-  });
-}
-
-final class _TestData {
-  final MutableObservable<String> status = MutableObservable<String>('empty');
-
-  void dispose() {
-    status.dispose();
-  }
-}
-
-sealed class _TestMsg {}
-
-final class _LoadSucceeded extends _TestMsg {
-  final String payload;
-
-  _LoadSucceeded(this.payload);
-}
-
-final class _LoadFailed extends _TestMsg {
-  final String reason;
-
-  _LoadFailed(this.reason);
-}
-
-final class _CancelLoad extends _TestMsg {}
-
-final class _StopMachine extends _TestMsg {}
-
-final class _InvalidDirectInvoke extends _TestMsg {}
-
-final class _RecursiveSwitch extends _TestMsg {}
-
-final class _TestFsmLogic
-    extends FsmBehaviorLogic<_TestMsg, _TestData, _TestState> {
-  final List<String> lifecycleTrace;
-  final List<AbortSignal> observedSignals = [];
-  final _TestData _data = _TestData();
-
-  _TestFsmLogic({
-    required super.context,
-    required this.lifecycleTrace,
-  }) : super(initialState: _TestState.idle);
-
-  @override
-  _TestData get data => _data;
-
-  @override
-  void onStop() {
-    lifecycleTrace.add('fsm:onStop');
-    _data.dispose();
-  }
-
-  @override
-  Behavior<_TestMsg> process(_TestMsg message) {
-    switch (message) {
-      case _StartLoad(
-          :final shouldFailInAction,
-          :final externalTask,
-          :final ignoreErrors,
-          :final timeout,
-          :final omitOnTimeout,
-        ):
-        switchState(
-          _TestState.loading,
-          entry: () {
-            lifecycleTrace.add('loading:entry');
-            _data.status.value = 'loading...';
-          },
-          action: () {
-            lifecycleTrace.add('loading:action');
-            if (shouldFailInAction) {
-              throw StateError('action crashed');
-            }
-
-            invoke<String>(
-              (signal) {
-                observedSignals.add(signal);
-                if (externalTask != null) {
-                  signal.listen((e) {
-                    lifecycleTrace.add('loading:invokeAborted');
-                  });
-                  return externalTask.future;
-                }
-
-                final completer = Completer<String>();
-                signal.listen((e) {
-                  lifecycleTrace.add('loading:invokeAborted');
-                  if (!completer.isCompleted) {
-                    completer.completeError(const AbortException());
-                  }
-                });
-                return completer.future;
-              },
-              timeout: timeout,
-              onDone: (value) {
-                lifecycleTrace.add('loading:onDone');
-                sendToSelf(_LoadSucceeded(value));
-              },
-              onError: ignoreErrors
-                  ? null
-                  : (error, _) {
-                      lifecycleTrace.add('loading:onError');
-                      sendToSelf(_LoadFailed(error.toString()));
-                    },
-              onTimeout: (timeout == null || omitOnTimeout)
-                  ? null
-                  : () {
-                      lifecycleTrace.add('loading:onTimeout');
-                      sendToSelf(_LoadFailed('timeout'));
-                    },
-            );
-          },
-          exit: () {
-            lifecycleTrace.add('loading:exit');
-          },
-        );
-        return Behavior.same();
-
-      case _LoadSucceeded(:final payload):
-        switchState(
-          _TestState.ready,
-          entry: () {
-            lifecycleTrace.add('ready:entry');
-            _data.status.value = payload;
-          },
-          exit: () {
-            lifecycleTrace.add('ready:exit');
-          },
-        );
-        return Behavior.same();
-
-      case _LoadFailed(:final reason):
-        switchState(
-          _TestState.failed,
-          entry: () {
-            lifecycleTrace.add('failed:entry');
-            _data.status.value = reason;
-          },
-        );
-        return Behavior.same();
-
-      case _CancelLoad():
-        switchState(
-          _TestState.idle,
-          entry: () {
-            lifecycleTrace.add('idle:entry');
-            _data.status.value = 'cancelled';
-          },
-        );
-        return Behavior.same();
-
-      case _StopMachine():
-        return Behavior.stopped();
-
-      case _InvalidDirectInvoke():
-        invoke<void>((_) async {});
-        return Behavior.same();
-
-      case _RecursiveSwitch():
-        switchState(
-          _TestState.ready,
-          entry: () {
-            switchState(_TestState.idle);
-          },
-        );
-        return Behavior.same();
-
-      case _StartParallelLoad(
-          :final fastTask,
-          :final slowTask,
-          :final fastTimeout,
-          :final slowTimeout,
-        ):
-        switchState(
-          _TestState.loading,
-          entry: () => lifecycleTrace.add('loading:entry'),
-          action: () {
-            invoke<String>(
-              (signal) {
-                signal.listen((_) => lifecycleTrace.add('slow:aborted'));
-                return slowTask.future;
-              },
-              timeout: slowTimeout,
-              onDone: (_) => lifecycleTrace.add('slow:onDone'),
-              onTimeout: () => lifecycleTrace.add('slow:onTimeout'),
-            );
-
-            invoke<String>(
-              (signal) {
-                signal.listen((_) => lifecycleTrace.add('fast:aborted'));
-                return fastTask.future;
-              },
-              timeout: fastTimeout,
-              onDone: (value) {
-                lifecycleTrace.add('fast:onDone');
-                sendToSelf(_LoadSucceeded(value));
-              },
-              onTimeout: () => lifecycleTrace.add('fast:onTimeout'),
-            );
-          },
-          exit: () => lifecycleTrace.add('loading:exit'),
-        );
-        return Behavior.same();
-    }
-  }
-}
 
 void main() {
   group('Fsm & FsmBehaviorLogic', () {
@@ -735,3 +496,240 @@ void main() {
     });
   });
 }
+
+final class _CancelLoad extends _TestMsg {}
+
+final class _InvalidDirectInvoke extends _TestMsg {}
+
+final class _LoadFailed extends _TestMsg {
+  final String reason;
+
+  _LoadFailed(this.reason);
+}
+
+final class _LoadSucceeded extends _TestMsg {
+  final String payload;
+
+  _LoadSucceeded(this.payload);
+}
+
+final class _RecursiveSwitch extends _TestMsg {}
+
+final class _StartLoad extends _TestMsg {
+  final bool shouldFailInAction;
+  final Completer<String>? externalTask;
+  final bool ignoreErrors;
+  final Duration? timeout;
+  final bool omitOnTimeout;
+
+  _StartLoad({
+    this.shouldFailInAction = false,
+    this.externalTask,
+    this.ignoreErrors = false,
+    this.timeout,
+    this.omitOnTimeout = false,
+  });
+}
+
+final class _StartParallelLoad extends _TestMsg {
+  final Completer<String> fastTask;
+  final Completer<String> slowTask;
+  final Duration fastTimeout;
+  final Duration slowTimeout;
+
+  _StartParallelLoad({
+    required this.fastTask,
+    required this.slowTask,
+    required this.fastTimeout,
+    required this.slowTimeout,
+  });
+}
+
+final class _StopMachine extends _TestMsg {}
+
+final class _TestData {
+  final MutableObservable<String> status = MutableObservable<String>('empty');
+
+  void dispose() {
+    status.dispose();
+  }
+}
+
+final class _TestFsmLogic
+    extends FsmBehaviorLogic<_TestMsg, _TestData, _TestState> {
+  final List<String> lifecycleTrace;
+  final List<AbortSignal> observedSignals = [];
+  final _TestData _data = _TestData();
+
+  _TestFsmLogic({
+    required super.context,
+    required this.lifecycleTrace,
+  }) : super(initialState: _TestState.idle);
+
+  @override
+  _TestData get data => _data;
+
+  @override
+  void onStop() {
+    lifecycleTrace.add('fsm:onStop');
+    _data.dispose();
+  }
+
+  @override
+  Behavior<_TestMsg> process(_TestMsg message) {
+    switch (message) {
+      case _StartLoad(
+          :final shouldFailInAction,
+          :final externalTask,
+          :final ignoreErrors,
+          :final timeout,
+          :final omitOnTimeout,
+        ):
+        switchState(
+          _TestState.loading,
+          entry: () {
+            lifecycleTrace.add('loading:entry');
+            _data.status.value = 'loading...';
+          },
+          action: () {
+            lifecycleTrace.add('loading:action');
+            if (shouldFailInAction) {
+              throw StateError('action crashed');
+            }
+
+            invoke<String>(
+              (signal) {
+                observedSignals.add(signal);
+                if (externalTask != null) {
+                  signal.listen((e) {
+                    lifecycleTrace.add('loading:invokeAborted');
+                  });
+                  return externalTask.future;
+                }
+
+                final completer = Completer<String>();
+                signal.listen((e) {
+                  lifecycleTrace.add('loading:invokeAborted');
+                  if (!completer.isCompleted) {
+                    completer.completeError(const AbortException());
+                  }
+                });
+                return completer.future;
+              },
+              timeout: timeout,
+              onDone: (value) {
+                lifecycleTrace.add('loading:onDone');
+                sendToSelf(_LoadSucceeded(value));
+              },
+              onError: ignoreErrors
+                  ? null
+                  : (error, _) {
+                      lifecycleTrace.add('loading:onError');
+                      sendToSelf(_LoadFailed(error.toString()));
+                    },
+              onTimeout: (timeout == null || omitOnTimeout)
+                  ? null
+                  : () {
+                      lifecycleTrace.add('loading:onTimeout');
+                      sendToSelf(_LoadFailed('timeout'));
+                    },
+            );
+          },
+          exit: () {
+            lifecycleTrace.add('loading:exit');
+          },
+        );
+        return Behavior.same();
+
+      case _LoadSucceeded(:final payload):
+        switchState(
+          _TestState.ready,
+          entry: () {
+            lifecycleTrace.add('ready:entry');
+            _data.status.value = payload;
+          },
+          exit: () {
+            lifecycleTrace.add('ready:exit');
+          },
+        );
+        return Behavior.same();
+
+      case _LoadFailed(:final reason):
+        switchState(
+          _TestState.failed,
+          entry: () {
+            lifecycleTrace.add('failed:entry');
+            _data.status.value = reason;
+          },
+        );
+        return Behavior.same();
+
+      case _CancelLoad():
+        switchState(
+          _TestState.idle,
+          entry: () {
+            lifecycleTrace.add('idle:entry');
+            _data.status.value = 'cancelled';
+          },
+        );
+        return Behavior.same();
+
+      case _StopMachine():
+        return Behavior.stopped();
+
+      case _InvalidDirectInvoke():
+        invoke<void>((_) async {});
+        return Behavior.same();
+
+      case _RecursiveSwitch():
+        switchState(
+          _TestState.ready,
+          entry: () {
+            switchState(_TestState.idle);
+          },
+        );
+        return Behavior.same();
+
+      case _StartParallelLoad(
+          :final fastTask,
+          :final slowTask,
+          :final fastTimeout,
+          :final slowTimeout,
+        ):
+        switchState(
+          _TestState.loading,
+          entry: () => lifecycleTrace.add('loading:entry'),
+          action: () {
+            invoke<String>(
+              (signal) {
+                signal.listen((_) => lifecycleTrace.add('slow:aborted'));
+                return slowTask.future;
+              },
+              timeout: slowTimeout,
+              onDone: (_) => lifecycleTrace.add('slow:onDone'),
+              onTimeout: () => lifecycleTrace.add('slow:onTimeout'),
+            );
+
+            invoke<String>(
+              (signal) {
+                signal.listen((_) => lifecycleTrace.add('fast:aborted'));
+                return fastTask.future;
+              },
+              timeout: fastTimeout,
+              onDone: (value) {
+                lifecycleTrace.add('fast:onDone');
+                sendToSelf(_LoadSucceeded(value));
+              },
+              onTimeout: () => lifecycleTrace.add('fast:onTimeout'),
+            );
+          },
+          exit: () => lifecycleTrace.add('loading:exit'),
+        );
+        return Behavior.same();
+    }
+  }
+}
+
+sealed class _TestMsg {}
+
+enum _TestState { idle, loading, ready, failed }

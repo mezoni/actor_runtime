@@ -2,7 +2,7 @@ import 'actor_ref.dart';
 
 /// Represents a causal arrival event `<T, M, A, P>` in Clinger's Actor Event
 /// Diagram.
-class ActorEvent {
+final class ActorEvent {
   /// Unique monotonic identifier of this arrival event (`E`).
   final int id;
 

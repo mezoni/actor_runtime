@@ -3,7 +3,31 @@ import 'dart:async';
 import '../actors.dart';
 
 /// Creates a [Behavior<CircuitBreakerMsg>] implementing the 3-state
-/// Circuit Breaker pattern (`Closed` -> `Open` -> `HalfOpen`).
+/// Circuit Breaker pattern (`closed` -> `open` -> `halfOpen`) to protect
+/// downstream dependencies from cascading failures.
+///
+/// Coordinates failure tracking, cooldown timers, and trial probes inside
+/// [ctx]:
+/// - **Closed (`CircuitState.closed`):** Executes calls normally and
+///   increments the consecutive failure counter on failure (resetting to `0`
+///   on any success). Once consecutive failures reach [maxFailures], trips to
+///   [CircuitState.open] and schedules a cooldown timer for [resetTimeout] on
+///   the system scheduler clock.
+/// - **Open (`CircuitState.open`):** Rejects incoming calls immediately
+///   (fast-fail) without invoking the protected operation until
+///   [resetTimeout] elapses, at which point it transitions to
+///   [CircuitState.halfOpen].
+/// - **Half-Open (`CircuitState.halfOpen`):** Permits a single trial probe
+///   call to test downstream recovery while fast-failing concurrent calls; a
+///   successful probe closes the circuit and resets failures, whereas a
+///   failed probe immediately re-opens the circuit for another
+///   [resetTimeout].
+///
+/// Invokes [onStateChange] on every state transition and cancels any pending
+/// cooldown timer when the actor stops.
+///
+/// Throws an [ArgumentError] if [maxFailures] is less than `1` or
+/// [resetTimeout] is zero or negative.
 Behavior<CircuitBreakerMsg> createCircuitBreakerBehavior(
   ActorContext<CircuitBreakerMsg> ctx, {
   required int maxFailures,
@@ -62,17 +86,37 @@ Behavior<CircuitBreakerMsg> createCircuitBreakerBehavior(
   });
 }
 
-/// Ergonomic client wrapper around an [ActorRef<CircuitBreakerMsg>] for
-/// external callers (UI, repositories, HTTP handlers).
+/// Ergonomic client facade wrapping an [ActorRef<CircuitBreakerMsg>] for
+/// external callers (repositories, HTTP clients, UI controllers, or services).
 ///
-/// Inside actor [Behavior]s, send [ExecuteProtected], [GetCircuitState], or
-/// [ResetCircuitBreaker] directly to [ref] via `ctx.ask` / `ctx.send`.
+/// Provides both callback-based ([execute]) and `Future`-based ([executeAsync])
+/// execution wrappers, state inspection ([currentState]), and manual reset
+/// ([reset]) without manually constructing [CircuitBreakerMsg] envelopes.
+/// Inside actor [Behavior]s, send `ExecuteProtected`, `GetCircuitState`, or
+/// `ResetCircuitBreaker` directly to [ref] via `ctx.ask` or `ctx.send`.
 final class CircuitBreaker {
+  /// [ActorSystem] hosting the underlying circuit-breaker actor and scheduling
+  /// its cooldown timers.
   final ActorSystem system;
 
+  /// Underlying [ActorRef<CircuitBreakerMsg>] for direct actor messaging or
+  /// `DeathWatch` registration.
   final ActorRef<CircuitBreakerMsg> ref;
 
-  /// Spawns a root [CircuitBreaker] inside [system].
+  /// Spawns a root-level [CircuitBreaker] actor named [name] inside [system]
+  /// (defaults to `'CircuitBreaker'`).
+  ///
+  /// - [maxFailures]: number of consecutive operation failures required to
+  ///   trip the circuit from [CircuitState.closed] to [CircuitState.open]
+  ///   (defaults to `3`).
+  /// - [resetTimeout]: cooldown duration the circuit remains open before
+  ///   transitioning to [CircuitState.halfOpen] to permit a trial probe
+  ///   (defaults to `5` seconds).
+  /// - [onStateChange]: optional callback invoked synchronously whenever the
+  ///   circuit transitions between [CircuitState] values.
+  ///
+  /// Throws an [ArgumentError] if [maxFailures] is less than `1` or
+  /// [resetTimeout] is zero or negative.
   factory CircuitBreaker.spawn(
     ActorSystem system, {
     String name = 'CircuitBreaker',
@@ -97,7 +141,9 @@ final class CircuitBreaker {
 
   CircuitBreaker._(this.system, this.ref);
 
-  /// Queries the current [CircuitState] for external health checks or UI.
+  /// Queries the current [CircuitState] (`closed`, `open`, or `halfOpen`) of
+  /// the underlying circuit-breaker actor for health checks, metrics, or UI
+  /// indicators.
   Future<CircuitState> currentState() {
     return system.askAsync<CircuitBreakerMsg, CircuitState>(
       ref,
@@ -105,8 +151,17 @@ final class CircuitBreaker {
     );
   }
 
-  /// Executes [task] through the circuit breaker in pure CPS style without
-  /// allocating an extra [Completer], invoking [onSuccess] or [onError].
+  /// Executes [task] through the circuit breaker in continuation-passing style
+  /// (CPS) without allocating an extra [Completer], invoking [onSuccess] with
+  /// the resolved value or [onError] if the operation fails, times out, or is
+  /// rejected while the circuit is open.
+  ///
+  /// - When the circuit is [CircuitState.open] (or [CircuitState.halfOpen]
+  ///   with a trial probe already in flight), [task] is **not** invoked and
+  ///   [onError] is called immediately with a [CircuitBreakerOpenException].
+  /// - If [timeout] elapses before the circuit breaker responds (defaults to
+  ///   `30` seconds; pass `null` to disable), [onError] is invoked with a
+  ///   [TimeoutException].
   void execute<R>(
     Future<R> Function() task, {
     required void Function(R value) onSuccess,
@@ -132,10 +187,18 @@ final class CircuitBreaker {
     );
   }
 
-  /// Executes [task] through the circuit breaker and returns a [Future].
+  /// Executes [task] through the circuit breaker and completes with its
+  /// returned value [R].
   ///
-  /// Throws [CircuitBreakerOpenException] immediately when the breaker is OPEN,
-  /// or rethrows the underlying task error if it fails.
+  /// Coordinates call gating and failure tracking with the underlying actor:
+  /// - **Fast-fail:** When the circuit is [CircuitState.open] (or
+  ///   [CircuitState.halfOpen] with a trial probe already in flight), [task] is
+  ///   **not** invoked and the returned [Future] fails immediately with a
+  ///   [CircuitBreakerOpenException].
+  /// - **Failure & timeout handling:** Rethrows any exception thrown by [task]
+  ///   (counting it toward the consecutive failure threshold) or throws a
+  ///   [TimeoutException] if [timeout] elapses before completion (defaults to
+  ///   `30` seconds; pass `null` to disable).
   Future<R> executeAsync<R>(
     Future<R> Function() task, {
     Duration? timeout = const Duration(seconds: 30),
@@ -156,23 +219,39 @@ final class CircuitBreaker {
     };
   }
 
-  /// Manually resets the circuit breaker to [CircuitState.closed].
+  /// Manually forces the circuit breaker back to [CircuitState.closed],
+  /// resetting the consecutive failure counter to zero and canceling any
+  /// pending open-state cooldown timer.
+  ///
+  /// Useful for administrative recovery overrides or resetting circuit state
+  /// between test scenarios.
   void reset() {
     system.send(ref, const ResetCircuitBreaker());
   }
 }
 
-/// Protocol messages accepted by the circuit breaker actor.
+/// Sealed base protocol for all control, query, and protected execution
+/// messages accepted by a [CircuitBreaker] actor.
+///
+/// Implements [RequestMessage] so actor callers can dispatch commands via
+/// `ctx.ask` across both local and remote actor boundaries.
 sealed class CircuitBreakerMsg implements RequestMessage<CircuitBreakerMsg> {
   const CircuitBreakerMsg();
 }
 
-/// Thrown immediately when calling a circuit breaker in the [CircuitState.open] state.
+/// Exception thrown immediately (fast-fail) when invoking a protected
+/// operation while the circuit breaker is in [CircuitState.open] (or while a
+/// single trial probe is already in flight during [CircuitState.halfOpen]).
 final class CircuitBreakerOpenException implements Exception {
+  /// Name of the circuit breaker actor that rejected the call.
   final String breakerName;
 
+  /// Estimated remaining cooldown duration before the circuit transitions to
+  /// [CircuitState.halfOpen] and permits a trial probe.
   final Duration remainingCooldown;
 
+  /// Creates a [CircuitBreakerOpenException] for [breakerName] with an
+  /// optional [remainingCooldown] estimate.
   const CircuitBreakerOpenException(
     this.breakerName, {
     this.remainingCooldown = Duration.zero,
@@ -184,48 +263,75 @@ final class CircuitBreakerOpenException implements Exception {
   }
 }
 
+/// Failure variant of [CircuitOutcome] carrying the [error] and [stackTrace]
+/// produced either by the rejected circuit ([CircuitBreakerOpenException]) or
+/// by the underlying protected task.
 final class CircuitFailure extends CircuitOutcome<Never> {
+  /// Exception or error object captured during execution or fast-fail
+  /// rejection.
   final Object error;
 
+  /// Stack trace associated with [error].
   final StackTrace stackTrace;
 
+  /// Creates a [CircuitFailure] wrapping [error] and [stackTrace].
   CircuitFailure(this.error, this.stackTrace);
 }
 
-/// Result wrapper returned from a protected execution.
+/// Sealed result envelope returned to callers of [ExecuteProtected],
+/// representing either [CircuitSuccess] or [CircuitFailure].
 sealed class CircuitOutcome<R> {
   const CircuitOutcome();
 }
 
-/// Current state of a [CircuitBreaker].
+/// Operating state of a [CircuitBreaker] state machine.
 enum CircuitState {
-  /// Normal operation: requests pass through and failures are counted.
+  /// Normal operation: requests pass through to the downstream task and
+  /// consecutive failures are counted toward `maxFailures`.
   closed,
 
-  /// Tripped state: requests fail fast with [CircuitBreakerOpenException].
+  /// Tripped state: incoming requests fail fast immediately with
+  /// [CircuitBreakerOpenException] without invoking the downstream task until
+  /// `resetTimeout` elapses.
   open,
 
-  /// Trial state: a single probe request is allowed to test service recovery.
+  /// Recovery trial state: permits a single probe request to test whether the
+  /// downstream service has recovered while fast-failing concurrent calls.
   halfOpen,
 }
 
+/// Success variant of [CircuitOutcome] carrying the resolved [value] of type
+/// [R] returned by the protected task.
 final class CircuitSuccess<R> extends CircuitOutcome<R> {
+  /// Resolved result returned by the protected task.
   final R value;
 
+  /// Creates a [CircuitSuccess] wrapping [value].
   CircuitSuccess(this.value);
 }
 
-/// Requests protected execution of [task], replying with [CircuitOutcome<R>].
+/// Requests protected execution of [task] through the circuit breaker,
+/// replying to [replyTo] with a [CircuitOutcome<R>].
+///
+/// Primarily used by actor callers via `ctx.ask` when coordinating protected
+/// asynchronous calls inside a [Behavior].
 final class ExecuteProtected<R> extends CircuitBreakerMsg {
+  /// Asynchronous operation to execute when the circuit permits calls.
   final Future<R> Function() task;
 
   @override
   final ActorRef<CircuitOutcome<R>> replyTo;
 
+  /// Optional maximum execution duration before the request fails with a
+  /// [TimeoutException].
   final Duration? timeout;
 
+  /// Creates an [ExecuteProtected] command wrapping [task], [replyTo], and an
+  /// optional [timeout].
   ExecuteProtected(this.task, this.replyTo, {this.timeout});
 
+  /// Captures the reified generic type argument [R] so the circuit breaker
+  /// behavior can invoke [fn] in a type-safe context without erasing [R].
   T captureType<T>(T Function<E>(ExecuteProtected<E> msg) fn) {
     return fn<R>(this);
   }
@@ -236,11 +342,14 @@ final class ExecuteProtected<R> extends CircuitBreakerMsg {
   }
 }
 
-/// Queries the current [CircuitState] of the breaker.
+/// Queries the current [CircuitState] of the circuit breaker, replying to
+/// [replyTo] with [CircuitState.closed], [CircuitState.open], or
+/// [CircuitState.halfOpen].
 final class GetCircuitState extends CircuitBreakerMsg {
   @override
   final ActorRef<CircuitState> replyTo;
 
+  /// Creates a [GetCircuitState] query targeting [replyTo].
   GetCircuitState(this.replyTo);
 
   @override
@@ -249,8 +358,11 @@ final class GetCircuitState extends CircuitBreakerMsg {
   }
 }
 
-/// Manually resets the breaker back to [CircuitState.closed].
+/// Fire-and-forget command that manually resets the circuit breaker back to
+/// [CircuitState.closed], clearing consecutive failure counts and canceling
+/// any active cooldown timer.
 final class ResetCircuitBreaker extends CircuitBreakerMsg with NoReplyRequest {
+  /// Creates a [ResetCircuitBreaker] command.
   const ResetCircuitBreaker();
 }
 

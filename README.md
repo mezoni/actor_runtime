@@ -26,7 +26,7 @@ Actor model library with typed behaviors and causal event tracking, inspired by 
     - [Routers \& Worker Pools (`spawnPool` \& `spawnGroup`)](#routers--worker-pools-spawnpool--spawngroup)
     - [Event Sourcing \& Persistence (`spawnEventSourced`)](#event-sourcing--persistence-spawneventsourced)
     - [Distributed Workflows \& Sagas (`runSaga` \& `startSaga`)](#distributed-workflows--sagas-runsaga--startsaga)
-    - [Location-Transparent Remoting (`ActorNode`)](#location-transparent-remoting-actornode)
+    - [Location-Transparent Remoting \& Pluggable Transports (`ActorNode`)](#location-transparent-remoting--pluggable-transports-actornode)
     - [Reactive State \& Selectors (`spawnStateful` \& `selectState`)](#reactive-state--selectors-spawnstateful--selectstate)
 
 ## Installation
@@ -58,11 +58,11 @@ This library is the result of close engineering collaboration between human arch
 
 The library provides a pragmatic, type-safe implementation of the Actor Model tailored for Dart's asynchronous execution model.
 
-- **Independent & Lightweight Actor Systems:** Everything lives and executes inside an `ActorSystem`. Systems are completely self-contained and lightweight - you can spin up as many independent actor systems as needed within a single application or test suite without global state collisions.
-- **Behavior-Driven Design:** Actors are not defined by mutable classes, but by declarative, strongly typed `Behavior<Msg>` descriptions. A behavior defines how an actor reacts to incoming immutable messages and can dynamically transition to a new behavior (`become`) for subsequent messages.
-- **Location-Transparent References:** An actor is exposed externally only as a strongly typed `ActorRef<Msg>`- an immutable, lightweight address containing no business logic. Interaction happens strictly via asynchronous message passing.
-- **Contextual Bridge:** During message processing, an actor receives an `ActorContext<Msg>`. It acts as a dedicated, per-actor bridge to the underlying `ActorSystem`, exposing core primitives (`spawn`, `watch`, `send`, `ask`, `stop`, `scheduleSelf`, etc.) while delegating actual execution and scheduling back to the system.
-- **Unified Request-Reply Contract:** Alongside standard messaging (`send`), the core library provides a strongly typed request-reply contract (`RequestMessage<Msg>` and `NoReplyRequest<Msg>`) that unifies `ask` and `request` interactions for heterogeneous computing—independent of physical actor location (local, isolate, or remote).
+- **Independent, Lightweight & Deterministic Systems:** Everything lives and executes inside an `ActorSystem`. Systems are completely self-contained and lightweight—spin up as many independent actor systems as needed without global state collisions, and swap the underlying `Scheduler` (with monotonic `now` clock tracking) to run time-dependent logic deterministically in tests.
+- **Composable Behavior-Driven Design:** Actors are not defined by mutable classes, but by declarative, strongly typed `Behavior<Msg>` state transitions (`become`). Because behaviors are pure, composable descriptions, higher-level patterns—such as supervision, rate limiting, routing, state machines, and event sourcing—wrap around any actor without altering its core logic.
+- **Location-Transparent References:** An actor is exposed externally only as an immutable, lightweight `ActorRef<Msg>` containing no business logic. Callers interact strictly via asynchronous message passing, allowing the exact same actor reference contract to span local mailboxes, background isolates, and pluggable network transports.
+- **Contextual Bridge & Lifecycle Supervision:** During message processing, an actor receives an `ActorContext<Msg>`—a dedicated bridge to the runtime exposing core primitives (`spawn`, `watch`, `send`, `ask`, `stop`, `scheduleSelf`, `now`) and `DeathWatch` lifecycle notifications while delegating actual scheduling back to the system.
+- **Unified Request-Reply & Causal Observability:** Alongside fire-and-forget messaging (`send`), the core runtime provides a typed request-reply contract (`RequestMessage<Msg>` and `NoReplyRequest`) that unifies `ask`, `request`, and `askAsync` across local, isolate, and remote boundaries, paired with non-invasive causal `<T, M, A, P>` event hooks (`onEvent`) for end-to-end tracing.
 
 ### Actor Lifecycle & Execution (`ActorCell`)
 
@@ -107,17 +107,20 @@ The core library stays minimal by design, exposing clean hooks and context primi
 - `event_upcasting`
 - `fsm_behavior_logic`
 - `fsm`
+- `in_memory_transport`
 - `isolate_actor`
 - `isolate_worker`
 - `json_file_journal`
 - `observable`
 - `persistence`
-- `remote`
+- `remote_node`
+- `remote_transport`
 - `routers`
 - `saga`
 - `stateful`
 - `supervision`
 - `throttler`
+- `websocket_transport`
 
 ## Examples
 
@@ -1138,28 +1141,51 @@ Output:
 ```txt
 --- Full Actor Bridge (spawnInIsolate + request) ---
 [Main Thread] Heartbeat #1 (UI responsive)
+[Main Thread] Heartbeat #2 (UI responsive)
 [Main Thread] Heartbeat #3 (UI responsive)
 [Main Thread] Heartbeat #4 (UI responsive)
 [Main Thread] Heartbeat #5 (UI responsive)
 [Main Thread] Heartbeat #6 (UI responsive)
+[Main Thread] Heartbeat #7 (UI responsive)
+[Main Thread] Heartbeat #8 (UI responsive)
+[Main Thread] Heartbeat #9 (UI responsive)
+[Main Thread] Heartbeat #10 (UI responsive)
 [Main Thread] Heartbeat #11 (UI responsive)
 [Main Thread] Heartbeat #12 (UI responsive)
-[Main Thread] Heartbeat #13 (UI responsive)
-[Main Thread] Heartbeat #14 (UI responsive)
-[Main Thread] Heartbeat #16 (UI responsive)
-[Main Thread] Heartbeat #18 (UI responsive)
-[Main Thread] Heartbeat #19 (UI responsive)
-[Main Thread] Heartbeat #21 (UI responsive)
-[Main Thread] Heartbeat #22 (UI responsive)
-[Main Thread] Heartbeat #23 (UI responsive)
-[Main Thread] Heartbeat #24 (UI responsive)
 [Main Thread] Heartbeat #27 (UI responsive)
 [Main Thread] Actor result: 216816 primes found.
   [System] Actor AskTemp_MathIsolateActor<NIL, 1> terminated (StoppedGracefully).
   [System] Actor MathIsolateActor<NIL, 0> terminated (ForcefullyStopped(manual)).
 
 --- IsolateWorker Facade (spawnIsolateWorker + execute) ---
+[Main Thread] Heartbeat #1 (UI responsive)
+[Main Thread] Heartbeat #2 (UI responsive)
+[Main Thread] Heartbeat #3 (UI responsive)
+[Main Thread] Heartbeat #4 (UI responsive)
+[Main Thread] Heartbeat #5 (UI responsive)
+[Main Thread] Heartbeat #6 (UI responsive)
+[Main Thread] Heartbeat #7 (UI responsive)
+[Main Thread] Heartbeat #8 (UI responsive)
+[Main Thread] Heartbeat #9 (UI responsive)
+[Main Thread] Heartbeat #10 (UI responsive)
+[Main Thread] Heartbeat #11 (UI responsive)
+[Main Thread] Heartbeat #12 (UI responsive)
+[Main Thread] Heartbeat #13 (UI responsive)
+[Main Thread] Heartbeat #14 (UI responsive)
+[Main Thread] Heartbeat #15 (UI responsive)
+[Main Thread] Heartbeat #16 (UI responsive)
+[Main Thread] Heartbeat #17 (UI responsive)
+[Main Thread] Heartbeat #18 (UI responsive)
+[Main Thread] Heartbeat #19 (UI responsive)
+[Main Thread] Heartbeat #20 (UI responsive)
+[Main Thread] Heartbeat #21 (UI responsive)
+[Main Thread] Heartbeat #22 (UI responsive)
+[Main Thread] Heartbeat #23 (UI responsive)
+[Main Thread] Heartbeat #24 (UI responsive)
 [Main Thread] Heartbeat #25 (UI responsive)
+[Main Thread] Heartbeat #26 (UI responsive)
+[Main Thread] Heartbeat #27 (UI responsive)
+[Main Thread] Heartbeat #28 (UI responsive)
 [Main Thread] Worker result: 216816 primes found.
   [System] Actor AskTemp_MathIsolateWorker<NIL, 3> terminated (StoppedGracefully).
   [System] Actor MathIsolateWorker<NIL, 2> terminated (ForcefullyStopped(manual)).
@@ -1472,9 +1498,9 @@ Output:
 [Isolate] step 1/5
 [Isolate] step 2/5
 [Isolate] step 3/5
+[Main Thread] Triggering abort at 1237ms...
+[Main Thread] Aborted (AbortException) at 1260ms -> cannot stop Isolate.run()
 [Isolate] step 4/5
-[Main Thread] Triggering abort at 1216ms...
-[Main Thread] Aborted (AbortException) at 1619ms -> cannot stop Isolate.run()
 [Isolate] step 5/5
 [Isolate] Done
 [Main Thread] Result: Completed 5 steps
@@ -1484,8 +1510,8 @@ Output:
 --- 2. IsolateWorker (Hard Stop via AbortSignal) ---
 [Isolate] step 1/5
 [Isolate] step 2/5
-[Main Thread] Triggering abort at 1006ms...
-[Main Thread] Aborted (AbortException) at 1007ms -> stopping worker
+[Main Thread] Triggering abort at 1005ms...
+[Main Thread] Aborted (AbortException) at 1005ms -> stopping worker
   [System] Actor SteppedIsolateWorker<NIL, 0> terminated (ForcefullyStopped(manual)).
 [Main Thread] Worker failed: Bad state: Target actor SteppedIsolateWorker<NIL, 0> terminated before replying (ForcefullyStopped(manual))
   [System] Actor AskTemp_SteppedIsolateWorker<NIL, 1> terminated (StoppedGracefully).
@@ -1957,7 +1983,7 @@ Call failed: Bad state: Payment gateway 503 (attempt #1)
 [System] Actor AskTemp_PaymentGatewayBreaker<NIL, 2> terminated (StoppedGracefully).
 Call failed: Bad state: Payment gateway 503 (attempt #2)
 [System] Actor AskTemp_PaymentGatewayBreaker<NIL, 3> terminated (StoppedGracefully).
-Fast-failed: CircuitBreakerOpenException(PaymentGatewayBreaker is OPEN; retry after 0:00:00.296725)
+Fast-failed: CircuitBreakerOpenException(PaymentGatewayBreaker is OPEN; retry after 0:00:00.297739)
 [CircuitBreaker] PaymentGatewayBreaker<NIL, 0>: open -> halfOpen
 [StateChange] open -> halfOpen
 [CircuitBreaker] PaymentGatewayBreaker<NIL, 0>: halfOpen -> closed
@@ -2030,16 +2056,16 @@ Output:
 
 ```txt
 --- Wave 1: Burst of 5 ---
-[+ 96 ms] Dispatched: Wave 1 - Push #1
-[+ 96 ms] Dispatched: Wave 1 - Push #2
-[+199 ms] Dispatched: Wave 1 - Push #3
-[+199 ms] Dispatched: Wave 1 - Push #4
-[+301 ms] Dispatched: Wave 1 - Push #5
+[+ 34 ms] Dispatched: Wave 1 - Push #1
+[+ 35 ms] Dispatched: Wave 1 - Push #2
+[+140 ms] Dispatched: Wave 1 - Push #3
+[+140 ms] Dispatched: Wave 1 - Push #4
+[+255 ms] Dispatched: Wave 1 - Push #5
 
 --- Wave 2: After idle pause ---
-[+444 ms] Dispatched: Wave 2 - Push #1
-[+546 ms] Dispatched: Wave 2 - Push #2
-[+546 ms] Dispatched: Wave 2 - Push #3
+[+369 ms] Dispatched: Wave 2 - Push #1
+[+471 ms] Dispatched: Wave 2 - Push #2
+[+471 ms] Dispatched: Wave 2 - Push #3
   [System] Actor NotificationGateway<NIL, 0> terminated (ForcefullyStopped(manual)).
   [System] Actor NotificationRateLimiter<NIL, 1> terminated (ForcefullyStopped(manual)).
   [DeadLetter] _TargetStopped for NotificationRateLimiter<NIL, 1> dropped (reason: actor stopped).
@@ -2572,12 +2598,16 @@ Output:
 Order rolled back because "ScheduleDelivery" failed: Bad state: Courier API offline
 ```
 
-### Location-Transparent Remoting (`ActorNode`)
+### Location-Transparent Remoting & Pluggable Transports (`ActorNode`)
 
-`ActorNode` extends location transparency across processes and machines over WebSockets. Callers interact with remote actors through a standard typed `ActorRef<Msg>`—using `send`, `ask`, or `askAsync`—without knowing whether the target lives in the same process or on another host:
+`ActorNode` extends location transparency across processes, isolates, and network hosts over a pluggable **`RemoteTransport`** abstraction (`lib/extensions/remote_transport.dart`). Callers interact with remote actors through a standard typed `ActorRef<Msg>`—using `send`, `ask`, or `askAsync`—without knowing whether the target lives locally or on another machine, and without coupling actor logic to a specific wire protocol:
 
-- **Expose & Connect (`expose` & `remoteRef`):** Bind an `ActorNode` to a port, expose local actors by string path (`node.expose('greeter', ref)`), and obtain typed proxy references from any peer (`node.remoteRef('ws://...', 'greeter')`).
-- **Automatic Request-Reply Bridging:** Messages implementing `RequestMessage` automatically wire ephemeral network reply bridges so `ask` and `askAsync` work transparently over WebSockets, complete with `replyTimeout` expiry and DeathWatch cleanup.
+- **Pluggable Transport Architecture (`RemoteTransport` & `RemoteSession`):** `ActorNode` (`lib/extensions/remote_node.dart`) is completely decoupled from `dart:io` sockets. Swap transports with a single parameter:
+  - **`WebSocketTransport` (`lib/extensions/websocket_transport.dart`):** Production-ready `dart:io` HTTP/WebSocket transport (`node.listen('127.0.0.1:0')` / `node.remoteRef('ws://...', 'greeter')`) for cross-process and cross-host communication.
+  - **`InMemoryTransport` (`lib/extensions/in_memory_transport.dart`):** Pure-Dart virtual transport backed by `InMemoryNetwork` for fast, deterministic multi-node tests (`ActorTestKit`) and Web/Wasm environments without OS port contention.
+  - **Custom Transports:** Implement `RemoteTransport` and `RemoteSession` to plug in raw TCP, gRPC streams, or browser WebSockets without changing any actor or routing code.
+- **Expose & Connect (`listen`, `expose`, & `remoteRef`):** Bind an `ActorNode` to any transport endpoint, publish local actors under named string paths (`node.expose('greeter', ref)`), and obtain typed proxy references from any peer (`node.remoteRef(endpoint, 'greeter')`).
+- **Automatic Request-Reply Bridging:** Messages implementing `RequestMessage` automatically wire ephemeral reply bridges bound via `DeathWatch` so `ask` and `askAsync` (including caller-side `timeout` cancellation) work transparently across any transport.
 - **Type-Safe JSON Serialization (`JsonCodecRegistry`):** Register `TypeSerializer` adapters once to encode and decode domain messages and replies across nodes (shared with `JsonFileEventJournal` for persistent event logs).
 
 ```dart
@@ -2585,75 +2615,108 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:actor_runtime/actors.dart';
+import 'package:actor_runtime/extensions/in_memory_transport.dart';
 import 'package:actor_runtime/extensions/json_file_journal.dart';
-import 'package:actor_runtime/extensions/remote.dart';
+import 'package:actor_runtime/extensions/remote_node.dart';
+import 'package:actor_runtime/extensions/remote_transport.dart';
+import 'package:actor_runtime/extensions/websocket_transport.dart';
 
 sealed class GreeterMsg implements RequestMessage<GreeterMsg> {
   const GreeterMsg();
 }
 
-final class _DelayedReply extends GreeterMsg {
-  final String text;
-  @override
-  final ActorRef<String> replyTo;
-
-  const _DelayedReply(this.text, this.replyTo);
-
-  @override
-  _DelayedReply withReplyTo(ActorRef<Object?> newReplyTo) =>
-      _DelayedReply(text, newReplyTo.castTo());
-}
-
 final class Greet extends GreeterMsg {
   final String name;
+  final Duration delay;
 
   @override
   final ActorRef<String> replyTo;
 
-  const Greet(this.name, this.replyTo);
+  const Greet(
+    this.name,
+    this.replyTo, {
+    this.delay = Duration.zero,
+  });
 
   @override
-  Greet withReplyTo(ActorRef<Object?> newReplyTo) =>
-      Greet(name, newReplyTo.castTo());
+  Greet withReplyTo(ActorRef<Object?> newReplyTo) => Greet(
+        name,
+        newReplyTo.castTo<String>(),
+        delay: delay,
+      );
 }
 
-Future<void> main() async {
-  // 1. Register shared JSON codecs on both nodes
-  final registry = JsonCodecRegistry()
+final class _SendDelayedReply extends GreeterMsg {
+  final String text;
+
+  @override
+  final ActorRef<String> replyTo;
+
+  const _SendDelayedReply(this.text, this.replyTo);
+
+  @override
+  _SendDelayedReply withReplyTo(ActorRef<Object?> newReplyTo) =>
+      _SendDelayedReply(text, newReplyTo.castTo<String>());
+}
+
+JsonCodecRegistry _buildRegistry() {
+  return JsonCodecRegistry()
     ..register<Greet>(
-      TypeSerializer(
+      TypeSerializer<Greet>(
         typeKey: 'Greet',
-        toJson: (m) => {'name': m.name},
+        toJson: (msg) => {
+          'name': msg.name,
+          'delayMs': msg.delay.inMilliseconds,
+        },
         fromJson: (json) => Greet(
           json['name'] as String,
           ActorRef<String>('placeholder'),
+          delay: Duration(milliseconds: (json['delayMs'] as int?) ?? 0),
         ),
       ),
     )
     ..register<String>(
-      TypeSerializer(
-        typeKey: 'StringReply',
-        toJson: (v) => {'value': v},
+      TypeSerializer<String>(
+        typeKey: 'String',
+        toJson: (value) => {'value': value},
         fromJson: (json) => json['value'] as String,
       ),
     );
+}
 
-  // 2. Start Server Node and expose a local Greeter actor
-  final serverSystem = ActorSystem(onLog: (l) => print('[Server] $l'));
-  final serverNode = ActorNode(system: serverSystem, registry: registry);
-  final port = await serverNode.bind(address: InternetAddress.loopbackIPv4);
+Future<void> _runScenario({
+  required String label,
+  required RemoteTransport serverTransport,
+  required RemoteTransport clientTransport,
+  required String bindEndpoint,
+  required String Function(String bound) toClientUrl,
+}) async {
+  print('=== $label ===');
+  final registry = _buildRegistry();
+  final serverSystem = ActorSystem(onLog: (msg) => print('[Server] $msg'));
+  final clientSystem = ActorSystem(onLog: (msg) => print('[Client] $msg'));
+
+  final serverNode = ActorNode(
+    system: serverSystem,
+    registry: registry,
+    transport: serverTransport,
+  );
+  final bound = await serverNode.listen(bindEndpoint);
+  final targetUrl = toClientUrl(bound);
 
   final greeter = serverSystem.spawn<GreeterMsg>('Greeter', (ctx) {
     return Behavior((msg) {
       switch (msg) {
-        case Greet(:final name, :final replyTo):
-          ctx.scheduleSelf(
-            _DelayedReply('Hello, $name! (from port $port)', replyTo),
-            const Duration(seconds: 2),
-          );
+        case Greet(:final name, :final delay, :final replyTo):
+          final text = 'Hello, $name! (from $bound)';
+          if (delay > Duration.zero) {
+            ctx.scheduleSelf(_SendDelayedReply(text, replyTo), delay);
+          } else {
+            ctx.send(replyTo, text);
+          }
           return Behavior.same();
 
-        case _DelayedReply(:final text, :final replyTo):
+        case _SendDelayedReply(:final text, :final replyTo):
           ctx.send(replyTo, text);
           return Behavior.same();
       }
@@ -2661,52 +2724,88 @@ Future<void> main() async {
   });
   serverNode.expose('greeter', greeter);
 
-  // 3. Connect Client Node and obtain a transparent proxy ActorRef
-  final clientSystem = ActorSystem(onLog: (l) => print('[Client] $l'));
-  final clientNode = ActorNode(system: clientSystem, registry: registry);
-
+  final clientNode = ActorNode(
+    system: clientSystem,
+    registry: registry,
+    transport: clientTransport,
+  );
   final remoteGreeter = clientNode.remoteRef<GreeterMsg, String>(
-    'ws://${InternetAddress.loopbackIPv4.address}:$port',
+    targetUrl,
     'greeter',
   );
 
-  // 4. Send a transparent request-reply over WebSocket using standard askAsync
+  // 1. Standard request-reply
   final reply = await clientSystem.askAsync<GreeterMsg, String>(
     remoteGreeter,
     (replyTo) => Greet('Alice', replyTo),
   );
   print('Remote reply: $reply');
 
-  // 5. Send a request with an explicit timeout and handle TimeoutException
+  // 2. Request with caller-side timeout
   try {
-    final timedReply = await clientSystem.askAsync<GreeterMsg, String>(
+    await clientSystem.askAsync<GreeterMsg, String>(
       remoteGreeter,
-      (replyTo) => Greet('Bob', replyTo),
-      timeout: const Duration(seconds: 1),
+      (replyTo) => Greet('Bob', replyTo, delay: const Duration(seconds: 3)),
+      timeout: const Duration(milliseconds: 200),
     );
-    print('Remote reply: $timedReply');
   } on TimeoutException catch (e) {
     print('Remote request timed out: $e');
   }
 
-  // 6. Clean shutdown
   await clientNode.close();
   await serverNode.close();
   clientSystem.terminateAll();
   serverSystem.terminateAll();
+}
+
+Future<void> main() async {
+  // Step 1: Run over pure-Dart InMemoryTransport (no OS ports required)
+  final virtualNet = InMemoryNetwork();
+  await _runScenario(
+    label: 'Step 1: InMemoryTransport',
+    serverTransport: InMemoryTransport(network: virtualNet),
+    clientTransport: InMemoryTransport(network: virtualNet),
+    bindEndpoint: 'inmem://greeter-host:0',
+    toClientUrl: (bound) => bound,
+  );
+
+  print('');
+
+  // Step 2: Run the exact same actor code over real WebSocketTransport
+  await _runScenario(
+    label: 'Step 2: WebSocketTransport',
+    serverTransport: WebSocketTransport(),
+    clientTransport: WebSocketTransport(),
+    bindEndpoint: '${InternetAddress.loopbackIPv4.address}:0',
+    toClientUrl: (bound) => 'ws://$bound',
+  );
 }
 ```
 
 Output:
 
 ```txt
+=== Step 1: InMemoryTransport ===
 [Server] [System] Actor InboundReplyBridge#_reply_1<NIL, 1> terminated (StoppedGracefully).
 [Client] [System] Actor RemoteReplyBridge#_reply_1<NIL, 2> terminated (StoppedGracefully).
-[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:42173)<NIL, 1> terminated (StoppedGracefully).
-Remote reply: Hello, Alice! (from port 42173)
-[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:42173)<NIL, 3> terminated (ForcefullyStopped(idleTimeout)).
-Remote request timed out: TimeoutException: Actor remote(greeter@ws://127.0.0.1:42173)<NIL, 0> did not respond within 0:00:01.000000
-[Client] [System] Actor remote(greeter@ws://127.0.0.1:42173)<NIL, 0> terminated (ForcefullyStopped(manual)).
+[Client] [System] Actor AskTemp_remote(greeter@inmem://greeter-host:40001)<NIL, 1> terminated (StoppedGracefully).
+Remote reply: Hello, Alice! (from inmem://greeter-host:40001)
+[Client] [System] Actor AskTemp_remote(greeter@inmem://greeter-host:40001)<NIL, 3> terminated (ForcefullyStopped(idleTimeout)).
+Remote request timed out: TimeoutException: Actor remote(greeter@inmem://greeter-host:40001)<NIL, 0> did not respond within 0:00:00.200000
+[Client] [System] Actor remote(greeter@inmem://greeter-host:40001)<NIL, 0> terminated (ForcefullyStopped(manual)).
+[Client] [System] Actor RemoteReplyBridge#_reply_2<NIL, 4> terminated (ForcefullyStopped(manual)).
+[Server] [System] Actor InboundReplyBridge#_reply_2<NIL, 2> terminated (ForcefullyStopped(manual)).
+[Server] [System] Actor Greeter<NIL, 0> terminated (ForcefullyStopped(manual)).
+
+=== Step 2: WebSocketTransport ===
+[Client] [DeadLetter] _LocalReplyTerminated for RemoteReplyBridge#_reply_2<NIL, 4> dropped (reason: actor stopped).
+[Server] [System] Actor InboundReplyBridge#_reply_1<NIL, 1> terminated (StoppedGracefully).
+[Client] [System] Actor RemoteReplyBridge#_reply_1<NIL, 2> terminated (StoppedGracefully).
+[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:37613)<NIL, 1> terminated (StoppedGracefully).
+Remote reply: Hello, Alice! (from 127.0.0.1:37613)
+[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:37613)<NIL, 3> terminated (ForcefullyStopped(idleTimeout)).
+Remote request timed out: TimeoutException: Actor remote(greeter@ws://127.0.0.1:37613)<NIL, 0> did not respond within 0:00:00.200000
+[Client] [System] Actor remote(greeter@ws://127.0.0.1:37613)<NIL, 0> terminated (ForcefullyStopped(manual)).
 [Client] [System] Actor RemoteReplyBridge#_reply_2<NIL, 4> terminated (ForcefullyStopped(manual)).
 [Server] [System] Actor InboundReplyBridge#_reply_2<NIL, 2> terminated (ForcefullyStopped(manual)).
 [Client] [DeadLetter] _LocalReplyTerminated for RemoteReplyBridge#_reply_2<NIL, 4> dropped (reason: actor stopped).
