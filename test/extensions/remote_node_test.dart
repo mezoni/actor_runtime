@@ -67,12 +67,18 @@ void main() {
       serverNode = ActorNode(
         system: serverKit.system,
         registry: registry,
-        transport: InMemoryTransport(network: network),
+        transport: InMemoryTransport(
+          network: network,
+          scheduler: serverKit.scheduler,
+        ),
       );
       clientNode = ActorNode(
         system: clientKit.system,
         registry: registry,
-        transport: InMemoryTransport(network: network),
+        transport: InMemoryTransport(
+          network: network,
+          scheduler: serverKit.scheduler,
+        ),
       );
     });
 
@@ -112,7 +118,12 @@ void main() {
 
         expect(await replyFuture, 'remote:hello_cluster');
         // Only the persistent remote proxy remains active on clientSystem
-        expect(clientKit.system.activeActorCount, 1);
+        expect(clientKit.system.activeActors, contains(remoteEcho));
+        expect(
+          clientKit.system.activeActors
+              .where((a) => a.name.startsWith('RemoteReplyBridge')),
+          isEmpty,
+        );
       },
     );
 
@@ -231,7 +242,12 @@ void main() {
         await assertTimeout;
 
         // Server cleaned up both flakyService and its InboundReplyBridge (0 leaked actors)
-        expect(serverKit.system.activeActorCount, 0);
+        expect(serverKit.system.activeActors, isNot(contains(flakyService)));
+        expect(
+          serverKit.system.activeActors
+              .where((a) => a.name.startsWith('InboundReplyBridge')),
+          isEmpty,
+        );
 
         // Re-exposing the same path succeeds because old registration was removed automatically
         final replacement = serverKit.system
@@ -308,16 +324,129 @@ void main() {
 
         expect(silentProbe.expectMessage<_EchoReq>().text, 'slow_call');
         // Bridge + AskTemp + proxy are active before timeout
-        expect(clientKit.system.activeActorCount, 3);
-
         // Advance client virtual clock to trigger askAsync timeout deterministically
+        expect(
+          clientKit.system.activeActors
+              .where((a) => a.name.startsWith('RemoteReplyBridge')),
+          isNotEmpty,
+        );
+
         clientKit.advanceTime(const Duration(milliseconds: 100));
         await assertTimeout;
 
         await pumpEventQueue();
         await pumpNetwork();
         // Both AskTemp and RemoteReplyBridge terminated; only proxy remains
-        expect(clientKit.system.activeActorCount, 1);
+        expect(clientKit.system.activeActors, contains(remoteSilent));
+        expect(
+          clientKit.system.activeActors
+              .where((a) => a.name.startsWith('RemoteReplyBridge')),
+          isEmpty,
+        );
+      },
+    );
+
+    test(
+      '8. During (Simulated Latency): askAsync respects transport network latency along virtual clock',
+      () async {
+        final sharedClock = VirtualTimeScheduler();
+        final slowNetwork = InMemoryNetwork();
+        final slowServerSystem = ActorSystem(scheduler: sharedClock);
+        final slowClientSystem = ActorSystem(scheduler: sharedClock);
+
+        final slowServerNode = ActorNode(
+          system: slowServerSystem,
+          registry: registry,
+          transport: InMemoryTransport(
+            network: slowNetwork,
+            scheduler: slowServerSystem.scheduler,
+            latency: const Duration(milliseconds: 40),
+          ),
+        );
+        final slowClientNode = ActorNode(
+          system: slowClientSystem,
+          registry: registry,
+          transport: InMemoryTransport(
+            network: slowNetwork,
+            scheduler: slowClientSystem.scheduler,
+            latency: const Duration(milliseconds: 40),
+          ),
+        );
+
+        addTearDown(() async {
+          await slowClientNode.close();
+          await slowServerNode.close();
+          slowClientSystem.terminateAll();
+          slowServerSystem.terminateAll();
+        });
+
+        final endpoint = await slowServerNode.listen('inmem://slow:0');
+        final echoActor = slowServerSystem.spawn<_EchoReq>(
+          'SlowEcho',
+          (ctx) => Behavior((msg) {
+            ctx.send(msg.replyTo, 'delayed:${msg.text}');
+            return Behavior.same();
+          }),
+        );
+        slowServerNode.expose('echo', echoActor);
+
+        final remoteEcho = slowClientNode.remoteRef<_EchoReq, String>(
+          endpoint,
+          'echo',
+        );
+
+        var resolved = false;
+        String? replyValue;
+        unawaited(
+          slowClientSystem
+              .askAsync<_EchoReq, String>(
+            remoteEcho,
+            (replyTo) => _EchoReq('ping', replyTo),
+            timeout: const Duration(seconds: 5),
+          )
+              .then((value) {
+            resolved = true;
+            replyValue = value;
+          }),
+        );
+
+        // Flush local spawn/send and let async transport.connect() finish
+        sharedClock.advanceTime(Duration.zero);
+        await pumpEventQueue();
+
+        // Request transit (40ms): reaches server, not replied yet
+        sharedClock.advanceTime(const Duration(milliseconds: 40));
+        expect(resolved, isFalse);
+
+        // Reply transit (40ms): reaches client and resolves askAsync
+        sharedClock.advanceTime(const Duration(milliseconds: 40));
+        await pumpEventQueue();
+
+        expect(resolved, isTrue);
+        expect(replyValue, 'delayed:ping');
+      },
+    );
+
+    test(
+      '9. After: system.terminateAll() automatically closes bound ActorNode and rejects further operations',
+      () async {
+        final endpoint = await serverNode.listen('inmem://server:0');
+        final probe = serverKit.createProbe<String>('Probe');
+        serverNode.expose('probe', probe.ref);
+
+        serverKit.system.terminateAll();
+        serverKit.flush();
+        await pumpEventQueue();
+
+        expect(serverKit.system.activeActorCount, 0);
+        expect(
+          () => serverNode.listen('inmem://other:0'),
+          throwsStateError,
+        );
+        expect(
+          () => serverNode.remoteRef<String, void>(endpoint, 'probe'),
+          throwsStateError,
+        );
       },
     );
   });

@@ -1,40 +1,112 @@
+import 'dart:async';
+
 import '../actors.dart';
 import 'isolate_actor.dart';
 
-/// High-level, event-driven facade over `spawnInIsolate` that hides [ActorRef],
-/// [RequestMessage] envelopes, and `Isolate` boundaries behind a simple
-/// request-response API.
+/// Handle to an active background computation running inside a dedicated
+/// physical `Isolate`.
 ///
-/// Ideal for offloading CPU-bound tasks (such as JSON parsing, cryptography,
-/// image processing, or heavy calculations) to a reusable background worker
-/// isolate without manually defining actor message protocols.
+/// Returned by [IsolateWorkerExtension.spawnIsolateWorker] to provide
+/// explicit cancellation control over an in-flight isolated task. Once the
+/// task finishes or fails, the backing `Isolate` and local proxy actor
+/// terminate automatically without requiring manual cleanup.
 ///
-/// Obtain an instance via [IsolateWorkerExtension.spawnIsolateWorker] and call
-/// [stop] when the worker is no longer needed to terminate the backing isolate.
-final class IsolateWorker<Req, Res> {
+/// Calling [stop] before completion immediately terminates the local proxy
+/// actor and kills the backing `Isolate`, delivering an abortion error to the
+/// caller's `onError` callback.
+final class IsolateWorker {
   final ActorSystem _system;
 
-  final ActorRef<_WorkerEnvelope<Req, Res>> _ref;
+  final AnyActorRef _ref;
 
   IsolateWorker._(this._system, this._ref);
 
-  /// Dispatches [message] to the background worker isolate and invokes either
-  /// [onDone] with the computed [Res] or [onError] if execution throws or
-  /// exceeds [timeout].
+  /// Aborts the in-flight computation by stopping the local proxy actor and
+  /// terminating the backing background `Isolate`.
   ///
-  /// Exceptions thrown inside the worker's handler are caught in the isolate
-  /// and forwarded to [onError] without crashing or terminating the reusable
-  /// worker isolate, allowing subsequent [execute] calls to proceed normally.
-  void execute(
-    Req message, {
+  /// If the task has not yet completed, the caller's `onError` callback is
+  /// invoked with a [StateError] indicating that the worker stopped before
+  /// replying.
+  ///
+  /// Idempotent: subsequent calls after the worker has already completed or
+  /// stopped have no effect.
+  void stop() {
+    _system.stop(_ref);
+  }
+}
+
+sealed class _WorkerProtocol<Req, Res>
+    implements RequestMessage<_WorkerProtocol<Req, Res>> {
+  const _WorkerProtocol();
+}
+
+final class _WorkerRequest<Req, Res> extends _WorkerProtocol<Req, Res> {
+  final Req payload;
+
+  @override
+  final ActorRef<_WorkerOutcome<Res>> replyTo;
+
+  const _WorkerRequest(this.payload, this.replyTo);
+
+  @override
+  _WorkerRequest<Req, Res> withReplyTo(ActorRef<Object?> replyTo) {
+    return _WorkerRequest<Req, Res>(payload, replyTo.castTo());
+  }
+}
+
+sealed class _WorkerOutcome<T> {
+  const _WorkerOutcome();
+}
+
+final class _WorkerSuccess<T> extends _WorkerOutcome<T> {
+  final T value;
+
+  _WorkerSuccess(this.value);
+}
+
+final class _WorkerFailure<T> extends _WorkerOutcome<T> {
+  final Object error;
+  final StackTrace stackTrace;
+
+  _WorkerFailure(this.error, this.stackTrace);
+}
+
+/// Convenience extension on [ActorSystem] for offloading single-execution
+/// synchronous or asynchronous tasks to dedicated background `Isolate`s.
+extension IsolateWorkerExtension on ActorSystem {
+  /// Spawns a background [IsolateWorker] named [name] that immediately executes
+  /// [task] with [input] inside a dedicated physical `Isolate`.
+  ///
+  /// Coordinates execution, outcome routing, and automatic cleanup:
+  /// - **Non-blocking execution:** Runs [task] (supporting both synchronous
+  ///   values and `Future<Res>`) on a separate worker `Isolate` so the host
+  ///   event loop remains responsive.
+  /// - **Outcome delivery:** Invokes [onDone] with the computed [Res] on
+  ///   success, or [onError] if [task] throws, exceeds [timeout], or is
+  ///   aborted via [IsolateWorker.stop].
+  /// - **Automatic teardown:** Terminates the isolated actor and its backing
+  ///   `Isolate` immediately once [task] completes or fails.
+  ///
+  /// Note: [input], the resolved [Res], any thrown error objects, and the
+  /// [task] closure must satisfy Dart's `Isolate.spawn` and `SendPort.send`
+  /// object-transfer constraints.
+  IsolateWorker spawnIsolateWorker<Req, Res>(
+    String name,
+    Req input,
+    FutureOr<Res> Function(Req message) task, {
     required void Function(Res response) onDone,
     required void Function(Object error, StackTrace stackTrace) onError,
     Duration? timeout,
   }) {
-    _system.request<_WorkerEnvelope<Req, Res>, _WorkerOutcome<Res>>(
-      _ref,
+    final ref = spawnInIsolate<_WorkerProtocol<Req, Res>>(
+      name,
+      _buildWorkerBehavior<Req, Res>(task),
+    );
+
+    request<_WorkerProtocol<Req, Res>, _WorkerOutcome<Res>>(
+      ref,
       (replyTo) {
-        return _WorkerEnvelope<Req, Res>(message, replyTo);
+        return _WorkerRequest<Req, Res>(input, replyTo);
       },
       timeout: timeout,
       onDone: (outcome) {
@@ -47,81 +119,45 @@ final class IsolateWorker<Req, Res> {
       },
       onError: onError,
     );
-  }
-
-  /// Stops the underlying proxy actor and terminates the background worker
-  /// isolate.
-  ///
-  /// Idempotent: subsequent calls after the worker has stopped have no effect.
-  void stop() {
-    _system.stop(_ref);
-  }
-}
-
-final class _WorkerEnvelope<Req, Res>
-    implements RequestMessage<_WorkerEnvelope<Req, Res>> {
-  final Req payload;
-
-  @override
-  final ActorRef<_WorkerOutcome<Res>> replyTo;
-
-  _WorkerEnvelope(this.payload, this.replyTo);
-
-  @override
-  _WorkerEnvelope<Req, Res> withReplyTo(ActorRef<Object?> replyTo) {
-    return _WorkerEnvelope<Req, Res>(payload, replyTo.castTo());
-  }
-}
-
-final class _WorkerFailure<T> extends _WorkerOutcome<T> {
-  final Object error;
-  final StackTrace stackTrace;
-
-  _WorkerFailure(this.error, this.stackTrace);
-}
-
-sealed class _WorkerOutcome<T> {
-  const _WorkerOutcome();
-}
-
-final class _WorkerSuccess<T> extends _WorkerOutcome<T> {
-  final T value;
-
-  const _WorkerSuccess(this.value);
-}
-
-/// Convenience extension on [ActorSystem] for spawning reusable stateless
-/// request-reply background workers backed by dedicated [Isolate]s.
-extension IsolateWorkerExtension on ActorSystem {
-  /// Spawns a reusable background worker named [name] inside a dedicated
-  /// physical [Isolate] that processes incoming [Req] payloads with [handler]
-  /// and returns [Res] outcomes.
-  ///
-  /// Unlike raw [spawnInIsolate], exceptions thrown by [handler] are caught per
-  /// request and delivered to the caller's `onError` callback without killing
-  /// the worker isolate. Both [Req] and [Res] (as well as any thrown error
-  /// objects and [handler] closure) must satisfy Dart's [Isolate.spawn] and
-  /// [SendPort.send] object-transfer constraints.
-  IsolateWorker<Req, Res> spawnIsolateWorker<Req, Res>(
-    String name,
-    Res Function(Req message) handler,
-  ) {
-    final ref = spawnInIsolate<_WorkerEnvelope<Req, Res>>(
-      name,
-      (ctx) {
-        return Behavior<_WorkerEnvelope<Req, Res>>((msg) {
-          try {
-            final value = handler(msg.payload);
-            ctx.send(msg.replyTo, _WorkerSuccess<Res>(value));
-          } catch (error, stackTrace) {
-            ctx.send(msg.replyTo, _WorkerFailure<Res>(error, stackTrace));
-          }
-
-          return Behavior.same();
-        });
-      },
-    );
 
     return IsolateWorker._(this, ref);
+  }
+
+  static BehaviorFactory<_WorkerProtocol<Req, Res>>
+      _buildWorkerBehavior<Req, Res>(
+    FutureOr<Res> Function(Req message) task,
+  ) {
+    return (ctx) {
+      return Behavior<_WorkerProtocol<Req, Res>>((msg) {
+        switch (msg) {
+          case _WorkerRequest<Req, Res>(:final payload, :final replyTo):
+            try {
+              final outcome = task(payload);
+              if (outcome is Future<Res>) {
+                unawaited(
+                  outcome.then(
+                    (value) {
+                      ctx.send(replyTo, _WorkerSuccess<Res>(value));
+                      ctx.stop(ctx.self);
+                    },
+                    onError: (Object err, StackTrace st) {
+                      ctx.send(replyTo, _WorkerFailure<Res>(err, st));
+                      ctx.stop(ctx.self);
+                    },
+                  ),
+                );
+
+                return Behavior.same();
+              }
+
+              ctx.send(replyTo, _WorkerSuccess<Res>(outcome));
+            } catch (error, stackTrace) {
+              ctx.send(replyTo, _WorkerFailure<Res>(error, stackTrace));
+            }
+
+            return Behavior.stopped();
+        }
+      });
+    };
   }
 }

@@ -8,80 +8,7 @@ Future<void> _isolateWorkerEntry<Msg extends RequestMessage<Msg>>(
   _WorkerInit<Msg> init,
 ) async {
   await Future<void>.delayed(Duration.zero);
-  final workerReceivePort = ReceivePort();
-  var isWorkerClosed = false;
-
-  void closeWorker() {
-    if (isWorkerClosed) {
-      return;
-    }
-
-    isWorkerClosed = true;
-    workerReceivePort.close();
-    Isolate.exit();
-  }
-
-  final workerSystem = ActorSystem();
-  final workerActor = workerSystem.spawn<Msg>(
-    init.name,
-    init.factory,
-  );
-
-  final lifecycleWatcher =
-      workerSystem.spawn<ActorTerminated<Msg>>('LifecycleWatcher', (ctx) {
-    return Behavior<ActorTerminated<Msg>>((signal) {
-      try {
-        switch (signal.reason) {
-          case Crashed(:final error, :final stackTrace):
-            init.mainPort.send(_IsolateCrashed(error, stackTrace));
-
-          case StoppedGracefully():
-            break;
-
-          case ForcefullyStopped():
-            init.mainPort.send(const _IsolateCompleted());
-        }
-      } finally {
-        closeWorker();
-      }
-
-      return Behavior.stopped();
-    });
-  });
-
-  workerSystem.watch(
-    watcher: lifecycleWatcher,
-    target: workerActor,
-    onTerminated: (signal) {
-      return signal;
-    },
-  );
-
-  init.mainPort.send(_IsolateReady(workerReceivePort.sendPort));
-  workerReceivePort.listen((raw) {
-    if (raw is _ShutdownIsolate) {
-      workerSystem.stop(workerActor);
-      closeWorker();
-    } else if (raw is _RemoteEnvelope) {
-      final payload = raw.payload as Msg;
-      if (raw.replyPort != null) {
-        final replyBridge = workerSystem.spawn<Object?>(
-          'ReplyBridge',
-          (ctx) {
-            return Behavior<Object?>((reply) {
-              raw.replyPort!.send(reply);
-              return Behavior.stopped();
-            });
-          },
-        );
-
-        final patchedMsg = payload.withReplyTo(replyBridge);
-        workerSystem.send(workerActor, patchedMsg);
-      } else {
-        workerSystem.send(workerActor, payload);
-      }
-    }
-  });
+  _WorkerRuntime<Msg>(init).start();
 }
 
 /// Exception thrown when an actor running inside a background [Isolate] fails
@@ -105,8 +32,347 @@ final class RemoteError implements Exception {
             : StackTrace.fromString(stackTraceString);
 
   @override
-  String toString() {
-    return 'RemoteError: $message';
+  String toString() => 'RemoteError: $message';
+}
+
+/// Convenience extension on [ActorSystem] for spawning actors backed by
+/// dedicated physical background [Isolate]s.
+extension IsolateActorExtension on ActorSystem {
+  /// Spawns a root-level proxy actor named [name] on this [ActorSystem] that
+  /// executes [factory] inside a dedicated physical worker [Isolate].
+  ActorRef<Msg> spawnInIsolate<Msg extends RequestMessage<Msg>>(
+    String name,
+    BehaviorFactory<Msg> factory,
+  ) {
+    return _IsolateProxySession<Msg>(
+      system: this,
+      name: name,
+      factory: factory,
+    ).start();
+  }
+}
+
+final class _IsolateProxySession<Msg extends RequestMessage<Msg>> {
+  final ActorSystem system;
+  final String name;
+  final BehaviorFactory<Msg> factory;
+
+  final ReceivePort _mainPort = ReceivePort();
+  final ListQueue<_RemoteEnvelope<Msg>> _pending = ListQueue();
+  final Set<ReceivePort> _replyPorts = {};
+
+  late final ActorRef<Object?> _rawProxyRef;
+  Isolate? _isolate;
+  SendPort? _workerPort;
+
+  bool _stopped = false;
+  bool _flushScheduled = false;
+  bool _flushing = false;
+
+  _IsolateProxySession({
+    required this.system,
+    required this.name,
+    required this.factory,
+  });
+
+  ActorRef<Msg> start() {
+    _rawProxyRef = system.spawn<Object?>(
+      name,
+      (_) => Behavior<Object?>(
+        _onProxyMessage,
+        onStop: _terminateLocal,
+      ),
+    );
+
+    _mainPort.listen(_onMainPortEvent);
+    _spawnIsolate();
+    return ActorRef<Msg>.castFrom(_rawProxyRef);
+  }
+
+  void _spawnIsolate() {
+    unawaited(
+      Isolate.spawn<_WorkerInit<Msg>>(
+        _isolateWorkerEntry<Msg>,
+        _WorkerInit<Msg>(
+          name: name,
+          factory: factory,
+          mainPort: _mainPort.sendPort,
+        ),
+        onError: _mainPort.sendPort,
+        onExit: _mainPort.sendPort,
+      ).then(_onIsolateSpawned, onError: _onIsolateSpawnFailed),
+    );
+  }
+
+  void _onIsolateSpawned(Isolate spawned) {
+    if (_stopped) {
+      spawned.kill(priority: Isolate.immediate);
+      return;
+    }
+    _isolate = spawned;
+  }
+
+  void _onIsolateSpawnFailed(Object error, StackTrace stackTrace) {
+    _failProxy(error, stackTrace);
+  }
+
+  Behavior<Object?> _onProxyMessage(Object? rawMsg) {
+    if (rawMsg is _ProxyCrashSignal) {
+      Error.throwWithStackTrace(rawMsg.error, rawMsg.stackTrace);
+    }
+
+    final msg = rawMsg as Msg;
+    final replyPort = _createReplyPortIfNeeded(msg.replyTo);
+    _enqueueEnvelope(_RemoteEnvelope<Msg>(msg, replyPort));
+    return Behavior.same();
+  }
+
+  SendPort? _createReplyPortIfNeeded(AnyActorRef? hostReplyRef) {
+    if (hostReplyRef == null || _stopped) {
+      return null;
+    }
+
+    final receiver = ReceivePort();
+    _replyPorts.add(receiver);
+
+    receiver.listen((reply) => _onReplyReceived(receiver, hostReplyRef, reply));
+    system.onTerminated(
+      hostReplyRef,
+      (_, __) => _disposeReplyPort(receiver),
+    );
+
+    return receiver.sendPort;
+  }
+
+  void _onReplyReceived(
+    ReceivePort receiver,
+    AnyActorRef hostReplyRef,
+    Object? reply,
+  ) {
+    _disposeReplyPort(receiver);
+    if (!_stopped && system.activeActors.contains(hostReplyRef)) {
+      system.send(hostReplyRef, reply);
+    }
+  }
+
+  void _disposeReplyPort(ReceivePort port) {
+    if (_replyPorts.remove(port)) {
+      port.close();
+    }
+  }
+
+  void _enqueueEnvelope(_RemoteEnvelope<Msg> envelope) {
+    if (_stopped) {
+      return;
+    }
+
+    _pending.addLast(envelope);
+    _scheduleFlush();
+  }
+
+  void _scheduleFlush() {
+    if (_stopped || _workerPort == null || _flushScheduled || _flushing) {
+      return;
+    }
+
+    _flushScheduled = true;
+    system.scheduler.schedule(Duration.zero, _flush);
+  }
+
+  void _flush() {
+    _flushScheduled = false;
+    final port = _workerPort;
+    if (_stopped || port == null || _flushing) {
+      return;
+    }
+
+    _flushing = true;
+    try {
+      while (!_stopped && _pending.isNotEmpty) {
+        port.send(_pending.removeFirst());
+      }
+    } finally {
+      _flushing = false;
+    }
+  }
+
+  void _onMainPortEvent(Object? message) {
+    if (message == null) {
+      _handleUnexpectedExit();
+      return;
+    }
+
+    if (_stopped) {
+      return;
+    }
+
+    switch (message) {
+      case _IsolateReady(:final workerPort):
+        _workerPort = workerPort;
+        _scheduleFlush();
+
+      case _IsolateCompleted():
+        _terminateLocal();
+        system.stop(_rawProxyRef);
+
+      case _IsolateCrashed(:final error, :final stackTrace):
+        _failProxy(error, stackTrace);
+
+      case [final errorText, final stackText]:
+        final error = RemoteError(
+          errorText?.toString() ?? 'Isolate "$name" crashed',
+          stackText?.toString() ?? '',
+        );
+        _failProxy(error, error.stackTrace);
+    }
+  }
+
+  void _handleUnexpectedExit() {
+    _isolate = null;
+    if (_stopped) {
+      return;
+    }
+
+    final error = RemoteError(
+      'Isolate "$name" exited unexpectedly without completing',
+      '',
+    );
+    _failProxy(error, StackTrace.empty);
+  }
+
+  void _failProxy(Object error, StackTrace stackTrace) {
+    _terminateLocal();
+    if (system.activeActors.contains(_rawProxyRef)) {
+      system.send(_rawProxyRef, _ProxyCrashSignal(error, stackTrace));
+    }
+  }
+
+  void _terminateLocal() {
+    if (_stopped) {
+      return;
+    }
+
+    _stopped = true;
+    _pending.clear();
+    _closeAllReplyPorts();
+
+    _workerPort?.send(const _ShutdownIsolate());
+    _workerPort = null;
+
+    _isolate?.kill(priority: Isolate.immediate);
+    _isolate = null;
+
+    _mainPort.close();
+  }
+
+  void _closeAllReplyPorts() {
+    if (_replyPorts.isEmpty) {
+      return;
+    }
+
+    final snapshot = _replyPorts.toList(growable: false);
+    _replyPorts.clear();
+    for (var i = 0; i < snapshot.length; i++) {
+      snapshot[i].close();
+    }
+  }
+}
+
+final class _WorkerRuntime<Msg extends RequestMessage<Msg>> {
+  final _WorkerInit<Msg> init;
+  final ReceivePort _receivePort = ReceivePort();
+  final ActorSystem _system = ActorSystem();
+
+  late final ActorRef<Msg> _workerActor;
+  bool _closed = false;
+
+  _WorkerRuntime(this.init);
+
+  void start() {
+    _workerActor = _system.spawn<Msg>(init.name, init.factory);
+    _spawnLifecycleWatcher();
+    _receivePort.listen(_onControlMessage);
+    init.mainPort.send(_IsolateReady(_receivePort.sendPort));
+  }
+
+  void _spawnLifecycleWatcher() {
+    final watcher = _system.spawn<ActorTerminated<Msg>>(
+      'LifecycleWatcher',
+      (_) => Behavior<ActorTerminated<Msg>>(_onWorkerTerminated),
+    );
+
+    _system.watch(
+      watcher: watcher,
+      target: _workerActor,
+      onTerminated: (signal) => signal,
+    );
+  }
+
+  Behavior<ActorTerminated<Msg>> _onWorkerTerminated(
+    ActorTerminated<Msg> signal,
+  ) {
+    try {
+      switch (signal.reason) {
+        case Crashed(:final error, :final stackTrace):
+          init.mainPort.send(_IsolateCrashed(error, stackTrace));
+
+        case StoppedGracefully():
+        case ForcefullyStopped():
+          init.mainPort.send(const _IsolateCompleted());
+      }
+    } finally {
+      _closeWorker();
+    }
+
+    return Behavior.stopped();
+  }
+
+  void _onControlMessage(Object? raw) {
+    if (_closed) {
+      return;
+    }
+
+    if (raw is _ShutdownIsolate) {
+      _system.stop(_workerActor);
+      _closeWorker();
+      return;
+    }
+
+    if (raw is _RemoteEnvelope) {
+      _dispatchEnvelope(raw);
+    }
+  }
+
+  void _dispatchEnvelope(_RemoteEnvelope<Object?> envelope) {
+    final payload = envelope.payload as Msg;
+    final replyPort = envelope.replyPort;
+    if (replyPort == null) {
+      _system.send(_workerActor, payload);
+      return;
+    }
+
+    final bridge = _spawnReplyBridge(replyPort);
+    _system.send(_workerActor, payload.withReplyTo(bridge));
+  }
+
+  ActorRef<Object?> _spawnReplyBridge(SendPort replyPort) {
+    return _system.spawn<Object?>(
+      'ReplyBridge',
+      (_) => Behavior<Object?>((reply) {
+        replyPort.send(reply);
+        return Behavior.stopped();
+      }),
+    );
+  }
+
+  void _closeWorker() {
+    if (_closed) {
+      return;
+    }
+
+    _closed = true;
+    _receivePort.close();
+    Isolate.exit();
   }
 }
 
@@ -155,217 +421,4 @@ final class _WorkerInit<Msg extends RequestMessage<Msg>> {
     required this.factory,
     required this.mainPort,
   });
-}
-
-/// Convenience extension on [ActorSystem] for spawning actors backed by
-/// dedicated physical background [Isolate]s.
-extension IsolateActorExtension on ActorSystem {
-  /// Spawns a root-level proxy actor named [name] on this [ActorSystem] that
-  /// executes [factory] inside a dedicated physical worker [Isolate].
-  ///
-  /// Coordinates cross-isolate communication and lifecycle transparently:
-  /// - **Ordered FIFO delivery:** Outbound messages of type [Msg] are buffered
-  ///   while the worker isolate performs its startup handshake and drained
-  ///   strictly in FIFO order once ready.
-  /// - **Request-reply bridging:** Because [Msg] implements [RequestMessage],
-  ///   temporary local reply ports are wired automatically for each outbound
-  ///   request so replies from the worker isolate route back to the caller's
-  ///   `replyTo` actor without manual port management.
-  /// - **Failure & lifecycle propagation:** Unhandled exceptions or unexpected
-  ///   worker isolate exits are propagated to the local proxy as [Crashed]
-  ///   failures (wrapping unsendable errors in [RemoteError]), while stopping
-  ///   the local proxy cleanly terminates the underlying [Isolate].
-  ///
-  /// Note: [factory] and all message/reply payloads must satisfy Dart's
-  /// [Isolate.spawn] and [SendPort.send] object-transfer constraints.
-  ActorRef<Msg> spawnInIsolate<Msg extends RequestMessage<Msg>>(
-    String name,
-    BehaviorFactory<Msg> factory,
-  ) {
-    final mainReceivePort = ReceivePort();
-    final pendingEnvelopes = ListQueue<_RemoteEnvelope<Msg>>();
-    final activeReplyPorts = <ReceivePort>{};
-    Isolate? isolate;
-    SendPort? workerSendPort;
-    var isStopping = false;
-    var isPortClosed = false;
-    var isFlushScheduled = false;
-    var isFlushing = false;
-
-    void closeMainPort() {
-      if (isPortClosed) {
-        return;
-      }
-
-      isPortClosed = true;
-      mainReceivePort.close();
-    }
-
-    void requestStop() {
-      if (isStopping) {
-        return;
-      }
-
-      isStopping = true;
-      pendingEnvelopes.clear();
-      for (final port in activeReplyPorts) {
-        port.close();
-      }
-
-      activeReplyPorts.clear();
-      workerSendPort?.send(const _ShutdownIsolate());
-      isolate?.kill(priority: Isolate.immediate);
-      closeMainPort();
-    }
-
-    void flush() {
-      isFlushScheduled = false;
-      final port = workerSendPort;
-      if (isStopping || port == null || isFlushing) {
-        return;
-      }
-
-      isFlushing = true;
-      try {
-        while (!isStopping && pendingEnvelopes.isNotEmpty) {
-          port.send(pendingEnvelopes.removeFirst());
-        }
-      } finally {
-        isFlushing = false;
-      }
-    }
-
-    void scheduleFlush() {
-      if (isStopping ||
-          workerSendPort == null ||
-          isFlushScheduled ||
-          isFlushing) {
-        return;
-      }
-
-      isFlushScheduled = true;
-      scheduler.schedule(Duration.zero, flush);
-    }
-
-    void enqueue(_RemoteEnvelope<Msg> envelope) {
-      if (isStopping) {
-        return;
-      }
-
-      pendingEnvelopes.addLast(envelope);
-      scheduleFlush();
-    }
-
-    late final ActorRef<Object?> rawProxyRef;
-    rawProxyRef = spawn<Object?>(
-      name,
-      (ctx) {
-        return Behavior<Object?>(
-          (rawMsg) {
-            if (rawMsg is _ProxyCrashSignal) {
-              Error.throwWithStackTrace(rawMsg.error, rawMsg.stackTrace);
-            }
-
-            final msg = rawMsg as Msg;
-            final hostReplyRef = msg.replyTo;
-            if (hostReplyRef != null) {
-              final replyReceiver = ReceivePort();
-              activeReplyPorts.add(replyReceiver);
-              replyReceiver.listen((reply) {
-                activeReplyPorts.remove(replyReceiver);
-                replyReceiver.close();
-                if (!isStopping) {
-                  send(hostReplyRef, reply);
-                }
-              });
-
-              enqueue(_RemoteEnvelope<Msg>(msg, replyReceiver.sendPort));
-            } else {
-              enqueue(_RemoteEnvelope<Msg>(msg));
-            }
-
-            return Behavior.same();
-          },
-          onStop: requestStop,
-        );
-      },
-    );
-
-    final proxyRef = ActorRef<Msg>.castFrom(rawProxyRef);
-
-    void failProxy(Object error, StackTrace stackTrace) {
-      requestStop();
-      if (activeActors.contains(rawProxyRef)) {
-        send(rawProxyRef, _ProxyCrashSignal(error, stackTrace));
-      }
-    }
-
-    mainReceivePort.listen((message) {
-      if (message == null) {
-        isolate = null;
-        closeMainPort();
-        if (!isStopping) {
-          final error = RemoteError(
-            'Isolate "$name" exited unexpectedly without completing',
-            '',
-          );
-          failProxy(error, StackTrace.empty);
-        }
-
-        return;
-      }
-
-      if (isStopping) {
-        return;
-      }
-
-      switch (message) {
-        case _IsolateReady(:final workerPort):
-          workerSendPort = workerPort;
-          scheduleFlush();
-
-        case _IsolateCompleted():
-          requestStop();
-          stop(rawProxyRef);
-
-        case _IsolateCrashed(:final error, :final stackTrace):
-          failProxy(error, stackTrace);
-
-        case [final errorText, final stackText]:
-          final error = RemoteError(
-            errorText?.toString() ?? 'Isolate "$name" crashed',
-            stackText?.toString() ?? '',
-          );
-
-          failProxy(error, error.stackTrace);
-      }
-    });
-
-    unawaited(
-      Isolate.spawn<_WorkerInit<Msg>>(
-        _isolateWorkerEntry<Msg>,
-        _WorkerInit<Msg>(
-          name: name,
-          factory: factory,
-          mainPort: mainReceivePort.sendPort,
-        ),
-        onError: mainReceivePort.sendPort,
-        onExit: mainReceivePort.sendPort,
-      ).then(
-        (spawned) {
-          if (isStopping) {
-            spawned.kill(priority: Isolate.immediate);
-          } else {
-            isolate = spawned;
-          }
-        },
-        onError: (Object error, StackTrace stackTrace) {
-          closeMainPort();
-          failProxy(error, stackTrace);
-        },
-      ),
-    );
-
-    return proxyRef;
-  }
 }

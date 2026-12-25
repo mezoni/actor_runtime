@@ -84,19 +84,16 @@ Future<void> _runActorIsolateExample(ActorSystem system) async {
 Future<void> _runWorkerFacadeExample(ActorSystem system) async {
   print('\n--- IsolateWorker Facade (spawnIsolateWorker + execute) ---');
 
-  final worker = system.spawnIsolateWorker<int, int>(
-    'MathIsolateWorker',
-    countPrimes,
-  );
-
   final heartbeat = Timer.periodic(const Duration(milliseconds: 75), (t) {
     print('[Main Thread] Heartbeat #${t.tick} (UI responsive)');
   });
 
   final done = Completer<void>();
-  worker.execute(
+  final worker = system.spawnIsolateWorker<int, int>(
+    'MathIsolateWorker',
     3000000,
     timeout: const Duration(seconds: 5),
+    countPrimes,
     onDone: (primeCount) {
       heartbeat.cancel();
       print('[Main Thread] Worker result: $primeCount primes found.');

@@ -22,7 +22,7 @@ int _countPrimes(int maxNumber) {
 }
 
 void main() {
-  group('IsolateWorker', () {
+  group('IsolateWorker (Before / During / After)', () {
     late ActorSystem system;
 
     setUp(() {
@@ -33,13 +33,9 @@ void main() {
       system.terminateAll();
     });
 
-    test('executes CPU-bound work in isolate without blocking host event loop',
+    test(
+        '1. During: executes CPU-bound task in isolate without blocking host event loop and cleans up automatically',
         () async {
-      final worker = system.spawnIsolateWorker<int, int>(
-        'MathWorker',
-        _countPrimes,
-      );
-
       var ticks = 0;
       final heartbeat = Timer.periodic(
         const Duration(milliseconds: 20),
@@ -47,8 +43,10 @@ void main() {
       );
 
       final done = Completer<int>();
-      worker.execute(
+      system.spawnIsolateWorker<int, int>(
+        'MathWorker',
         150000,
+        _countPrimes,
         timeout: const Duration(seconds: 5),
         onDone: done.complete,
         onError: done.completeError,
@@ -56,25 +54,31 @@ void main() {
 
       final primeCount = await done.future;
       heartbeat.cancel();
-      worker.stop();
 
       expect(primeCount, 13848);
       expect(ticks, greaterThan(0));
+
+      // Verify proxy actor terminated automatically after delivering result
+      await pumpEventQueue();
+      expect(
+        system.activeActors.where((a) => a.name == 'MathWorker'),
+        isEmpty,
+      );
     });
 
     test(
-        'buffers multiple sequential requests while isolate boots and reuses worker',
+        '2. During: executes asynchronous Future-returning tasks and concurrent independent workers',
         () async {
-      final worker = system.spawnIsolateWorker<int, int>(
-        'ReusableMathWorker',
-        _countPrimes,
-      );
-
       const inputs = <int>[10, 100, 1000, 5000];
       final futures = inputs.map((n) {
         final completer = Completer<int>();
-        worker.execute(
+        system.spawnIsolateWorker<int, int>(
+          'AsyncMathWorker_$n',
           n,
+          (value) async {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+            return _countPrimes(value);
+          },
           timeout: const Duration(seconds: 5),
           onDone: completer.complete,
           onError: completer.completeError,
@@ -83,64 +87,61 @@ void main() {
       }).toList();
 
       final results = await Future.wait(futures);
-      worker.stop();
-
       expect(results, [4, 25, 168, 669]);
     });
 
     test(
-        'propagates synchronous exceptions from handler to onError and keeps worker alive',
+        '3. During: propagates synchronous and asynchronous exceptions with stack traces to onError',
         () async {
-      final worker = system.spawnIsolateWorker<int, int>(
-        'FailingWorker',
+      final syncErrorCompleter = Completer<(Object, StackTrace)>();
+      system.spawnIsolateWorker<int, int>(
+        'SyncFailingWorker',
+        -5,
         (n) {
           if (n < 0) {
             throw ArgumentError.value(n, 'n', 'Must be non-negative');
           }
           return n * 2;
         },
-      );
-
-      final errorCompleter = Completer<(Object, StackTrace)>();
-      worker.execute(
-        -5,
         timeout: const Duration(seconds: 5),
         onDone: (_) => fail('Expected onError to be called'),
-        onError: (err, st) => errorCompleter.complete((err, st)),
+        onError: (err, st) => syncErrorCompleter.complete((err, st)),
       );
 
-      final (error, stackTrace) = await errorCompleter.future;
-      expect(error, isA<ArgumentError>());
-      expect(stackTrace.toString(), isNotEmpty);
+      final (syncError, syncStack) = await syncErrorCompleter.future;
+      expect(syncError, isA<ArgumentError>());
+      expect(syncStack.toString(), isNotEmpty);
 
-      // Verify worker actor survived the caught handler exception and processes next message.
-      final recoveryCompleter = Completer<int>();
-      worker.execute(
-        21,
+      final asyncErrorCompleter = Completer<(Object, StackTrace)>();
+      system.spawnIsolateWorker<int, int>(
+        'AsyncFailingWorker',
+        -1,
+        (n) async {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+          throw StateError('Async failure for $n');
+        },
         timeout: const Duration(seconds: 5),
-        onDone: recoveryCompleter.complete,
-        onError: recoveryCompleter.completeError,
+        onDone: (_) => fail('Expected onError to be called'),
+        onError: (err, st) => asyncErrorCompleter.complete((err, st)),
       );
 
-      expect(await recoveryCompleter.future, 42);
-      worker.stop();
+      final (asyncError, asyncStack) = await asyncErrorCompleter.future;
+      expect(asyncError, isA<StateError>());
+      expect(asyncStack.toString(), isNotEmpty);
     });
 
-    test('invokes onError with TimeoutException when worker exceeds timeout',
+    test(
+        '4. During: invokes onError with TimeoutException when worker exceeds timeout',
         () async {
+      final errorCompleter = Completer<Object>();
       final worker = system.spawnIsolateWorker<int, int>(
         'SlowWorker',
+        1,
         (n) {
-          // Busy-wait to simulate slow CPU computation without async/Future.
           final sw = Stopwatch()..start();
           while (sw.elapsedMilliseconds < 250) {}
           return n;
         },
-      );
-
-      final errorCompleter = Completer<Object>();
-      worker.execute(
-        1,
         timeout: const Duration(milliseconds: 50),
         onDone: (_) => fail('Expected timeout'),
         onError: (err, _) => errorCompleter.complete(err),
@@ -150,23 +151,34 @@ void main() {
       worker.stop();
     });
 
-    test('invokes onError when worker is stopped before replying', () async {
+    test(
+        '5. After: calling stop() aborts in-flight worker, invokes onError, and is idempotent',
+        () async {
+      final resultCompleter = Completer<Object?>();
       final worker = system.spawnIsolateWorker<int, int>(
         'StoppedWorker',
-        (n) => n * 2,
-      );
-
-      final resultCompleter = Completer<Object?>();
-      worker.execute(
-        1,
+        5,
+        (steps) {
+          for (var i = 0; i < steps; i++) {
+            final sw = Stopwatch()..start();
+            while (sw.elapsedMilliseconds < 100) {}
+          }
+          return steps;
+        },
         timeout: const Duration(seconds: 5),
         onDone: (_) => resultCompleter.complete(null),
         onError: (err, _) => resultCompleter.complete(err),
       );
 
       worker.stop();
+      worker.stop(); // Idempotent redundant stop
 
       expect(await resultCompleter.future, isA<StateError>());
+      await pumpEventQueue();
+      expect(
+        system.activeActors.where((a) => a.name == 'StoppedWorker'),
+        isEmpty,
+      );
     });
   });
 }

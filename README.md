@@ -308,10 +308,10 @@ Output:
 [System] Actor AskTemp_airline_service<evt#2, 0> terminated (StoppedGracefully).
 [System] Actor AskTemp_airline_service<evt#3, 0> terminated (StoppedGracefully).
 [Orders] Order abc-123 for SU-100 -> CONFIRMED
-[Orders] Order def-456 for SU-100 -> REJECTED (no seats)
-[Orders] Order xyz-789 for SU-200 -> REJECTED (no seats)
 [System] Actor airline_service<NIL, 0> terminated (ForcefullyStopped(manual)).
 [System] Actor order_service<NIL, 1> terminated (ForcefullyStopped(manual)).
+[DeadLetter] _OrderChecked for order_service<NIL, 1> dropped (reason: actor stopped).
+[DeadLetter] _OrderChecked for order_service<NIL, 1> dropped (reason: actor stopped).
 ```
 
 ### Session Lifecycle: Functional Behavior Style
@@ -1091,19 +1091,16 @@ Future<void> _runActorIsolateExample(ActorSystem system) async {
 Future<void> _runWorkerFacadeExample(ActorSystem system) async {
   print('\n--- IsolateWorker Facade (spawnIsolateWorker + execute) ---');
 
-  final worker = system.spawnIsolateWorker<int, int>(
-    'MathIsolateWorker',
-    countPrimes,
-  );
-
   final heartbeat = Timer.periodic(const Duration(milliseconds: 75), (t) {
     print('[Main Thread] Heartbeat #${t.tick} (UI responsive)');
   });
 
   final done = Completer<void>();
-  worker.execute(
+  final worker = system.spawnIsolateWorker<int, int>(
+    'MathIsolateWorker',
     3000000,
     timeout: const Duration(seconds: 5),
+    countPrimes,
     onDone: (primeCount) {
       heartbeat.cancel();
       print('[Main Thread] Worker result: $primeCount primes found.');
@@ -1143,52 +1140,17 @@ Output:
 [Main Thread] Heartbeat #1 (UI responsive)
 [Main Thread] Heartbeat #2 (UI responsive)
 [Main Thread] Heartbeat #3 (UI responsive)
-[Main Thread] Heartbeat #4 (UI responsive)
-[Main Thread] Heartbeat #5 (UI responsive)
-[Main Thread] Heartbeat #6 (UI responsive)
-[Main Thread] Heartbeat #7 (UI responsive)
-[Main Thread] Heartbeat #8 (UI responsive)
-[Main Thread] Heartbeat #9 (UI responsive)
-[Main Thread] Heartbeat #10 (UI responsive)
-[Main Thread] Heartbeat #11 (UI responsive)
-[Main Thread] Heartbeat #12 (UI responsive)
-[Main Thread] Heartbeat #27 (UI responsive)
+[Main Thread] Heartbeat #26 (UI responsive)
 [Main Thread] Actor result: 216816 primes found.
   [System] Actor AskTemp_MathIsolateActor<NIL, 1> terminated (StoppedGracefully).
   [System] Actor MathIsolateActor<NIL, 0> terminated (ForcefullyStopped(manual)).
 
 --- IsolateWorker Facade (spawnIsolateWorker + execute) ---
-[Main Thread] Heartbeat #1 (UI responsive)
-[Main Thread] Heartbeat #2 (UI responsive)
-[Main Thread] Heartbeat #3 (UI responsive)
-[Main Thread] Heartbeat #4 (UI responsive)
-[Main Thread] Heartbeat #5 (UI responsive)
-[Main Thread] Heartbeat #6 (UI responsive)
-[Main Thread] Heartbeat #7 (UI responsive)
-[Main Thread] Heartbeat #8 (UI responsive)
-[Main Thread] Heartbeat #9 (UI responsive)
-[Main Thread] Heartbeat #10 (UI responsive)
-[Main Thread] Heartbeat #11 (UI responsive)
-[Main Thread] Heartbeat #12 (UI responsive)
-[Main Thread] Heartbeat #13 (UI responsive)
-[Main Thread] Heartbeat #14 (UI responsive)
-[Main Thread] Heartbeat #15 (UI responsive)
-[Main Thread] Heartbeat #16 (UI responsive)
-[Main Thread] Heartbeat #17 (UI responsive)
-[Main Thread] Heartbeat #18 (UI responsive)
-[Main Thread] Heartbeat #19 (UI responsive)
-[Main Thread] Heartbeat #20 (UI responsive)
-[Main Thread] Heartbeat #21 (UI responsive)
-[Main Thread] Heartbeat #22 (UI responsive)
-[Main Thread] Heartbeat #23 (UI responsive)
-[Main Thread] Heartbeat #24 (UI responsive)
 [Main Thread] Heartbeat #25 (UI responsive)
-[Main Thread] Heartbeat #26 (UI responsive)
-[Main Thread] Heartbeat #27 (UI responsive)
-[Main Thread] Heartbeat #28 (UI responsive)
+  [System] Actor MathIsolateWorker<NIL, 2> terminated (ForcefullyStopped(manual)).
 [Main Thread] Worker result: 216816 primes found.
   [System] Actor AskTemp_MathIsolateWorker<NIL, 3> terminated (StoppedGracefully).
-  [System] Actor MathIsolateWorker<NIL, 2> terminated (ForcefullyStopped(manual)).
+  [DeadLetter] _AskTargetTerminated for AskTemp_MathIsolateWorker<NIL, 3> dropped (reason: actor stopped).
 ```
 
 ### Polymorphic Stateful Isolate Actors (`IsolateMessage<Msg>` + `askAsync` / `request`)
@@ -1370,7 +1332,7 @@ Output:
 
 ```txt
 [Main] 1. Sending ComputePrimeCount via system.request...
-[Main UI Thread] Heartbeat #13 (UI responsive)
+[Main UI Thread] Heartbeat #14 (UI responsive)
 [Main]    -> Computed primes: 216816
   [System] Actor AskTemp_MathIsolateActor<NIL, 1> terminated (StoppedGracefully).
 [Main] 2. Sending same ComputePrimeCount via system.askAsync...
@@ -1447,20 +1409,9 @@ Future<void> _runComputeExample() async {
 Future<void> _runWorkerFacadeExample(ActorSystem system) async {
   print('--- 2. IsolateWorker (Hard Stop via AbortSignal) ---');
 
-  final worker = system.spawnIsolateWorker<int, String>(
-    'SteppedIsolateWorker',
-    _steppedComputation,
-  );
-
   final abortController = AbortController();
   final startedAt = DateTime.now();
   final done = Completer<void>();
-
-  abortController.signal.listen((e) {
-    final elapsed = DateTime.now().difference(startedAt).inMilliseconds;
-    print('[Main Thread] Aborted ($e) at ${elapsed}ms -> stopping worker');
-    worker.stop();
-  });
 
   final abortTimer = Timer(const Duration(milliseconds: 1000), () {
     final elapsed = DateTime.now().difference(startedAt).inMilliseconds;
@@ -1468,8 +1419,10 @@ Future<void> _runWorkerFacadeExample(ActorSystem system) async {
     abortController.abort();
   });
 
-  worker.execute(
+  final worker = system.spawnIsolateWorker<int, String>(
+    'SteppedIsolateWorker',
     5,
+    _steppedComputation,
     timeout: const Duration(seconds: 5),
     onDone: (result) {
       abortTimer.cancel();
@@ -1482,6 +1435,12 @@ Future<void> _runWorkerFacadeExample(ActorSystem system) async {
       if (!done.isCompleted) done.complete();
     },
   );
+
+  abortController.signal.listen((e) {
+    final elapsed = DateTime.now().difference(startedAt).inMilliseconds;
+    print('[Main Thread] Aborted ($e) at ${elapsed}ms -> stopping worker');
+    worker.stop();
+  });
 
   await done.future;
 
@@ -1497,9 +1456,9 @@ Output:
 --- 1. Isolate.run() / compute() (Unstoppable) ---
 [Isolate] step 1/5
 [Isolate] step 2/5
+[Main Thread] Triggering abort at 1005ms...
+[Main Thread] Aborted (AbortException) at 1008ms -> cannot stop Isolate.run()
 [Isolate] step 3/5
-[Main Thread] Triggering abort at 1237ms...
-[Main Thread] Aborted (AbortException) at 1260ms -> cannot stop Isolate.run()
 [Isolate] step 4/5
 [Isolate] step 5/5
 [Isolate] Done
@@ -1510,8 +1469,8 @@ Output:
 --- 2. IsolateWorker (Hard Stop via AbortSignal) ---
 [Isolate] step 1/5
 [Isolate] step 2/5
-[Main Thread] Triggering abort at 1005ms...
-[Main Thread] Aborted (AbortException) at 1005ms -> stopping worker
+[Main Thread] Triggering abort at 1017ms...
+[Main Thread] Aborted (AbortException) at 1017ms -> stopping worker
   [System] Actor SteppedIsolateWorker<NIL, 0> terminated (ForcefullyStopped(manual)).
 [Main Thread] Worker failed: Bad state: Target actor SteppedIsolateWorker<NIL, 0> terminated before replying (ForcefullyStopped(manual))
   [System] Actor AskTemp_SteppedIsolateWorker<NIL, 1> terminated (StoppedGracefully).
@@ -1891,13 +1850,13 @@ Future<void> main() async {
 Output:
 
 ```txt
-[Analytics] Tracked UserLoggedIn
-[ProfileScreen] Rendering profile for @alice
-[Analytics] Tracked CartUpdated
-[CartBadge] Badge count -> 3
 
 --- Closing ProfileScreen ---
 [System] Actor ProfileScreen<NIL, 2> terminated (ForcefullyStopped(manual)).
+[Analytics] Tracked UserLoggedIn
+[DeadLetter] UserLoggedIn for ProfileScreen<NIL, 2> dropped (reason: actor stopped).
+[Analytics] Tracked CartUpdated
+[CartBadge] Badge count -> 3
 [Analytics] Tracked UserLoggedIn
 [Analytics] Tracked UserLoggedOut
 [System] Actor EventBus<NIL, 0> terminated (ForcefullyStopped(manual)).
@@ -1983,7 +1942,7 @@ Call failed: Bad state: Payment gateway 503 (attempt #1)
 [System] Actor AskTemp_PaymentGatewayBreaker<NIL, 2> terminated (StoppedGracefully).
 Call failed: Bad state: Payment gateway 503 (attempt #2)
 [System] Actor AskTemp_PaymentGatewayBreaker<NIL, 3> terminated (StoppedGracefully).
-Fast-failed: CircuitBreakerOpenException(PaymentGatewayBreaker is OPEN; retry after 0:00:00.297739)
+Fast-failed: CircuitBreakerOpenException(PaymentGatewayBreaker is OPEN; retry after 0:00:00.297390)
 [CircuitBreaker] PaymentGatewayBreaker<NIL, 0>: open -> halfOpen
 [StateChange] open -> halfOpen
 [CircuitBreaker] PaymentGatewayBreaker<NIL, 0>: halfOpen -> closed
@@ -2056,16 +2015,16 @@ Output:
 
 ```txt
 --- Wave 1: Burst of 5 ---
-[+ 34 ms] Dispatched: Wave 1 - Push #1
-[+ 35 ms] Dispatched: Wave 1 - Push #2
-[+140 ms] Dispatched: Wave 1 - Push #3
-[+140 ms] Dispatched: Wave 1 - Push #4
-[+255 ms] Dispatched: Wave 1 - Push #5
+[+ 29 ms] Dispatched: Wave 1 - Push #1
+[+ 30 ms] Dispatched: Wave 1 - Push #2
+[+145 ms] Dispatched: Wave 1 - Push #3
+[+146 ms] Dispatched: Wave 1 - Push #4
+[+247 ms] Dispatched: Wave 1 - Push #5
 
 --- Wave 2: After idle pause ---
-[+369 ms] Dispatched: Wave 2 - Push #1
-[+471 ms] Dispatched: Wave 2 - Push #2
-[+471 ms] Dispatched: Wave 2 - Push #3
+[+374 ms] Dispatched: Wave 2 - Push #1
+[+475 ms] Dispatched: Wave 2 - Push #2
+[+475 ms] Dispatched: Wave 2 - Push #3
   [System] Actor NotificationGateway<NIL, 0> terminated (ForcefullyStopped(manual)).
   [System] Actor NotificationRateLimiter<NIL, 1> terminated (ForcefullyStopped(manual)).
   [DeadLetter] _TargetStopped for NotificationRateLimiter<NIL, 1> dropped (reason: actor stopped).
@@ -2177,7 +2136,7 @@ Output:
 [DbWorker #2] Booted (healthy=true)
   [System] Actor AskTemp_DbConnection<NIL, 3> terminated (StoppedGracefully).
 [Client] Received: Profile(user_2) from worker #2
-  [System] Actor DbConnection-2<evt#4, 0> terminated (ForcefullyStopped(parentStopped)).
+  [System] Actor DbConnection-2<evt#5, 0> terminated (ForcefullyStopped(parentStopped)).
   [System] Actor DbConnection<NIL, 0> terminated (ForcefullyStopped(manual)).
 ```
 
@@ -2761,6 +2720,7 @@ Future<void> _runScenario({
 Future<void> main() async {
   // Step 1: Run over pure-Dart InMemoryTransport (no OS ports required)
   final virtualNet = InMemoryNetwork();
+
   await _runScenario(
     label: 'Step 1: InMemoryTransport',
     serverTransport: InMemoryTransport(network: virtualNet),
@@ -2786,30 +2746,34 @@ Output:
 
 ```txt
 === Step 1: InMemoryTransport ===
-[Server] [System] Actor InboundReplyBridge#_reply_1<NIL, 1> terminated (StoppedGracefully).
-[Client] [System] Actor RemoteReplyBridge#_reply_1<NIL, 2> terminated (StoppedGracefully).
-[Client] [System] Actor AskTemp_remote(greeter@inmem://greeter-host:40001)<NIL, 1> terminated (StoppedGracefully).
+[Server] [System] Actor InboundReplyBridge#_reply_1<NIL, 2> terminated (StoppedGracefully).
+[Client] [System] Actor RemoteReplyBridge#_reply_1<NIL, 3> terminated (StoppedGracefully).
+[Client] [System] Actor AskTemp_remote(greeter@inmem://greeter-host:40001)<NIL, 2> terminated (StoppedGracefully).
 Remote reply: Hello, Alice! (from inmem://greeter-host:40001)
-[Client] [System] Actor AskTemp_remote(greeter@inmem://greeter-host:40001)<NIL, 3> terminated (ForcefullyStopped(idleTimeout)).
-Remote request timed out: TimeoutException: Actor remote(greeter@inmem://greeter-host:40001)<NIL, 0> did not respond within 0:00:00.200000
-[Client] [System] Actor remote(greeter@inmem://greeter-host:40001)<NIL, 0> terminated (ForcefullyStopped(manual)).
-[Client] [System] Actor RemoteReplyBridge#_reply_2<NIL, 4> terminated (ForcefullyStopped(manual)).
-[Server] [System] Actor InboundReplyBridge#_reply_2<NIL, 2> terminated (ForcefullyStopped(manual)).
-[Server] [System] Actor Greeter<NIL, 0> terminated (ForcefullyStopped(manual)).
+[Client] [System] Actor AskTemp_remote(greeter@inmem://greeter-host:40001)<NIL, 4> terminated (ForcefullyStopped(idleTimeout)).
+Remote request timed out: TimeoutException: Actor remote(greeter@inmem://greeter-host:40001)<NIL, 1> did not respond within 0:00:00.200000
+[Client] [System] Actor remote(greeter@inmem://greeter-host:40001)<NIL, 1> terminated (ForcefullyStopped(manual)).
+[Client] [System] Actor RemoteReplyBridge#_reply_2<NIL, 5> terminated (ForcefullyStopped(manual)).
+[Client] [System] Actor ActorNodeCoordinator<NIL, 0> terminated (ForcefullyStopped(manual)).
+[Server] [System] Actor InboundReplyBridge#_reply_2<NIL, 3> terminated (ForcefullyStopped(manual)).
+[Server] [System] Actor ActorNodeCoordinator<NIL, 0> terminated (ForcefullyStopped(manual)).
+[Server] [System] Actor Greeter<NIL, 1> terminated (ForcefullyStopped(manual)).
 
 === Step 2: WebSocketTransport ===
-[Client] [DeadLetter] _LocalReplyTerminated for RemoteReplyBridge#_reply_2<NIL, 4> dropped (reason: actor stopped).
-[Server] [System] Actor InboundReplyBridge#_reply_1<NIL, 1> terminated (StoppedGracefully).
-[Client] [System] Actor RemoteReplyBridge#_reply_1<NIL, 2> terminated (StoppedGracefully).
-[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:37613)<NIL, 1> terminated (StoppedGracefully).
-Remote reply: Hello, Alice! (from 127.0.0.1:37613)
-[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:37613)<NIL, 3> terminated (ForcefullyStopped(idleTimeout)).
-Remote request timed out: TimeoutException: Actor remote(greeter@ws://127.0.0.1:37613)<NIL, 0> did not respond within 0:00:00.200000
-[Client] [System] Actor remote(greeter@ws://127.0.0.1:37613)<NIL, 0> terminated (ForcefullyStopped(manual)).
-[Client] [System] Actor RemoteReplyBridge#_reply_2<NIL, 4> terminated (ForcefullyStopped(manual)).
-[Server] [System] Actor InboundReplyBridge#_reply_2<NIL, 2> terminated (ForcefullyStopped(manual)).
-[Client] [DeadLetter] _LocalReplyTerminated for RemoteReplyBridge#_reply_2<NIL, 4> dropped (reason: actor stopped).
-[Server] [System] Actor Greeter<NIL, 0> terminated (ForcefullyStopped(manual)).
+[Client] [DeadLetter] _LocalReplyTerminated for RemoteReplyBridge#_reply_2<NIL, 5> dropped (reason: actor stopped).
+[Server] [System] Actor InboundReplyBridge#_reply_1<NIL, 2> terminated (StoppedGracefully).
+[Client] [System] Actor RemoteReplyBridge#_reply_1<NIL, 3> terminated (StoppedGracefully).
+[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:34983)<NIL, 2> terminated (StoppedGracefully).
+Remote reply: Hello, Alice! (from 127.0.0.1:34983)
+[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:34983)<NIL, 4> terminated (ForcefullyStopped(idleTimeout)).
+Remote request timed out: TimeoutException: Actor remote(greeter@ws://127.0.0.1:34983)<NIL, 1> did not respond within 0:00:00.200000
+[Client] [System] Actor remote(greeter@ws://127.0.0.1:34983)<NIL, 1> terminated (ForcefullyStopped(manual)).
+[Client] [System] Actor RemoteReplyBridge#_reply_2<NIL, 5> terminated (ForcefullyStopped(manual)).
+[Client] [System] Actor ActorNodeCoordinator<NIL, 0> terminated (ForcefullyStopped(manual)).
+[Server] [System] Actor InboundReplyBridge#_reply_2<NIL, 3> terminated (ForcefullyStopped(manual)).
+[Server] [System] Actor ActorNodeCoordinator<NIL, 0> terminated (ForcefullyStopped(manual)).
+[Client] [DeadLetter] _LocalReplyTerminated for RemoteReplyBridge#_reply_2<NIL, 5> dropped (reason: actor stopped).
+[Server] [System] Actor Greeter<NIL, 1> terminated (ForcefullyStopped(manual)).
 ```
 
 ### Reactive State & Selectors (`spawnStateful` & `selectState`)

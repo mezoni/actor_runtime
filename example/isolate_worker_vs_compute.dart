@@ -52,20 +52,9 @@ Future<void> _runComputeExample() async {
 Future<void> _runWorkerFacadeExample(ActorSystem system) async {
   print('--- 2. IsolateWorker (Hard Stop via AbortSignal) ---');
 
-  final worker = system.spawnIsolateWorker<int, String>(
-    'SteppedIsolateWorker',
-    _steppedComputation,
-  );
-
   final abortController = AbortController();
   final startedAt = DateTime.now();
   final done = Completer<void>();
-
-  abortController.signal.listen((e) {
-    final elapsed = DateTime.now().difference(startedAt).inMilliseconds;
-    print('[Main Thread] Aborted ($e) at ${elapsed}ms -> stopping worker');
-    worker.stop();
-  });
 
   final abortTimer = Timer(const Duration(milliseconds: 1000), () {
     final elapsed = DateTime.now().difference(startedAt).inMilliseconds;
@@ -73,8 +62,10 @@ Future<void> _runWorkerFacadeExample(ActorSystem system) async {
     abortController.abort();
   });
 
-  worker.execute(
+  final worker = system.spawnIsolateWorker<int, String>(
+    'SteppedIsolateWorker',
     5,
+    _steppedComputation,
     timeout: const Duration(seconds: 5),
     onDone: (result) {
       abortTimer.cancel();
@@ -87,6 +78,12 @@ Future<void> _runWorkerFacadeExample(ActorSystem system) async {
       if (!done.isCompleted) done.complete();
     },
   );
+
+  abortController.signal.listen((e) {
+    final elapsed = DateTime.now().difference(startedAt).inMilliseconds;
+    print('[Main Thread] Aborted ($e) at ${elapsed}ms -> stopping worker');
+    worker.stop();
+  });
 
   await done.future;
 

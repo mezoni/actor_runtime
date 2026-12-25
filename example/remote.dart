@@ -148,6 +148,7 @@ Future<void> _runScenario({
 Future<void> main() async {
   // Step 1: Run over pure-Dart InMemoryTransport (no OS ports required)
   final virtualNet = InMemoryNetwork();
+
   await _runScenario(
     label: 'Step 1: InMemoryTransport',
     serverTransport: InMemoryTransport(network: virtualNet),

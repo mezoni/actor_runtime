@@ -151,6 +151,49 @@ void main() {
         expect(system.activeActors, isNot(contains(workerRef)));
       },
     );
+
+    test(
+      'propagates graceful self-stop from isolate to host proxy actor without crashing',
+      () async {
+        final workerRef = system.spawnInIsolate<_CounterMsg>(
+          'SelfStoppingIsolate',
+          _counterActor,
+        );
+
+        final terminatedFuture = _watchUntilTerminated(system, workerRef);
+        system.send(workerRef, _StopSelf());
+
+        final reason = await terminatedFuture;
+        expect(reason, isNot(isA<Crashed>()));
+        expect(system.activeActors, isNot(contains(workerRef)));
+      },
+    );
+
+    test(
+      'cleans up temporary reply port safely if caller stops before worker replies',
+      () async {
+        final workerRef = system.spawnInIsolate<_CounterMsg>(
+          'CallerStopIsolate',
+          _counterActor,
+        );
+
+        final shortLivedCaller = system.spawn<int>(
+          'ShortLivedCaller',
+          (_) => Behavior.same(),
+        );
+
+        system.send(workerRef, _GetTotal(shortLivedCaller));
+        system.stop(shortLivedCaller);
+
+        // Subsequent requests on the same isolate continue working normally
+        final reply = await system.askAsync<_CounterMsg, int>(
+          workerRef,
+          _GetTotal.new,
+          timeout: const Duration(seconds: 5),
+        );
+        expect(reply, 0);
+      },
+    );
   });
 
   group('spawnInIsolate error & exit handling', () {
