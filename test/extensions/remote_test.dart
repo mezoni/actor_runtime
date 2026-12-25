@@ -241,7 +241,6 @@ void main() {
       final remoteBlackhole = clientNode.remoteRef<_EchoReq, String>(
         'ws://${InternetAddress.loopbackIPv4.address}:$port',
         'blackhole',
-        replyTimeout: const Duration(seconds: 5),
       );
 
       final pendingAsk = clientSystem.askAsync<_EchoReq, String>(

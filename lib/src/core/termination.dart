@@ -10,7 +10,7 @@ final class ActorTerminated<Msg> {
   final TerminationReason reason;
 
   /// Creates a termination signal for [ref] with the given [reason].
-  const ActorTerminated(this.ref, this.reason);
+  ActorTerminated(this.ref, this.reason);
 
   @override
   String toString() {
@@ -29,7 +29,7 @@ final class Crashed extends TerminationReason {
 
   /// Creates a crash termination reason with the captured [error] and
   /// [stackTrace].
-  const Crashed(this.error, this.stackTrace);
+  Crashed(this.error, this.stackTrace);
 
   @override
   String toString() {

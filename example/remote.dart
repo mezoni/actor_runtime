@@ -9,6 +9,18 @@ sealed class GreeterMsg implements RequestMessage<GreeterMsg> {
   const GreeterMsg();
 }
 
+final class _DelayedReply extends GreeterMsg {
+  final String text;
+  @override
+  final ActorRef<String> replyTo;
+
+  const _DelayedReply(this.text, this.replyTo);
+
+  @override
+  _DelayedReply withReplyTo(ActorRef<Object?> newReplyTo) =>
+      _DelayedReply(text, newReplyTo.castTo());
+}
+
 final class Greet extends GreeterMsg {
   final String name;
 
@@ -52,7 +64,14 @@ Future<void> main() async {
     return Behavior((msg) {
       switch (msg) {
         case Greet(:final name, :final replyTo):
-          ctx.send(replyTo, 'Hello, $name! (from port $port)');
+          ctx.scheduleSelf(
+            _DelayedReply('Hello, $name! (from port $port)', replyTo),
+            const Duration(seconds: 2),
+          );
+          return Behavior.same();
+
+        case _DelayedReply(:final text, :final replyTo):
+          ctx.send(replyTo, text);
           return Behavior.same();
       }
     });
@@ -75,7 +94,19 @@ Future<void> main() async {
   );
   print('Remote reply: $reply');
 
-  // 5. Clean shutdown
+  // 5. Send a request with an explicit timeout and handle TimeoutException
+  try {
+    final timedReply = await clientSystem.askAsync<GreeterMsg, String>(
+      remoteGreeter,
+      (replyTo) => Greet('Bob', replyTo),
+      timeout: const Duration(seconds: 1),
+    );
+    print('Remote reply: $timedReply');
+  } on TimeoutException catch (e) {
+    print('Remote request timed out: $e');
+  }
+
+  // 6. Clean shutdown
   await clientNode.close();
   await serverNode.close();
   clientSystem.terminateAll();

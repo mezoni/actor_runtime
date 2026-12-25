@@ -2,32 +2,46 @@ import 'dart:async';
 
 import '../actors.dart';
 
-/// Single step in a Saga, pairing a forward [action] with an optional
-/// rollback [compensate] handler.
-final class SagaStep<TContext> {
-  final String name;
-  final Future<TContext> Function(ActorContext<Object?> ctx, TContext data)
-      action;
-  final Future<void> Function(ActorContext<Object?> ctx, TContext data)?
-      compensate;
+/// Creates a short-lived coordinator [Behavior] executing [steps] sequentially
+/// with actor-driven reverse-order compensation upon failure.
+///
+/// Invokes [onResult] right before the coordinator stops.
+Behavior<Object?> createSagaBehavior<TContext>(
+  ActorContext<Object?> ctx, {
+  required TContext initialData,
+  required List<SagaStep<TContext>> steps,
+  required void Function(SagaResult<TContext> result) onResult,
+}) {
+  final machine = _SagaMachine<TContext>(
+    ctx,
+    initialData: initialData,
+    steps: List<SagaStep<TContext>>.unmodifiable(steps),
+    onResult: onResult,
+  );
 
-  const SagaStep({
-    required this.name,
-    required this.action,
-    this.compensate,
-  });
-}
+  ctx.send(ctx.self, const _StartSaga());
+  return Behavior<Object?>(
+    (msg) {
+      if (msg is _StartSaga) {
+        return machine.start();
+      }
 
-/// Outcome returned when a Saga finishes execution.
-sealed class SagaResult<TContext> {
-  const SagaResult();
-}
+      if (msg is _StepSucceeded<TContext>) {
+        return machine.onStepSucceeded(msg);
+      }
 
-/// All steps completed successfully with final [data].
-final class SagaCompleted<TContext> extends SagaResult<TContext> {
-  final TContext data;
+      if (msg is _StepFailed) {
+        return machine.onStepFailed(msg);
+      }
 
-  const SagaCompleted(this.data);
+      if (msg is _StepCompensated) {
+        return machine.onStepCompensated(msg);
+      }
+
+      return Behavior.unhandled();
+    },
+    onStop: machine.dispose,
+  );
 }
 
 /// Step [failedStep] failed with [error], and previously completed steps were
@@ -50,81 +64,58 @@ final class SagaCompensated<TContext> extends SagaResult<TContext> {
   });
 }
 
-final class _StartSaga {
-  const _StartSaga();
+/// All steps completed successfully with final [data].
+final class SagaCompleted<TContext> extends SagaResult<TContext> {
+  final TContext data;
+
+  SagaCompleted(this.data);
 }
 
-final class _StepSucceeded<TContext> {
-  final int stepIndex;
-  final TContext nextData;
-
-  const _StepSucceeded(this.stepIndex, this.nextData);
+/// Outcome returned when a Saga finishes execution.
+sealed class SagaResult<TContext> {
+  const SagaResult();
 }
 
-final class _StepFailed {
-  final int stepIndex;
-  final Object error;
-  final StackTrace stackTrace;
+/// Single step in a Saga, pairing a forward [action] with an optional
+/// rollback [compensate] handler.
+final class SagaStep<TContext> {
+  /// Human-readable identifier of this step used for logging, diagnostics,
+  /// and failure reporting.
+  final String name;
 
-  const _StepFailed(this.stepIndex, this.error, this.stackTrace);
-}
+  /// Forward operation executed during saga progression.
+  ///
+  /// Receives the saga actor's [ctx] and current accumulated [data], returning
+  /// the updated context for subsequent steps. Throwing or returning a failed
+  /// [Future] triggers compensation of previously completed steps in reverse
+  /// order.
+  final Future<TContext> Function(ActorContext<Object?> ctx, TContext data)
+      action;
 
-final class _StepCompensated {
-  final String stepName;
-  final Object? error;
+  /// Optional rollback operation invoked when this or a later step fails.
+  ///
+  /// Receives the saga actor's [ctx] and the [data] state produced when this
+  /// step completed, undoing the side effects performed by [action].
+  final Future<void> Function(ActorContext<Object?> ctx, TContext data)?
+      compensate;
 
-  const _StepCompensated(this.stepName, {this.error});
-}
-
-/// Creates a short-lived coordinator [Behavior] executing [steps] sequentially
-/// with actor-driven reverse-order compensation upon failure.
-///
-/// Invokes [onResult] right before the coordinator stops.
-Behavior<Object?> createSagaBehavior<TContext>(
-  ActorContext<Object?> ctx, {
-  required TContext initialData,
-  required List<SagaStep<TContext>> steps,
-  required void Function(SagaResult<TContext> result) onResult,
-}) {
-  final machine = _SagaMachine<TContext>(
-    ctx,
-    initialData: initialData,
-    steps: List<SagaStep<TContext>>.unmodifiable(steps),
-    onResult: onResult,
-  );
-
-  ctx.send(ctx.self, const _StartSaga());
-
-  return Behavior<Object?>(
-    (msg) {
-      if (msg is _StartSaga) {
-        return machine.start();
-      }
-      if (msg is _StepSucceeded<TContext>) {
-        return machine.onStepSucceeded(msg);
-      }
-      if (msg is _StepFailed) {
-        return machine.onStepFailed(msg);
-      }
-      if (msg is _StepCompensated) {
-        return machine.onStepCompensated(msg);
-      }
-      return Behavior.unhandled();
-    },
-    onStop: machine.dispose,
-  );
+  /// Creates a [SagaStep] with a descriptive [name], a required forward
+  /// [action], and an optional rollback [compensate] callback.
+  SagaStep({
+    required this.name,
+    required this.action,
+    this.compensate,
+  });
 }
 
 final class _SagaMachine<TContext> {
   final ActorContext<Object?> ctx;
   final List<SagaStep<TContext>> steps;
   final void Function(SagaResult<TContext> result) onResult;
-
   TContext _currentData;
   final List<SagaStep<TContext>> _completedSteps = [];
   final List<String> _compensatedSteps = [];
   final Map<String, Object> _compensationErrors = {};
-
   String? _failedStepName;
   Object? _failureError;
   StackTrace? _failureStackTrace;
@@ -143,23 +134,26 @@ final class _SagaMachine<TContext> {
     _disposed = true;
   }
 
-  Behavior<Object?> start() {
-    return _launchStep(0);
-  }
-
-  Behavior<Object?> onStepSucceeded(_StepSucceeded<TContext> msg) {
+  Behavior<Object?> onStepCompensated(_StepCompensated msg) {
     if (_disposed) {
       return Behavior.stopped();
     }
-    _currentData = msg.nextData;
-    _completedSteps.add(steps[msg.stepIndex]);
-    return _launchStep(msg.stepIndex + 1);
+
+    if (msg.error != null) {
+      _compensationErrors[msg.stepName] = msg.error!;
+    } else {
+      _compensatedSteps.add(msg.stepName);
+    }
+
+    _compensationCursor++;
+    return _launchNextCompensation();
   }
 
   Behavior<Object?> onStepFailed(_StepFailed msg) {
     if (_disposed) {
       return Behavior.stopped();
     }
+
     final failedName = steps[msg.stepIndex].name;
     ctx.system.log(
       '[Saga] ${ctx.self} failed at step "$failedName": ${msg.error}',
@@ -176,18 +170,65 @@ final class _SagaMachine<TContext> {
     return _launchNextCompensation();
   }
 
-  Behavior<Object?> onStepCompensated(_StepCompensated msg) {
+  Behavior<Object?> onStepSucceeded(_StepSucceeded<TContext> msg) {
     if (_disposed) {
       return Behavior.stopped();
     }
-    if (msg.error != null) {
-      _compensationErrors[msg.stepName] = msg.error!;
-    } else {
-      _compensatedSteps.add(msg.stepName);
+
+    _currentData = msg.nextData;
+    _completedSteps.add(steps[msg.stepIndex]);
+    return _launchStep(msg.stepIndex + 1);
+  }
+
+  Behavior<Object?> start() {
+    return _launchStep(0);
+  }
+
+  Behavior<Object?> _launchNextCompensation() {
+    if (_compensationCursor >= _pendingCompensations.length) {
+      onResult(
+        SagaCompensated<TContext>(
+          failedStep: _failedStepName!,
+          error: _failureError!,
+          stackTrace: _failureStackTrace!,
+          lastData: _currentData,
+          compensatedSteps: List.unmodifiable(_compensatedSteps),
+          compensationErrors: Map.unmodifiable(_compensationErrors),
+        ),
+      );
+
+      return Behavior.stopped();
     }
 
-    _compensationCursor++;
-    return _launchNextCompensation();
+    final step = _pendingCompensations[_compensationCursor];
+    ctx.system.log('[Saga] ${ctx.self} compensating step "${step.name}"');
+    late final Future<void> future;
+    try {
+      future = step.compensate!(ctx, _currentData);
+    } catch (err) {
+      ctx.system.log(
+        '[SagaCompensationError] Step "${step.name}" rollback threw synchronously: $err',
+      );
+
+      ctx.send(ctx.self, _StepCompensated(step.name, error: err));
+      return Behavior.same();
+    }
+
+    ctx.pipeToSelf<void>(
+      future,
+      onSuccess: (_) {
+        return _StepCompensated(step.name);
+      },
+      onError: (err, _) {
+        ctx.system.log(
+          '[SagaCompensationError] Step "${step.name}" rollback failed: $err',
+        );
+
+        return _StepCompensated(step.name, error: err);
+      },
+    );
+
+    return Behavior.same();
   }
 
   Behavior<Object?> _launchStep(int index) {
@@ -211,53 +252,42 @@ final class _SagaMachine<TContext> {
 
     ctx.pipeToSelf<TContext>(
       future,
-      onSuccess: (nextData) => _StepSucceeded<TContext>(index, nextData),
-      onError: (err, st) => _StepFailed(index, err, st),
-    );
-    return Behavior.same();
-  }
-
-  Behavior<Object?> _launchNextCompensation() {
-    if (_compensationCursor >= _pendingCompensations.length) {
-      onResult(
-        SagaCompensated<TContext>(
-          failedStep: _failedStepName!,
-          error: _failureError!,
-          stackTrace: _failureStackTrace!,
-          lastData: _currentData,
-          compensatedSteps: List.unmodifiable(_compensatedSteps),
-          compensationErrors: Map.unmodifiable(_compensationErrors),
-        ),
-      );
-      return Behavior.stopped();
-    }
-
-    final step = _pendingCompensations[_compensationCursor];
-    ctx.system.log('[Saga] ${ctx.self} compensating step "${step.name}"');
-
-    late final Future<void> future;
-    try {
-      future = step.compensate!(ctx, _currentData);
-    } catch (err) {
-      ctx.system.log(
-        '[SagaCompensationError] Step "${step.name}" rollback threw synchronously: $err',
-      );
-      ctx.send(ctx.self, _StepCompensated(step.name, error: err));
-      return Behavior.same();
-    }
-
-    ctx.pipeToSelf<void>(
-      future,
-      onSuccess: (_) => _StepCompensated(step.name),
-      onError: (err, _) {
-        ctx.system.log(
-          '[SagaCompensationError] Step "${step.name}" rollback failed: $err',
-        );
-        return _StepCompensated(step.name, error: err);
+      onSuccess: (nextData) {
+        return _StepSucceeded<TContext>(index, nextData);
+      },
+      onError: (err, st) {
+        return _StepFailed(index, err, st);
       },
     );
+
     return Behavior.same();
   }
+}
+
+final class _StartSaga {
+  const _StartSaga();
+}
+
+final class _StepCompensated {
+  final String stepName;
+  final Object? error;
+
+  _StepCompensated(this.stepName, {this.error});
+}
+
+final class _StepFailed {
+  final int stepIndex;
+  final Object error;
+  final StackTrace stackTrace;
+
+  _StepFailed(this.stepIndex, this.error, this.stackTrace);
+}
+
+final class _StepSucceeded<TContext> {
+  final int stepIndex;
+  final TContext nextData;
+
+  _StepSucceeded(this.stepIndex, this.nextData);
 }
 
 /// Ergonomic extension on [ActorContext] to spawn a child Saga from inside
@@ -274,14 +304,16 @@ extension ActorSagaContextExtension<ParentMsg> on ActorContext<ParentMsg> {
     final parent = self;
     return spawn<Object?>(
       name,
-      (ctx) => createSagaBehavior<TContext>(
-        ctx,
-        initialData: initialData,
-        steps: steps,
-        onResult: (result) {
-          ctx.send(parent, onResult(result));
-        },
-      ),
+      (ctx) {
+        return createSagaBehavior<TContext>(
+          ctx,
+          initialData: initialData,
+          steps: steps,
+          onResult: (result) {
+            ctx.send(parent, onResult(result));
+          },
+        );
+      },
     );
   }
 }
@@ -299,16 +331,18 @@ extension ActorSagaSystemExtension on ActorSystem {
 
     final sagaActor = spawn<Object?>(
       name,
-      (ctx) => createSagaBehavior<TContext>(
-        ctx,
-        initialData: initialData,
-        steps: steps,
-        onResult: (result) {
-          if (!completer.isCompleted) {
-            completer.complete(result);
-          }
-        },
-      ),
+      (ctx) {
+        return createSagaBehavior<TContext>(
+          ctx,
+          initialData: initialData,
+          steps: steps,
+          onResult: (result) {
+            if (!completer.isCompleted) {
+              completer.complete(result);
+            }
+          },
+        );
+      },
     );
 
     onTerminated(sagaActor, (dead, reason) {
@@ -326,6 +360,7 @@ extension ActorSagaSystemExtension on ActorSystem {
           completer.completeError(
             TimeoutException('Saga $name timed out after $timeout'),
           );
+
           stop(sagaActor);
         }
       });

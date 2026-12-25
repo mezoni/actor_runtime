@@ -19,7 +19,9 @@ final class IsolateWorker<Req, Res> {
   }) {
     _system.request<_WorkerEnvelope<Req, Res>, _WorkerOutcome<Res>>(
       _ref,
-      (replyTo) => _WorkerEnvelope<Req, Res>(message, replyTo),
+      (replyTo) {
+        return _WorkerEnvelope<Req, Res>(message, replyTo);
+      },
       timeout: timeout,
       onDone: (outcome) {
         switch (outcome) {
@@ -34,7 +36,9 @@ final class IsolateWorker<Req, Res> {
   }
 
   /// Stops the worker actor and terminates its backing isolate.
-  void stop() => _system.stop(_ref);
+  void stop() {
+    _system.stop(_ref);
+  }
 }
 
 final class _WorkerEnvelope<Req, Res>
@@ -44,11 +48,19 @@ final class _WorkerEnvelope<Req, Res>
   @override
   final ActorRef<_WorkerOutcome<Res>> replyTo;
 
-  const _WorkerEnvelope(this.payload, this.replyTo);
+  _WorkerEnvelope(this.payload, this.replyTo);
 
   @override
-  _WorkerEnvelope<Req, Res> withReplyTo(ActorRef<Object?> replyTo) =>
-      _WorkerEnvelope<Req, Res>(payload, replyTo.castTo());
+  _WorkerEnvelope<Req, Res> withReplyTo(ActorRef<Object?> replyTo) {
+    return _WorkerEnvelope<Req, Res>(payload, replyTo.castTo());
+  }
+}
+
+final class _WorkerFailure<T> extends _WorkerOutcome<T> {
+  final Object error;
+  final StackTrace stackTrace;
+
+  _WorkerFailure(this.error, this.stackTrace);
 }
 
 sealed class _WorkerOutcome<T> {
@@ -57,13 +69,8 @@ sealed class _WorkerOutcome<T> {
 
 final class _WorkerSuccess<T> extends _WorkerOutcome<T> {
   final T value;
-  const _WorkerSuccess(this.value);
-}
 
-final class _WorkerFailure<T> extends _WorkerOutcome<T> {
-  final Object error;
-  final StackTrace stackTrace;
-  const _WorkerFailure(this.error, this.stackTrace);
+  const _WorkerSuccess(this.value);
 }
 
 extension IsolateWorkerExtension on ActorSystem {
@@ -75,15 +82,18 @@ extension IsolateWorkerExtension on ActorSystem {
   ) {
     final ref = spawnInIsolate<_WorkerEnvelope<Req, Res>>(
       name,
-      (ctx) => Behavior<_WorkerEnvelope<Req, Res>>((msg) {
-        try {
-          final value = handler(msg.payload);
-          ctx.send(msg.replyTo, _WorkerSuccess<Res>(value));
-        } catch (error, stackTrace) {
-          ctx.send(msg.replyTo, _WorkerFailure<Res>(error, stackTrace));
-        }
-        return Behavior.same();
-      }),
+      (ctx) {
+        return Behavior<_WorkerEnvelope<Req, Res>>((msg) {
+          try {
+            final value = handler(msg.payload);
+            ctx.send(msg.replyTo, _WorkerSuccess<Res>(value));
+          } catch (error, stackTrace) {
+            ctx.send(msg.replyTo, _WorkerFailure<Res>(error, stackTrace));
+          }
+
+          return Behavior.same();
+        });
+      },
     );
 
     return IsolateWorker._(this, ref);

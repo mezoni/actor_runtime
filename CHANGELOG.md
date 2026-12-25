@@ -28,6 +28,11 @@
 - **Reactive Stateful Actors (`spawnStateful`, `selectState`, & `toSelectedStream`):** Added Bloc/StateNotifier-style reactive actor behaviors (`ActorSystem.spawnStateful`, `ActorContext.spawnStateful`, and `createStatefulBehavior`) with deduplicated state emissions (`emitOnlyOnChange`), initial snapshot replay (`replayCurrent`), derived slice selectors (`selectState` and `toSelectedStream`), lazy `toStateStream` adapters, independent observer subscription entries, and immediate completion when subscribing to terminated actors.
 - **Stateful Actor Example & Tests (`example/stateful_actor.dart` & `test/extensions/stateful_actor_test.dart`):** Added a UI slice-selection example and unit tests covering state deduplication, re-entrant unsubscription inside `onData`, duplicate observer isolation, late subscription cleanup, and child lifecycle propagation.
 
+### Fixed
+
+- **Silent Hang in ActorNode.remoteRef Reply Bridges**: Removed the duplicate replyTimeout timer from RemoteReplyBridge and bound its lifecycle directly to the local replyTo actor via DeathWatch (ctx.watch). Previously, if the bridge expired before askAsync timed out (or during debugger pauses), it stopped silently without notifying the caller, causing askAsync to hang indefinitely instead of throwing a TimeoutException
+- **Clarified Dead-Letter Log Format**: Updated dead-letter log output to include an explicit reason: prefix (dropped (reason: actor stopped)) for better readability and log parsing.
+
 ## 0.1.3 (2026-12-24)
 
 ### Added

@@ -73,7 +73,7 @@ Under the hood, an actor's runtime state, mailbox, behavior stack, and hierarchy
 To ensure deterministic observability and debugging across asynchronous boundaries, message delivery is modeled as a causal arrival event `<T, M, A, P>` based on **Clinger's Actor Event Diagram**:
 
 ```dart
-const ActorEvent({
+ActorEvent({
   required this.id,
   required this.target,      // T: Target actor receiving the message
   required this.message,     // M: Immutable message payload
@@ -548,7 +548,6 @@ Future<void> main() async {
     switch (state) {
       case SessionState.connected:
         fsm.send(Disconnect());
-        break;
 
       case SessionState.disconnected:
         step++;
@@ -561,7 +560,6 @@ Future<void> main() async {
             finished.complete();
           }
         }
-        break;
 
       default:
         break;
@@ -647,7 +645,6 @@ final class SessionStateMachine
           endpoint: 'sign-in',
           userName: message.name,
         );
-        break;
 
       case SignUp():
         if (state.value != SessionState.disconnected) {
@@ -658,7 +655,6 @@ final class SessionStateMachine
           endpoint: 'sign-up',
           userName: message.name,
         );
-        break;
 
       case Cancel():
         if (!_isAuthenticating) {
@@ -666,7 +662,6 @@ final class SessionStateMachine
         }
         _data._error = 'Canceled while $_currentOperation.';
         switchState(SessionState.disconnected);
-        break;
 
       case Disconnect():
         if (state.value != SessionState.connected) {
@@ -675,16 +670,14 @@ final class SessionStateMachine
         _data._userId = null;
         _data._error = null;
         switchState(SessionState.disconnected);
-        break;
 
       case _AuthSucceeded():
         if (!_isAuthenticating) {
           return Behavior.unhandled();
         }
         _data._userId = message.userId;
-        _data._error = null; // Очищаем старую ошибку при успешном входе!
+        _data._error = null;
         switchState(SessionState.connected);
-        break;
 
       case _AuthFailed():
         if (!_isAuthenticating) {
@@ -692,7 +685,6 @@ final class SessionStateMachine
         }
         _data._error = 'Error while $_currentOperation: ${message.reason}';
         switchState(SessionState.disconnected);
-        break;
     }
 
     return Behavior.same();
@@ -792,7 +784,6 @@ Future<void> main() async {
     switch (state) {
       case SessionState.connected:
         fsm.send(Disconnect());
-        break;
 
       case SessionState.disconnected:
         step++;
@@ -805,7 +796,6 @@ Future<void> main() async {
             finished.complete();
           }
         }
-        break;
 
       default:
         break;
@@ -915,8 +905,6 @@ final class SessionStateMachine
           userName: message.name,
         );
 
-        break;
-
       case SignUp():
         if (state.value != SessionState.disconnected) {
           return Behavior.unhandled();
@@ -928,8 +916,6 @@ final class SessionStateMachine
           userName: message.name,
         );
 
-        break;
-
       case Cancel():
         if (!_isAuthenticating) {
           return Behavior.unhandled();
@@ -937,7 +923,6 @@ final class SessionStateMachine
 
         _data._error = 'Canceled while $_currentOperation.';
         switchState(SessionState.disconnected);
-        break;
 
       case Disconnect():
         if (state.value != SessionState.connected) {
@@ -947,7 +932,6 @@ final class SessionStateMachine
         _data._userId = null;
         _data._error = null;
         switchState(SessionState.disconnected);
-        break;
 
       case _AuthSucceeded():
         if (!_isAuthenticating) {
@@ -957,7 +941,6 @@ final class SessionStateMachine
         _data._userId = message.userId;
         _data._error = null;
         switchState(SessionState.connected);
-        break;
 
       case _AuthFailed():
         if (!_isAuthenticating) {
@@ -966,7 +949,6 @@ final class SessionStateMachine
 
         _data._error = 'Error while $_currentOperation: ${message.reason}';
         switchState(SessionState.disconnected);
-        break;
     }
 
     return Behavior.same();
@@ -1151,37 +1133,8 @@ Output:
 
 ```txt
 --- Full Actor Bridge (spawnInIsolate + request) ---
-[Main Thread] Heartbeat #1 (UI responsive)
 [Main Thread] Heartbeat #2 (UI responsive)
-[Main Thread] Heartbeat #3 (UI responsive)
-[Main Thread] Heartbeat #4 (UI responsive)
-[Main Thread] Heartbeat #5 (UI responsive)
-[Main Thread] Heartbeat #6 (UI responsive)
-[Main Thread] Heartbeat #7 (UI responsive)
-[Main Thread] Heartbeat #8 (UI responsive)
-[Main Thread] Heartbeat #9 (UI responsive)
-[Main Thread] Heartbeat #10 (UI responsive)
-[Main Thread] Heartbeat #11 (UI responsive)
-[Main Thread] Heartbeat #12 (UI responsive)
-[Main Thread] Heartbeat #13 (UI responsive)
-[Main Thread] Heartbeat #14 (UI responsive)
-[Main Thread] Heartbeat #15 (UI responsive)
-[Main Thread] Heartbeat #16 (UI responsive)
-[Main Thread] Heartbeat #17 (UI responsive)
-[Main Thread] Heartbeat #18 (UI responsive)
-[Main Thread] Heartbeat #19 (UI responsive)
-[Main Thread] Heartbeat #20 (UI responsive)
-[Main Thread] Heartbeat #21 (UI responsive)
-[Main Thread] Heartbeat #22 (UI responsive)
-[Main Thread] Heartbeat #23 (UI responsive)
-[Main Thread] Heartbeat #24 (UI responsive)
-[Main Thread] Heartbeat #25 (UI responsive)
 [Main Thread] Heartbeat #26 (UI responsive)
-[Main Thread] Heartbeat #27 (UI responsive)
-[Main Thread] Heartbeat #28 (UI responsive)
-[Main Thread] Heartbeat #29 (UI responsive)
-[Main Thread] Heartbeat #30 (UI responsive)
-[Main Thread] Heartbeat #31 (UI responsive)
 [Main Thread] Actor result: 216816 primes found.
   [System] Actor AskTemp_MathIsolateActor<NIL, 1> terminated (StoppedGracefully).
   [System] Actor MathIsolateActor<NIL, 0> terminated (ForcefullyStopped(manual)).
@@ -1191,29 +1144,7 @@ Output:
 [Main Thread] Heartbeat #2 (UI responsive)
 [Main Thread] Heartbeat #3 (UI responsive)
 [Main Thread] Heartbeat #4 (UI responsive)
-[Main Thread] Heartbeat #5 (UI responsive)
-[Main Thread] Heartbeat #6 (UI responsive)
-[Main Thread] Heartbeat #7 (UI responsive)
-[Main Thread] Heartbeat #8 (UI responsive)
-[Main Thread] Heartbeat #9 (UI responsive)
-[Main Thread] Heartbeat #10 (UI responsive)
-[Main Thread] Heartbeat #11 (UI responsive)
-[Main Thread] Heartbeat #12 (UI responsive)
-[Main Thread] Heartbeat #13 (UI responsive)
-[Main Thread] Heartbeat #14 (UI responsive)
-[Main Thread] Heartbeat #15 (UI responsive)
-[Main Thread] Heartbeat #16 (UI responsive)
-[Main Thread] Heartbeat #17 (UI responsive)
-[Main Thread] Heartbeat #18 (UI responsive)
-[Main Thread] Heartbeat #19 (UI responsive)
-[Main Thread] Heartbeat #20 (UI responsive)
-[Main Thread] Heartbeat #21 (UI responsive)
-[Main Thread] Heartbeat #22 (UI responsive)
-[Main Thread] Heartbeat #23 (UI responsive)
-[Main Thread] Heartbeat #24 (UI responsive)
-[Main Thread] Heartbeat #25 (UI responsive)
 [Main Thread] Heartbeat #26 (UI responsive)
-[Main Thread] Heartbeat #27 (UI responsive)
 [Main Thread] Worker result: 216816 primes found.
   [System] Actor AskTemp_MathIsolateWorker<NIL, 3> terminated (StoppedGracefully).
   [System] Actor MathIsolateWorker<NIL, 2> terminated (ForcefullyStopped(manual)).
@@ -1398,18 +1329,8 @@ Output:
 
 ```txt
 [Main] 1. Sending ComputePrimeCount via system.request...
-[Main UI Thread] Heartbeat #3 (UI responsive)
-[Main UI Thread] Heartbeat #4 (UI responsive)
-[Main UI Thread] Heartbeat #5 (UI responsive)
-[Main UI Thread] Heartbeat #6 (UI responsive)
-[Main UI Thread] Heartbeat #7 (UI responsive)
-[Main UI Thread] Heartbeat #8 (UI responsive)
-[Main UI Thread] Heartbeat #9 (UI responsive)
-[Main UI Thread] Heartbeat #10 (UI responsive)
-[Main UI Thread] Heartbeat #11 (UI responsive)
-[Main UI Thread] Heartbeat #12 (UI responsive)
+[Main UI Thread] Heartbeat #1 (UI responsive)
 [Main UI Thread] Heartbeat #13 (UI responsive)
-[Main UI Thread] Heartbeat #14 (UI responsive)
 [Main]    -> Computed primes: 216816
   [System] Actor AskTemp_MathIsolateActor<NIL, 1> terminated (StoppedGracefully).
 [Main] 2. Sending same ComputePrimeCount via system.askAsync...
@@ -1536,9 +1457,9 @@ Output:
 --- 1. Isolate.run() / compute() (Unstoppable) ---
 [Isolate] step 1/5
 [Isolate] step 2/5
-[Main Thread] Triggering abort at 1005ms...
-[Main Thread] Aborted (AbortException) at 1008ms -> cannot stop Isolate.run()
 [Isolate] step 3/5
+[Main Thread] Triggering abort at 1223ms...
+[Main Thread] Aborted (AbortException) at 1242ms -> cannot stop Isolate.run()
 [Isolate] step 4/5
 [Isolate] step 5/5
 [Isolate] Done
@@ -1549,8 +1470,8 @@ Output:
 --- 2. IsolateWorker (Hard Stop via AbortSignal) ---
 [Isolate] step 1/5
 [Isolate] step 2/5
-[Main Thread] Triggering abort at 1003ms...
-[Main Thread] Aborted (AbortException) at 1003ms -> stopping worker
+[Main Thread] Triggering abort at 1002ms...
+[Main Thread] Aborted (AbortException) at 1002ms -> stopping worker
   [System] Actor SteppedIsolateWorker<NIL, 0> terminated (ForcefullyStopped(manual)).
 [Main Thread] Worker failed: Bad state: Target actor SteppedIsolateWorker<NIL, 0> terminated before replying (ForcefullyStopped(manual))
   [System] Actor AskTemp_SteppedIsolateWorker<NIL, 1> terminated (StoppedGracefully).
@@ -1841,13 +1762,13 @@ Future<void> main() async {
 Output:
 
 ```txt
-[System] Actor VipAlerts<NIL, 3> terminated (ForcefullyStopped(manual)).
 [AuditLog] Recorded event: UserLoggedIn
 [EmailService] Sending receipt for ORD-1 ($25.0)
 [AuditLog] Recorded event: OrderPaid
 [EmailService] Sending receipt for ORD-2 ($999.0)
 [AuditLog] Recorded event: OrderPaid
-[DeadLetter] OrderPaid for VipAlerts<NIL, 3> dropped (actor stopped).
+[VipAlerts] High-value order ORD-2!
+[System] Actor VipAlerts<NIL, 3> terminated (ForcefullyStopped(manual)).
 [EmailService] Sending receipt for ORD-3 ($5000.0)
 [AuditLog] Recorded event: OrderPaid
 [System] Actor EventBus<NIL, 0> terminated (ForcefullyStopped(manual)).
@@ -1934,7 +1855,7 @@ Output:
 --- Closing ProfileScreen ---
 [System] Actor ProfileScreen<NIL, 2> terminated (ForcefullyStopped(manual)).
 [Analytics] Tracked UserLoggedIn
-[DeadLetter] UserLoggedIn for ProfileScreen<NIL, 2> dropped (actor stopped).
+[DeadLetter] UserLoggedIn for ProfileScreen<NIL, 2> dropped (reason: actor stopped).
 [Analytics] Tracked CartUpdated
 [CartBadge] Badge count -> 3
 [Analytics] Tracked UserLoggedIn
@@ -2022,7 +1943,7 @@ Call failed: Bad state: Payment gateway 503 (attempt #1)
 [System] Actor AskTemp_PaymentGatewayBreaker<NIL, 2> terminated (StoppedGracefully).
 Call failed: Bad state: Payment gateway 503 (attempt #2)
 [System] Actor AskTemp_PaymentGatewayBreaker<NIL, 3> terminated (StoppedGracefully).
-Fast-failed: CircuitBreakerOpenException(PaymentGatewayBreaker is OPEN; retry after 0:00:00.297379)
+Fast-failed: CircuitBreakerOpenException(PaymentGatewayBreaker is OPEN; retry after 0:00:00.294798)
 [CircuitBreaker] PaymentGatewayBreaker<NIL, 0>: open -> halfOpen
 [StateChange] open -> halfOpen
 [CircuitBreaker] PaymentGatewayBreaker<NIL, 0>: halfOpen -> closed
@@ -2095,19 +2016,19 @@ Output:
 
 ```txt
 --- Wave 1: Burst of 5 ---
-[+ 87 ms] Dispatched: Wave 1 - Push #1
-[+ 90 ms] Dispatched: Wave 1 - Push #2
-[+185 ms] Dispatched: Wave 1 - Push #3
-[+186 ms] Dispatched: Wave 1 - Push #4
-[+287 ms] Dispatched: Wave 1 - Push #5
+[+ 53 ms] Dispatched: Wave 1 - Push #1
+[+ 56 ms] Dispatched: Wave 1 - Push #2
+[+157 ms] Dispatched: Wave 1 - Push #3
+[+157 ms] Dispatched: Wave 1 - Push #4
+[+255 ms] Dispatched: Wave 1 - Push #5
 
 --- Wave 2: After idle pause ---
-[+416 ms] Dispatched: Wave 2 - Push #1
-[+519 ms] Dispatched: Wave 2 - Push #2
-[+519 ms] Dispatched: Wave 2 - Push #3
+[+391 ms] Dispatched: Wave 2 - Push #1
+[+492 ms] Dispatched: Wave 2 - Push #2
+[+492 ms] Dispatched: Wave 2 - Push #3
   [System] Actor NotificationGateway<NIL, 0> terminated (ForcefullyStopped(manual)).
   [System] Actor NotificationRateLimiter<NIL, 1> terminated (ForcefullyStopped(manual)).
-  [DeadLetter] _TargetStopped for NotificationRateLimiter<NIL, 1> dropped (actor stopped).
+  [DeadLetter] _TargetStopped for NotificationRateLimiter<NIL, 1> dropped (reason: actor stopped).
 ```
 
 ### Supervision & Fault Tolerance (`spawnSupervised`)
@@ -2210,9 +2131,9 @@ Output:
 ```txt
 [DbWorker #1] Booted (healthy=false)
   [System] Actor DbConnection-1<NIL, 1> terminated (Crashed(Bad state: DB socket refused on attempt #1)).
+  [Supervisor] DbConnection<NIL, 0> scheduling restart #1 for DbConnection in 0:00:00.050000 (Bad state: DB socket refused on attempt #1)
   [System] Actor AskTemp_DbConnection<NIL, 2> terminated (ForcefullyStopped(idleTimeout)).
 [Client] Query user_1 timed out while DB crashed
-  [Supervisor] DbConnection<NIL, 0> scheduling restart #1 for DbConnection in 0:00:00.050000 (Bad state: DB socket refused on attempt #1)
 [DbWorker #2] Booted (healthy=true)
   [System] Actor AskTemp_DbConnection<NIL, 3> terminated (StoppedGracefully).
 [Client] Received: Profile(user_2) from worker #2
@@ -2340,8 +2261,8 @@ Output:
   [System] Actor AuditA<NIL, 4> terminated (ForcefullyStopped(manual)).
   [System] Actor AuditB<NIL, 5> terminated (ForcefullyStopped(manual)).
   [System] Actor AuditBroadcastGroup<NIL, 6> terminated (ForcefullyStopped(manual)).
-  [DeadLetter] ActorTerminated<TaskMsg> for AuditBroadcastGroup<NIL, 6> dropped (actor stopped).
-  [DeadLetter] ActorTerminated<TaskMsg> for AuditBroadcastGroup<NIL, 6> dropped (actor stopped).
+  [DeadLetter] ActorTerminated<TaskMsg> for AuditBroadcastGroup<NIL, 6> dropped (reason: actor stopped).
+  [DeadLetter] ActorTerminated<TaskMsg> for AuditBroadcastGroup<NIL, 6> dropped (reason: actor stopped).
 ```
 
 ### Event Sourcing & Persistence (`spawnEventSourced`)
@@ -2365,7 +2286,8 @@ sealed class AccountCmd implements RequestMessage<AccountCmd> {
 
 final class Deposit extends AccountCmd with NoReplyRequest {
   final int amount;
-  const Deposit(this.amount);
+
+  Deposit(this.amount);
 }
 
 final class Withdraw extends AccountCmd {
@@ -2374,7 +2296,7 @@ final class Withdraw extends AccountCmd {
   @override
   final ActorRef<String> replyTo;
 
-  const Withdraw(this.amount, this.replyTo);
+  Withdraw(this.amount, this.replyTo);
 
   @override
   Withdraw withReplyTo(ActorRef<Object?> replyTo) =>
@@ -2389,7 +2311,7 @@ final class GetBalance extends AccountCmd {
   @override
   final ActorRef<int> replyTo;
 
-  const GetBalance(this.replyTo);
+  GetBalance(this.replyTo);
 
   @override
   GetBalance withReplyTo(ActorRef<Object?> replyTo) =>
@@ -2420,7 +2342,8 @@ final class Withdrawn extends AccountEvent {
 
 final class AccountState {
   final int balance;
-  const AccountState(this.balance);
+
+  AccountState(this.balance);
 }
 
 Behavior<AccountCmd> createBankAccount(
@@ -2432,7 +2355,7 @@ Behavior<AccountCmd> createBankAccount(
     ctx,
     persistenceId: accountId,
     journal: journal,
-    emptyState: const AccountState(0),
+    emptyState: AccountState(0),
     snapshotEvery: 3,
     onRecoveryCompleted: (state) {
       print(
@@ -2655,6 +2578,18 @@ sealed class GreeterMsg implements RequestMessage<GreeterMsg> {
   const GreeterMsg();
 }
 
+final class _DelayedReply extends GreeterMsg {
+  final String text;
+  @override
+  final ActorRef<String> replyTo;
+
+  const _DelayedReply(this.text, this.replyTo);
+
+  @override
+  _DelayedReply withReplyTo(ActorRef<Object?> newReplyTo) =>
+      _DelayedReply(text, newReplyTo.castTo());
+}
+
 final class Greet extends GreeterMsg {
   final String name;
 
@@ -2698,7 +2633,14 @@ Future<void> main() async {
     return Behavior((msg) {
       switch (msg) {
         case Greet(:final name, :final replyTo):
-          ctx.send(replyTo, 'Hello, $name! (from port $port)');
+          ctx.scheduleSelf(
+            _DelayedReply('Hello, $name! (from port $port)', replyTo),
+            const Duration(seconds: 2),
+          );
+          return Behavior.same();
+
+        case _DelayedReply(:final text, :final replyTo):
+          ctx.send(replyTo, text);
           return Behavior.same();
       }
     });
@@ -2721,7 +2663,19 @@ Future<void> main() async {
   );
   print('Remote reply: $reply');
 
-  // 5. Clean shutdown
+  // 5. Send a request with an explicit timeout and handle TimeoutException
+  try {
+    final timedReply = await clientSystem.askAsync<GreeterMsg, String>(
+      remoteGreeter,
+      (replyTo) => Greet('Bob', replyTo),
+      timeout: const Duration(seconds: 1),
+    );
+    print('Remote reply: $timedReply');
+  } on TimeoutException catch (e) {
+    print('Remote request timed out: $e');
+  }
+
+  // 6. Clean shutdown
   await clientNode.close();
   await serverNode.close();
   clientSystem.terminateAll();
@@ -2734,9 +2688,14 @@ Output:
 ```txt
 [Server] [System] Actor InboundReplyBridge#_reply_1<NIL, 1> terminated (StoppedGracefully).
 [Client] [System] Actor RemoteReplyBridge#_reply_1<NIL, 2> terminated (StoppedGracefully).
-[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:46329)<NIL, 1> terminated (StoppedGracefully).
-Remote reply: Hello, Alice! (from port 46329)
-[Client] [System] Actor remote(greeter@ws://127.0.0.1:46329)<NIL, 0> terminated (ForcefullyStopped(manual)).
+[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:32939)<NIL, 1> terminated (StoppedGracefully).
+Remote reply: Hello, Alice! (from port 32939)
+[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:32939)<NIL, 3> terminated (ForcefullyStopped(idleTimeout)).
+Remote request timed out: TimeoutException: Actor remote(greeter@ws://127.0.0.1:32939)<NIL, 0> did not respond within 0:00:01.000000
+[Client] [System] Actor remote(greeter@ws://127.0.0.1:32939)<NIL, 0> terminated (ForcefullyStopped(manual)).
+[Client] [System] Actor RemoteReplyBridge#_reply_2<NIL, 4> terminated (ForcefullyStopped(manual)).
+[Server] [System] Actor InboundReplyBridge#_reply_2<NIL, 2> terminated (ForcefullyStopped(manual)).
+[Client] [DeadLetter] _LocalReplyTerminated for RemoteReplyBridge#_reply_2<NIL, 4> dropped (reason: actor stopped).
 [Server] [System] Actor Greeter<NIL, 0> terminated (ForcefullyStopped(manual)).
 ```
 

@@ -23,7 +23,7 @@ class ActorEvent {
 
   /// Creates an immutable causal [ActorEvent] record with `<T, M, A, P>`
   /// lineage coordinates.
-  const ActorEvent({
+  ActorEvent({
     required this.id,
     required this.target,
     required this.message,

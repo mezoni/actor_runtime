@@ -3,27 +3,6 @@ import 'dart:collection';
 
 import '../actors.dart';
 
-/// Policy applied when incoming messages arrive while the throttler's
-/// internal buffer is completely full.
-enum ThrottleOverflowPolicy {
-  /// Silently drops the newly arriving message and logs a warning.
-  dropNew,
-
-  /// Evicts the oldest buffered message to make room for the newest one.
-  dropOldest,
-
-  /// Throws a [StateError] (crashing the throttler for supervision).
-  throwError,
-}
-
-final class _RefillTick {
-  const _RefillTick();
-}
-
-final class _TargetStopped {
-  const _TargetStopped();
-}
-
 /// Creates a fixed-window rate-limiting proxy [Behavior] that forwards
 /// messages of type [Msg] to [target] at most [maxMessages] per [perDuration].
 ///
@@ -46,6 +25,7 @@ Behavior<Object?> createThrottlerBehavior<Msg>(
       'Must be greater than zero.',
     );
   }
+
   if (perDuration.isNegative || perDuration == Duration.zero) {
     throw ArgumentError.value(
       perDuration,
@@ -53,6 +33,7 @@ Behavior<Object?> createThrottlerBehavior<Msg>(
       'Must be a positive duration.',
     );
   }
+
   if (bufferCapacity <= 0) {
     throw ArgumentError.value(
       bufferCapacity,
@@ -72,7 +53,9 @@ Behavior<Object?> createThrottlerBehavior<Msg>(
 
   ctx.watch<Msg>(
     target: target,
-    onTerminated: (_) => const _TargetStopped(),
+    onTerminated: (_) {
+      return const _TargetStopped();
+    },
   );
 
   return Behavior<Object?>((rawMsg) {
@@ -91,6 +74,27 @@ Behavior<Object?> createThrottlerBehavior<Msg>(
   });
 }
 
+/// Policy applied when incoming messages arrive while the throttler's
+/// internal buffer is completely full.
+enum ThrottleOverflowPolicy {
+  /// Silently drops the newly arriving message and logs a warning.
+  dropNew,
+
+  /// Evicts the oldest buffered message to make room for the newest one.
+  dropOldest,
+
+  /// Throws a [StateError] (crashing the throttler for supervision).
+  throwError,
+}
+
+final class _RefillTick {
+  const _RefillTick();
+}
+
+final class _TargetStopped {
+  const _TargetStopped();
+}
+
 final class _ThrottlerMachine<Msg> {
   final ActorContext<Object?> ctx;
   final ActorRef<Msg> target;
@@ -98,7 +102,6 @@ final class _ThrottlerMachine<Msg> {
   final Duration perDuration;
   final int bufferCapacity;
   final ThrottleOverflowPolicy overflowPolicy;
-
   final Queue<Msg> _buffer = ListQueue<Msg>();
   late int _availableTokens = maxMessages;
   Timer? _refillTimer;
@@ -115,16 +118,6 @@ final class _ThrottlerMachine<Msg> {
   void dispose() {
     _cancelRefillTimer();
     _buffer.clear();
-  }
-
-  void onRefillTick() {
-    _refillTimer = null;
-    _availableTokens = maxMessages;
-    _drainAvailable();
-
-    if (_buffer.isNotEmpty) {
-      _ensureRefillTimer();
-    }
   }
 
   void enqueueOrForward(Msg msg) {
@@ -144,24 +137,19 @@ final class _ThrottlerMachine<Msg> {
     _ensureRefillTimer();
   }
 
-  void _handleOverflow(Msg msg) {
-    switch (overflowPolicy) {
-      case ThrottleOverflowPolicy.dropNew:
-        ctx.system.log(
-          '[Throttler] ${ctx.self} dropped ${msg.runtimeType} (buffer full: $bufferCapacity).',
-        );
-        _ensureRefillTimer();
+  void onRefillTick() {
+    _refillTimer = null;
+    _availableTokens = maxMessages;
+    _drainAvailable();
 
-      case ThrottleOverflowPolicy.dropOldest:
-        _buffer.removeFirst();
-        _buffer.addLast(msg);
-        _ensureRefillTimer();
-
-      case ThrottleOverflowPolicy.throwError:
-        throw StateError(
-          'Throttler buffer overflow: exceeded capacity of $bufferCapacity messages.',
-        );
+    if (_buffer.isNotEmpty) {
+      _ensureRefillTimer();
     }
+  }
+
+  void _cancelRefillTimer() {
+    _refillTimer?.cancel();
+    _refillTimer = null;
   }
 
   void _drainAvailable() {
@@ -175,12 +163,57 @@ final class _ThrottlerMachine<Msg> {
     if (_refillTimer != null) {
       return;
     }
+
     _refillTimer = ctx.scheduleSelf(const _RefillTick(), perDuration);
   }
 
-  void _cancelRefillTimer() {
-    _refillTimer?.cancel();
-    _refillTimer = null;
+  void _handleOverflow(Msg msg) {
+    switch (overflowPolicy) {
+      case ThrottleOverflowPolicy.dropNew:
+        ctx.system.log(
+          '[Throttler] ${ctx.self} dropped ${msg.runtimeType} (buffer full: $bufferCapacity).',
+        );
+
+        _ensureRefillTimer();
+
+      case ThrottleOverflowPolicy.dropOldest:
+        _buffer.removeFirst();
+        _buffer.addLast(msg);
+        _ensureRefillTimer();
+
+      case ThrottleOverflowPolicy.throwError:
+        throw StateError(
+          'Throttler buffer overflow: exceeded capacity of $bufferCapacity messages.',
+        );
+    }
+  }
+}
+
+extension ActorThrottlerContextExtension<ParentMsg> on ActorContext<ParentMsg> {
+  /// Spawns a child throttler proxy owned by this actor (`self`).
+  ActorRef<Msg> spawnThrottler<Msg>(
+    String name, {
+    required ActorRef<Msg> target,
+    required int maxMessages,
+    required Duration perDuration,
+    int bufferCapacity = 256,
+    ThrottleOverflowPolicy overflowPolicy = ThrottleOverflowPolicy.dropNew,
+  }) {
+    final ref = spawn<Object?>(
+      name,
+      (ctx) {
+        return createThrottlerBehavior<Msg>(
+          ctx,
+          target: target,
+          maxMessages: maxMessages,
+          perDuration: perDuration,
+          bufferCapacity: bufferCapacity,
+          overflowPolicy: overflowPolicy,
+        );
+      },
+    );
+
+    return ActorRef<Msg>.castFrom(ref);
   }
 }
 
@@ -198,40 +231,18 @@ extension ActorThrottlerSystemExtension on ActorSystem {
   }) {
     final ref = spawn<Object?>(
       name,
-      (ctx) => createThrottlerBehavior<Msg>(
-        ctx,
-        target: target,
-        maxMessages: maxMessages,
-        perDuration: perDuration,
-        bufferCapacity: bufferCapacity,
-        overflowPolicy: overflowPolicy,
-      ),
+      (ctx) {
+        return createThrottlerBehavior<Msg>(
+          ctx,
+          target: target,
+          maxMessages: maxMessages,
+          perDuration: perDuration,
+          bufferCapacity: bufferCapacity,
+          overflowPolicy: overflowPolicy,
+        );
+      },
     );
-    return ActorRef<Msg>.castFrom(ref);
-  }
-}
 
-extension ActorThrottlerContextExtension<ParentMsg> on ActorContext<ParentMsg> {
-  /// Spawns a child throttler proxy owned by this actor (`self`).
-  ActorRef<Msg> spawnThrottler<Msg>(
-    String name, {
-    required ActorRef<Msg> target,
-    required int maxMessages,
-    required Duration perDuration,
-    int bufferCapacity = 256,
-    ThrottleOverflowPolicy overflowPolicy = ThrottleOverflowPolicy.dropNew,
-  }) {
-    final ref = spawn<Object?>(
-      name,
-      (ctx) => createThrottlerBehavior<Msg>(
-        ctx,
-        target: target,
-        maxMessages: maxMessages,
-        perDuration: perDuration,
-        bufferCapacity: bufferCapacity,
-        overflowPolicy: overflowPolicy,
-      ),
-    );
     return ActorRef<Msg>.castFrom(ref);
   }
 }

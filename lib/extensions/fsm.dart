@@ -1,5 +1,5 @@
-import '../../actors.dart';
-import '../../extensions/observable.dart';
+import '../actors.dart';
+import 'observable.dart';
 import 'fsm_behavior_logic.dart';
 
 /// Factory function creating an [FsmBehaviorLogic] instance for a spawned actor.

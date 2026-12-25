@@ -1,3 +1,4 @@
+import '_internal.dart';
 import 'actor_ref.dart';
 import 'termination.dart';
 
@@ -81,7 +82,7 @@ final class DeathWatchService {
     }
 
     if (watcher != null && !_isAlive(watcher)) {
-      return _noop;
+      return voidCallback;
     }
 
     if (!_isAlive(target)) {
@@ -90,7 +91,7 @@ final class DeathWatchService {
       } catch (error, stackTrace) {
         _onCallbackError?.call(error, stackTrace);
       }
-      return _noop;
+      return voidCallback;
     }
 
     final entry = _WatchEntry(watcher, callback);
@@ -98,8 +99,6 @@ final class DeathWatchService {
 
     return () => _removeEntry(target, entry);
   }
-
-  static void _noop() {}
 
   /// Atomically registers [entry] in both [_watchers] and
   /// [_subscriptionsByWatcher].
@@ -173,5 +172,5 @@ final class _WatchEntry {
 
   final void Function(AnyActorRef, TerminationReason) callback;
 
-  const _WatchEntry(this.watcher, this.callback);
+  _WatchEntry(this.watcher, this.callback);
 }

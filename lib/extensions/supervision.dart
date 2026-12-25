@@ -3,16 +3,6 @@ import 'dart:math';
 
 import '../actors.dart';
 
-/// Supervision strategy that propagates a child's failure upward by rethrowing
-/// the original uncaught exception with its stack trace from the supervisor.
-///
-/// Causes the supervisor itself to terminate with [Crashed], allowing a higher
-/// ancestor or DeathWatch observer to decide how to handle the failure.
-final class EscalateStrategy extends SupervisionStrategy {
-  /// Creates an [EscalateStrategy].
-  const EscalateStrategy();
-}
-
 /// Builds a transparent proxy-supervisor [Behavior] that spawns and monitors a
 /// managed child actor created by [childFactory].
 Behavior<Object?> createSupervisedBehavior<Msg>(
@@ -31,8 +21,8 @@ Behavior<Object?> createSupervisedBehavior<Msg>(
       'Must be greater than zero.',
     );
   }
-  _validateStrategy(strategy);
 
+  _validateStrategy(strategy);
   final machine = _SupervisorMachine<Msg>(
     ctx,
     childName: childName,
@@ -47,7 +37,6 @@ Behavior<Object?> createSupervisedBehavior<Msg>(
 
   late final Behavior<Object?> runningState;
   late final Behavior<Object?> restartingState;
-
   restartingState = Behavior<Object?>((rawMsg) {
     if (rawMsg is _RestartChildTick) {
       machine.completeBackoffRestart();
@@ -98,6 +87,7 @@ void _validateStrategy(SupervisionStrategy strategy) {
           'Must be greater than zero when specified.',
         );
       }
+
       if (withinTimeRange.isNegative || withinTimeRange == Duration.zero) {
         throw ArgumentError.value(
           withinTimeRange,
@@ -120,6 +110,7 @@ void _validateStrategy(SupervisionStrategy strategy) {
           'Must not be negative.',
         );
       }
+
       if (maxBackoff < minBackoff) {
         throw ArgumentError.value(
           maxBackoff,
@@ -127,6 +118,7 @@ void _validateStrategy(SupervisionStrategy strategy) {
           'Must be greater than or equal to minBackoff.',
         );
       }
+
       if (randomFactor < 0) {
         throw ArgumentError.value(
           randomFactor,
@@ -134,6 +126,7 @@ void _validateStrategy(SupervisionStrategy strategy) {
           'Must not be negative.',
         );
       }
+
       if (maxRestarts != null && maxRestarts <= 0) {
         throw ArgumentError.value(
           maxRestarts,
@@ -141,6 +134,7 @@ void _validateStrategy(SupervisionStrategy strategy) {
           'Must be greater than zero when specified.',
         );
       }
+
       if (resetAfter.isNegative || resetAfter == Duration.zero) {
         throw ArgumentError.value(
           resetAfter,
@@ -148,196 +142,6 @@ void _validateStrategy(SupervisionStrategy strategy) {
           'Must be a positive duration.',
         );
       }
-  }
-}
-
-enum _SupervisorDecision {
-  stayRunning,
-  enterRestarting,
-  stopSupervisor,
-}
-
-final class _SupervisorMachine<Msg> {
-  final ActorContext<Object?> ctx;
-  final String childName;
-  final Behavior<Msg> Function(ActorContext<Msg> ctx) childFactory;
-  final SupervisionStrategy strategy;
-  final Random random;
-  final StashBuffer<Msg> _stash;
-  final ChildNameBuilder childNameBuilder;
-
-  final List<Duration> _recentCrashTimes = [];
-  int _backoffAttempt = 0;
-  int _generation = 0;
-  late ActorRef<Msg> _activeChild;
-  Timer? _restartTimer;
-  Timer? _resetBackoffTimer;
-
-  _SupervisorMachine(
-    this.ctx, {
-    required this.childName,
-    required this.childFactory,
-    required this.strategy,
-    required int stashCapacity,
-    required this.random,
-    required this.childNameBuilder,
-  }) : _stash = StashBuffer<Msg>(capacity: stashCapacity);
-
-  void spawnChild() {
-    _generation++;
-    _activeChild =
-        ctx.spawn<Msg>(childNameBuilder(childName, _generation), childFactory);
-    ctx.watch<Msg>(
-      target: _activeChild,
-      onTerminated: _ChildTerminated<Msg>.new,
-    );
-
-    if (strategy case BackoffRestartStrategy(:final resetAfter)
-        when _backoffAttempt > 0) {
-      _scheduleBackoffReset(resetAfter);
-    }
-  }
-
-  void forwardToChild(Msg msg) {
-    ctx.send(_activeChild, msg);
-  }
-
-  void stashMessage(Msg msg) {
-    _stash.enqueue(msg);
-  }
-
-  void completeBackoffRestart() {
-    _restartTimer = null;
-    spawnChild();
-    ctx.sendAll(_activeChild, _stash.drain());
-  }
-
-  void resetBackoff() {
-    _resetBackoffTimer = null;
-    _backoffAttempt = 0;
-  }
-
-  _SupervisorDecision onChildTerminated(ActorTerminated<Msg> signal) {
-    if (signal.ref != _activeChild) {
-      return _SupervisorDecision.stayRunning;
-    }
-
-    switch (signal.reason) {
-      case StoppedGracefully():
-      case ForcefullyStopped():
-        _dispose();
-        return _SupervisorDecision.stopSupervisor;
-
-      case Crashed(:final error, :final stackTrace):
-        return _handleCrash(error, stackTrace);
-    }
-  }
-
-  _SupervisorDecision _handleCrash(Object error, StackTrace stackTrace) {
-    _cancelBackoffReset();
-
-    switch (strategy) {
-      case StopStrategy():
-        ctx.system.log(
-          '[Supervisor] ${ctx.self} stopping after child crash: $error',
-        );
-        _dispose();
-        return _SupervisorDecision.stopSupervisor;
-
-      case EscalateStrategy():
-        ctx.system.log(
-          '[Supervisor] ${ctx.self} escalating child crash: $error',
-        );
-        _dispose();
-        Error.throwWithStackTrace(error, stackTrace);
-
-      case RestartStrategy():
-        final cfg = strategy as RestartStrategy;
-        if (_exceedsRestartWindow(cfg)) {
-          ctx.system.log(
-            '[Supervisor] ${ctx.self} exceeded maxRestarts (${cfg.maxRestarts}); stopping.',
-          );
-          _dispose();
-          return _SupervisorDecision.stopSupervisor;
-        }
-        ctx.system.log(
-          '[Supervisor] ${ctx.self} restarting $childName immediately after crash: $error',
-        );
-        spawnChild();
-        return _SupervisorDecision.stayRunning;
-
-      case BackoffRestartStrategy():
-        final cfg = strategy as BackoffRestartStrategy;
-        final maxAttempts = cfg.maxRestarts;
-        if (maxAttempts != null && _backoffAttempt >= maxAttempts) {
-          ctx.system.log(
-            '[Supervisor] ${ctx.self} exceeded backoff maxRestarts ($maxAttempts); stopping.',
-          );
-          _dispose();
-          return _SupervisorDecision.stopSupervisor;
-        }
-        final delay = _computeBackoffDelay(cfg);
-        _backoffAttempt++;
-        ctx.system.log(
-          '[Supervisor] ${ctx.self} scheduling restart #$_backoffAttempt for $childName in $delay ($error)',
-        );
-        _scheduleRestart(delay);
-        return _SupervisorDecision.enterRestarting;
-    }
-  }
-
-  bool _exceedsRestartWindow(RestartStrategy cfg) {
-    final limit = cfg.maxRestarts;
-    if (limit == null) {
-      return false;
-    }
-
-    final now = ctx.system.now;
-    _recentCrashTimes.removeWhere((ts) => (now - ts) > cfg.withinTimeRange);
-    _recentCrashTimes.add(now);
-    return _recentCrashTimes.length > limit;
-  }
-
-  Duration _computeBackoffDelay(BackoffRestartStrategy cfg) {
-    final exp = min(_backoffAttempt, 30);
-    final rawMs = cfg.minBackoff.inMilliseconds * (1 << exp);
-    final cappedMs = min(rawMs, cfg.maxBackoff.inMilliseconds);
-    if (cfg.randomFactor <= 0) {
-      return Duration(milliseconds: cappedMs);
-    }
-
-    final jitterRange = (cappedMs * cfg.randomFactor).round();
-    final jitter = jitterRange > 0 ? random.nextInt(jitterRange + 1) : 0;
-
-    return Duration(
-      milliseconds: min(cappedMs + jitter, cfg.maxBackoff.inMilliseconds),
-    );
-  }
-
-  void _scheduleRestart(Duration delay) {
-    _cancelRestartTimer();
-    _restartTimer = ctx.scheduleSelf(const _RestartChildTick(), delay);
-  }
-
-  void _cancelRestartTimer() {
-    _restartTimer?.cancel();
-    _restartTimer = null;
-  }
-
-  void _scheduleBackoffReset(Duration delay) {
-    _cancelBackoffReset();
-    _resetBackoffTimer = ctx.scheduleSelf(const _ResetBackoffTick(), delay);
-  }
-
-  void _cancelBackoffReset() {
-    _resetBackoffTimer?.cancel();
-    _resetBackoffTimer = null;
-  }
-
-  void _dispose() {
-    _cancelRestartTimer();
-    _cancelBackoffReset();
-    _stash.clear();
   }
 }
 
@@ -371,6 +175,16 @@ final class BackoffRestartStrategy extends SupervisionStrategy {
     this.maxRestarts,
     this.resetAfter = const Duration(seconds: 5),
   });
+}
+
+/// Supervision strategy that propagates a child's failure upward by rethrowing
+/// the original uncaught exception with its stack trace from the supervisor.
+///
+/// Causes the supervisor itself to terminate with [Crashed], allowing a higher
+/// ancestor or DeathWatch observer to decide how to handle the failure.
+final class EscalateStrategy extends SupervisionStrategy {
+  /// Creates an [EscalateStrategy].
+  const EscalateStrategy();
 }
 
 /// Supervision strategy that immediately respawns a crashed child actor,
@@ -419,6 +233,202 @@ final class _RestartChildTick {
   const _RestartChildTick();
 }
 
+enum _SupervisorDecision {
+  stayRunning,
+  enterRestarting,
+  stopSupervisor,
+}
+
+final class _SupervisorMachine<Msg> {
+  final ActorContext<Object?> ctx;
+  final String childName;
+  final Behavior<Msg> Function(ActorContext<Msg> ctx) childFactory;
+  final SupervisionStrategy strategy;
+  final Random random;
+  final StashBuffer<Msg> _stash;
+  final ChildNameBuilder childNameBuilder;
+
+  final List<Duration> _recentCrashTimes = [];
+  int _backoffAttempt = 0;
+  int _generation = 0;
+  late ActorRef<Msg> _activeChild;
+  Timer? _restartTimer;
+  Timer? _resetBackoffTimer;
+
+  _SupervisorMachine(
+    this.ctx, {
+    required this.childName,
+    required this.childFactory,
+    required this.strategy,
+    required int stashCapacity,
+    required this.random,
+    required this.childNameBuilder,
+  }) : _stash = StashBuffer<Msg>(capacity: stashCapacity);
+
+  void completeBackoffRestart() {
+    _restartTimer = null;
+    spawnChild();
+    ctx.sendAll(_activeChild, _stash.drain());
+  }
+
+  void forwardToChild(Msg msg) {
+    ctx.send(_activeChild, msg);
+  }
+
+  _SupervisorDecision onChildTerminated(ActorTerminated<Msg> signal) {
+    if (signal.ref != _activeChild) {
+      return _SupervisorDecision.stayRunning;
+    }
+
+    switch (signal.reason) {
+      case StoppedGracefully():
+      case ForcefullyStopped():
+        _dispose();
+        return _SupervisorDecision.stopSupervisor;
+
+      case Crashed(:final error, :final stackTrace):
+        return _handleCrash(error, stackTrace);
+    }
+  }
+
+  void resetBackoff() {
+    _resetBackoffTimer = null;
+    _backoffAttempt = 0;
+  }
+
+  void spawnChild() {
+    _generation++;
+    _activeChild =
+        ctx.spawn<Msg>(childNameBuilder(childName, _generation), childFactory);
+    ctx.watch<Msg>(
+      target: _activeChild,
+      onTerminated: _ChildTerminated<Msg>.new,
+    );
+
+    if (strategy case BackoffRestartStrategy(:final resetAfter)
+        when _backoffAttempt > 0) {
+      _scheduleBackoffReset(resetAfter);
+    }
+  }
+
+  void stashMessage(Msg msg) {
+    _stash.enqueue(msg);
+  }
+
+  void _cancelBackoffReset() {
+    _resetBackoffTimer?.cancel();
+    _resetBackoffTimer = null;
+  }
+
+  void _cancelRestartTimer() {
+    _restartTimer?.cancel();
+    _restartTimer = null;
+  }
+
+  Duration _computeBackoffDelay(BackoffRestartStrategy cfg) {
+    final exp = min(_backoffAttempt, 30);
+    final rawMs = cfg.minBackoff.inMilliseconds * (1 << exp);
+    final cappedMs = min(rawMs, cfg.maxBackoff.inMilliseconds);
+    if (cfg.randomFactor <= 0) {
+      return Duration(milliseconds: cappedMs);
+    }
+
+    final jitterRange = (cappedMs * cfg.randomFactor).round();
+    final jitter = jitterRange > 0 ? random.nextInt(jitterRange + 1) : 0;
+
+    return Duration(
+      milliseconds: min(cappedMs + jitter, cfg.maxBackoff.inMilliseconds),
+    );
+  }
+
+  void _dispose() {
+    _cancelRestartTimer();
+    _cancelBackoffReset();
+    _stash.clear();
+  }
+
+  bool _exceedsRestartWindow(RestartStrategy cfg) {
+    final limit = cfg.maxRestarts;
+    if (limit == null) {
+      return false;
+    }
+
+    final now = ctx.system.now;
+    _recentCrashTimes.removeWhere((ts) => (now - ts) > cfg.withinTimeRange);
+    _recentCrashTimes.add(now);
+    return _recentCrashTimes.length > limit;
+  }
+
+  _SupervisorDecision _handleCrash(Object error, StackTrace stackTrace) {
+    _cancelBackoffReset();
+
+    switch (strategy) {
+      case StopStrategy():
+        ctx.system.log(
+          '[Supervisor] ${ctx.self} stopping after child crash: $error',
+        );
+
+        _dispose();
+        return _SupervisorDecision.stopSupervisor;
+
+      case EscalateStrategy():
+        ctx.system.log(
+          '[Supervisor] ${ctx.self} escalating child crash: $error',
+        );
+        _dispose();
+        Error.throwWithStackTrace(error, stackTrace);
+
+      case RestartStrategy():
+        final cfg = strategy as RestartStrategy;
+        if (_exceedsRestartWindow(cfg)) {
+          ctx.system.log(
+            '[Supervisor] ${ctx.self} exceeded maxRestarts (${cfg.maxRestarts}); stopping.',
+          );
+
+          _dispose();
+          return _SupervisorDecision.stopSupervisor;
+        }
+
+        ctx.system.log(
+          '[Supervisor] ${ctx.self} restarting $childName immediately after crash: $error',
+        );
+
+        spawnChild();
+        return _SupervisorDecision.stayRunning;
+
+      case BackoffRestartStrategy():
+        final cfg = strategy as BackoffRestartStrategy;
+        final maxAttempts = cfg.maxRestarts;
+        if (maxAttempts != null && _backoffAttempt >= maxAttempts) {
+          ctx.system.log(
+            '[Supervisor] ${ctx.self} exceeded backoff maxRestarts ($maxAttempts); stopping.',
+          );
+          _dispose();
+          return _SupervisorDecision.stopSupervisor;
+        }
+
+        final delay = _computeBackoffDelay(cfg);
+        _backoffAttempt++;
+        ctx.system.log(
+          '[Supervisor] ${ctx.self} scheduling restart #$_backoffAttempt for $childName in $delay ($error)',
+        );
+
+        _scheduleRestart(delay);
+        return _SupervisorDecision.enterRestarting;
+    }
+  }
+
+  void _scheduleBackoffReset(Duration delay) {
+    _cancelBackoffReset();
+    _resetBackoffTimer = ctx.scheduleSelf(const _ResetBackoffTick(), delay);
+  }
+
+  void _scheduleRestart(Duration delay) {
+    _cancelRestartTimer();
+    _restartTimer = ctx.scheduleSelf(const _RestartChildTick(), delay);
+  }
+}
+
 /// Supervision spawning extensions on [ActorContext].
 extension SupervisedActorContextExtension<ParentMsg>
     on ActorContext<ParentMsg> {
@@ -437,15 +447,17 @@ extension SupervisedActorContextExtension<ParentMsg>
   }) {
     final ref = spawn<Object?>(
       name,
-      (ctx) => createSupervisedBehavior<Msg>(
-        ctx,
-        childName: name,
-        childFactory: factory,
-        strategy: strategy,
-        stashCapacity: stashCapacity,
-        random: random,
-        childNameBuilder: childNameBuilder,
-      ),
+      (ctx) {
+        return createSupervisedBehavior<Msg>(
+          ctx,
+          childName: name,
+          childFactory: factory,
+          strategy: strategy,
+          stashCapacity: stashCapacity,
+          random: random,
+          childNameBuilder: childNameBuilder,
+        );
+      },
     );
 
     return ActorRef<Msg>.castFrom(ref);
@@ -469,15 +481,17 @@ extension SupervisedActorSystemExtension on ActorSystem {
   }) {
     final ref = spawn<Object?>(
       name,
-      (ctx) => createSupervisedBehavior<Msg>(
-        ctx,
-        childName: name,
-        childFactory: factory,
-        strategy: strategy,
-        stashCapacity: stashCapacity,
-        random: random,
-        childNameBuilder: childNameBuilder,
-      ),
+      (ctx) {
+        return createSupervisedBehavior<Msg>(
+          ctx,
+          childName: name,
+          childFactory: factory,
+          strategy: strategy,
+          stashCapacity: stashCapacity,
+          random: random,
+          childNameBuilder: childNameBuilder,
+        );
+      },
     );
 
     return ActorRef<Msg>.castFrom(ref);

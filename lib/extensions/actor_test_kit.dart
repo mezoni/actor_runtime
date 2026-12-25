@@ -56,8 +56,11 @@ class ActorTestKit {
   /// Looks up a recorded [ActorEvent] by its monotonic [id], or returns `null`
   /// if no matching event exists.
   ActorEvent? eventById(int id) {
-    for (final e in events) {
-      if (e.id == id) return e;
+    for (var i = 0; i < events.length; i++) {
+      final event = events[i];
+      if (event.id == id) {
+        return event;
+      }
     }
 
     return null;
@@ -105,7 +108,9 @@ class JitterScheduler implements Scheduler {
   JitterScheduler({this.maxJitterMs = 30, int? seed}) : _random = Random(seed);
 
   @override
-  Duration get now => _stopwatch.elapsed;
+  Duration get now {
+    return _stopwatch.elapsed;
+  }
 
   @override
   Timer schedule(Duration delay, void Function() callback) {
@@ -205,6 +210,7 @@ class TestProbe<Msg> {
         'TestProbe(${ref.name}): Expected $target to be terminated, but it is still alive.',
       );
     }
+
     return reason;
   }
 
@@ -215,8 +221,9 @@ class TestProbe<Msg> {
     _system.watch<ActorTerminated<Object?>, T>(
       watcher: _deathWatcher,
       target: target,
-      onTerminated: (signal) =>
-          ActorTerminated<Object?>(signal.ref, signal.reason),
+      onTerminated: (signal) {
+        return ActorTerminated<Object?>(signal.ref, signal.reason);
+      },
     );
   }
 }
@@ -244,7 +251,9 @@ class VirtualTimeScheduler implements Scheduler {
 
   /// Current elapsed virtual time since the scheduler was created.
   @override
-  Duration get now => _now;
+  Duration get now {
+    return _now;
+  }
 
   /// Advances virtual time by [duration], executing all active tasks due at or
   /// before `now + duration` in chronological and FIFO order.
@@ -279,7 +288,9 @@ class VirtualTimeScheduler implements Scheduler {
   }
 
   /// Discards all pending scheduled tasks without executing them.
-  void clear() => _queue.clear();
+  void clear() {
+    _queue.clear();
+  }
 
   /// Synchronously drains all tasks scheduled for the current virtual timestamp
   /// (`advanceTime(Duration.zero)`).

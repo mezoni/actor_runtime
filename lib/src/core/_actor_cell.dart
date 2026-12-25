@@ -137,7 +137,6 @@ final class ActorCell {
       switch (next.kind) {
         case BehaviorKind.stopped:
           onTerminate(const StoppedGracefully());
-          break;
 
         case BehaviorKind.same:
         case BehaviorKind.ignored:
@@ -147,7 +146,6 @@ final class ActorCell {
           onLog?.call(
             '[Unhandled] ${message.runtimeType} was not handled by $self in its current state.',
           );
-          break;
 
         case BehaviorKind.active:
           if (!identical(next, current)) {
@@ -160,7 +158,6 @@ final class ActorCell {
             }
           }
           behavior = next;
-          break;
       }
     } on Object catch (error, stackTrace) {
       onTerminate(Crashed(error, stackTrace));

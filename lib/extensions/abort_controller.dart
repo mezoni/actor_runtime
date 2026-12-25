@@ -64,7 +64,7 @@ final class AbortSignal {
     final exception = _exception;
     if (exception != null) {
       listener(exception);
-      return _noop;
+      return _voidCallback;
     }
 
     _listeners.add(listener);
@@ -101,5 +101,5 @@ final class AbortSignal {
     }
   }
 
-  static void _noop() {}
+  static void _voidCallback() {}
 }

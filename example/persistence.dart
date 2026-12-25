@@ -10,7 +10,8 @@ sealed class AccountCmd implements RequestMessage<AccountCmd> {
 
 final class Deposit extends AccountCmd with NoReplyRequest {
   final int amount;
-  const Deposit(this.amount);
+
+  Deposit(this.amount);
 }
 
 final class Withdraw extends AccountCmd {
@@ -19,7 +20,7 @@ final class Withdraw extends AccountCmd {
   @override
   final ActorRef<String> replyTo;
 
-  const Withdraw(this.amount, this.replyTo);
+  Withdraw(this.amount, this.replyTo);
 
   @override
   Withdraw withReplyTo(ActorRef<Object?> replyTo) =>
@@ -34,7 +35,7 @@ final class GetBalance extends AccountCmd {
   @override
   final ActorRef<int> replyTo;
 
-  const GetBalance(this.replyTo);
+  GetBalance(this.replyTo);
 
   @override
   GetBalance withReplyTo(ActorRef<Object?> replyTo) =>
@@ -65,7 +66,8 @@ final class Withdrawn extends AccountEvent {
 
 final class AccountState {
   final int balance;
-  const AccountState(this.balance);
+
+  AccountState(this.balance);
 }
 
 Behavior<AccountCmd> createBankAccount(
@@ -77,7 +79,7 @@ Behavior<AccountCmd> createBankAccount(
     ctx,
     persistenceId: accountId,
     journal: journal,
-    emptyState: const AccountState(0),
+    emptyState: AccountState(0),
     snapshotEvery: 3,
     onRecoveryCompleted: (state) {
       print(

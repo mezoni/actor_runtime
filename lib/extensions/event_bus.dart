@@ -12,6 +12,7 @@ Behavior<EventBusMsg> createEventBusBehavior(ActorContext<EventBusMsg> ctx) {
     if (typeSubscriptions.any((s) => s.subscriber == subscriber)) {
       return true;
     }
+
     return topicSubscriptions.values.any(
       (list) => list.any((s) => s.subscriber == subscriber),
     );
@@ -20,7 +21,6 @@ Behavior<EventBusMsg> createEventBusBehavior(ActorContext<EventBusMsg> ctx) {
   void syncWatch(AnyActorRef subscriber) {
     final active = hasSubscriptions(subscriber);
     final isWatched = unwatchBySubscriber.containsKey(subscriber);
-
     if (active && !isWatched) {
       unwatchBySubscriber[subscriber] = ctx.watch<Object?>(
         target: subscriber,
@@ -35,6 +35,7 @@ Behavior<EventBusMsg> createEventBusBehavior(ActorContext<EventBusMsg> ctx) {
     typeSubscriptions.removeWhere(
       (s) => s.subscriber == sub.subscriber && s.runtimeType == sub.runtimeType,
     );
+
     typeSubscriptions.add(sub);
     syncWatch(sub.subscriber);
   }
@@ -51,6 +52,7 @@ Behavior<EventBusMsg> createEventBusBehavior(ActorContext<EventBusMsg> ctx) {
     if (list == null) {
       return;
     }
+
     list.removeWhere((s) => s.subscriber == subscriber);
     if (list.isEmpty) {
       topicSubscriptions.remove(topic);
@@ -62,10 +64,13 @@ Behavior<EventBusMsg> createEventBusBehavior(ActorContext<EventBusMsg> ctx) {
       removeFromTopic(subscriber, topic);
     } else {
       typeSubscriptions.removeWhere((s) => s.subscriber == subscriber);
-      for (final key in topicSubscriptions.keys.toList()) {
+      final keys = topicSubscriptions.keys.toList();
+      for (var i = 0; i < keys.length; i++) {
+        final key = keys[i];
         removeFromTopic(subscriber, key);
       }
     }
+
     syncWatch(subscriber);
   }
 
@@ -86,10 +91,12 @@ Behavior<EventBusMsg> createEventBusBehavior(ActorContext<EventBusMsg> ctx) {
     if (topic == null) {
       return;
     }
+
     final list = topicSubscriptions[topic];
     if (list == null) {
       return;
     }
+
     for (final sub in list.toList()) {
       if (sub.matches(event)) {
         sub.deliver(ctx, event);
@@ -188,11 +195,11 @@ final class SubscribeTopic<E> extends EventBusMsg {
 
   SubscribeTopic(this.topic, this.subscriber);
 
-  bool matches(Object event) => event is E;
-
   void deliver(ActorContext<EventBusMsg> ctx, Object event) {
     ctx.send(subscriber, event as E);
   }
+
+  bool matches(Object event) => event is E;
 }
 
 /// Subscribes [subscriber] to all published events matching type [E].
@@ -203,12 +210,12 @@ final class SubscribeType<E> extends EventBusMsg {
 
   SubscribeType(this.subscriber, {this.matchSubtypes = true});
 
-  bool matches(Object event) {
-    return matchSubtypes ? event is E : event.runtimeType == E;
-  }
-
   void deliver(ActorContext<EventBusMsg> ctx, Object event) {
     ctx.send(subscriber, event as E);
+  }
+
+  bool matches(Object event) {
+    return matchSubtypes ? event is E : event.runtimeType == E;
   }
 }
 

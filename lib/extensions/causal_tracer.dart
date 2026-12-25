@@ -11,7 +11,7 @@ final class CausalNode {
 
   final List<CausalNode> children;
 
-  const CausalNode({
+  CausalNode({
     required this.event,
     required this.spawnedActors,
     required this.children,
@@ -47,9 +47,9 @@ class CausalTracer {
     }
   }
 
-  /// Total number of currently retained events.
-  int get length {
-    return _events.length;
+  /// All retained events in chronological arrival order.
+  List<ActorEvent> get events {
+    return List.unmodifiable(_events);
   }
 
   bool get isEmpty {
@@ -60,9 +60,14 @@ class CausalTracer {
     return _events.isNotEmpty;
   }
 
-  /// All retained events in chronological arrival order.
-  List<ActorEvent> get events {
-    return List.unmodifiable(_events);
+  /// Total number of currently retained events.
+  int get length {
+    return _events.length;
+  }
+
+  /// All distinct actors that received at least one recorded event.
+  Set<AnyActorRef> get observedActors {
+    return Set.unmodifiable(_byTarget.keys);
   }
 
   /// All external root triggers (`activatorId == null`) and orphaned events
@@ -74,9 +79,74 @@ class CausalTracer {
     }));
   }
 
-  /// All distinct actors that received at least one recorded event.
-  Set<AnyActorRef> get observedActors {
-    return Set.unmodifiable(_byTarget.keys);
+  /// Builds [CausalNode] trees for all retained root triggers (including
+  /// orphaned subtrees whose original parent was evicted).
+  List<CausalNode> buildAllTrees() {
+    final trees = <CausalNode>[];
+    for (var i = 0; i < rootEvents.length; i++) {
+      final root = rootEvents[i];
+      trees.add(_buildNode(root, <int>{}));
+    }
+
+    return List.unmodifiable(trees);
+  }
+
+  /// Builds a recursive [CausalNode] subtree rooted at [rootEventId].
+  ///
+  /// Returns `null` if [rootEventId] is not recorded.
+  CausalNode? buildTree(int rootEventId) {
+    final root = _byId[rootEventId];
+    if (root == null) {
+      return null;
+    }
+
+    return _buildNode(root, <int>{});
+  }
+
+  /// Reconstructs the causal ancestor chain from the earliest retained root
+  /// trigger down to [eventId].
+  ///
+  /// Returns an empty list if [eventId] is not present in the tracer.
+  List<ActorEvent> causalChainTo(int eventId) {
+    final chain = <ActorEvent>[];
+    final visited = <int>{};
+    int? currentId = eventId;
+
+    while (currentId != null && visited.add(currentId)) {
+      final event = _byId[currentId];
+      if (event == null) {
+        break;
+      }
+
+      chain.add(event);
+      currentId = event.activatorId;
+    }
+
+    return List.unmodifiable(chain.reversed);
+  }
+
+  /// Returns all direct events triggered by [eventId] (`activatorId == eventId`).
+  List<ActorEvent> childrenOf(int eventId) {
+    return List.unmodifiable(_childrenByActivator[eventId] ?? const []);
+  }
+
+  /// Clears all recorded events and internal indices.
+  void clear() {
+    _events.clear();
+    _byId.clear();
+    _childrenByActivator.clear();
+    _spawnedByEvent.clear();
+    _byTarget.clear();
+  }
+
+  /// Looks up a single event by its monotonic [id] in $O(1)$ time.
+  ActorEvent? eventById(int id) {
+    return _byId[id];
+  }
+
+  /// Returns all events delivered to [actor] in receipt (`precursorId`) order.
+  List<ActorEvent> forActor(AnyActorRef actor) {
+    return List.unmodifiable(_byTarget[actor] ?? const []);
   }
 
   /// Records a single [ActorEvent] emitted by [ActorSystem.onEvent].
@@ -99,30 +169,6 @@ class CausalTracer {
     }
 
     (_byTarget[event.target] ??= []).add(event);
-  }
-
-  /// Clears all recorded events and internal indices.
-  void clear() {
-    _events.clear();
-    _byId.clear();
-    _childrenByActivator.clear();
-    _spawnedByEvent.clear();
-    _byTarget.clear();
-  }
-
-  /// Looks up a single event by its monotonic [id] in $O(1)$ time.
-  ActorEvent? eventById(int id) {
-    return _byId[id];
-  }
-
-  /// Returns all events delivered to [actor] in receipt (`precursorId`) order.
-  List<ActorEvent> forActor(AnyActorRef actor) {
-    return List.unmodifiable(_byTarget[actor] ?? const []);
-  }
-
-  /// Returns all direct events triggered by [eventId] (`activatorId == eventId`).
-  List<ActorEvent> childrenOf(int eventId) {
-    return List.unmodifiable(_childrenByActivator[eventId] ?? const []);
   }
 
   /// Returns all child actors spawned during [eventId] (`creationEventId == eventId`)
@@ -170,55 +216,12 @@ class CausalTracer {
     );
   }
 
-  /// Reconstructs the causal ancestor chain from the earliest retained root
-  /// trigger down to [eventId].
-  ///
-  /// Returns an empty list if [eventId] is not present in the tracer.
-  List<ActorEvent> causalChainTo(int eventId) {
-    final chain = <ActorEvent>[];
-    final visited = <int>{};
-    int? currentId = eventId;
-
-    while (currentId != null && visited.add(currentId)) {
-      final event = _byId[currentId];
-      if (event == null) {
-        break;
-      }
-
-      chain.add(event);
-      currentId = event.activatorId;
-    }
-
-    return List.unmodifiable(chain.reversed);
-  }
-
-  /// Builds a recursive [CausalNode] subtree rooted at [rootEventId].
-  ///
-  /// Returns `null` if [rootEventId] is not recorded.
-  CausalNode? buildTree(int rootEventId) {
-    final root = _byId[rootEventId];
-    if (root == null) {
-      return null;
-    }
-    return _buildNode(root, <int>{});
-  }
-
-  /// Builds [CausalNode] trees for all retained root triggers (including
-  /// orphaned subtrees whose original parent was evicted).
-  List<CausalNode> buildAllTrees() {
-    final trees = <CausalNode>[];
-    for (final root in rootEvents) {
-      trees.add(_buildNode(root, <int>{}));
-    }
-
-    return List.unmodifiable(trees);
-  }
-
   CausalNode _buildNode(ActorEvent event, Set<int> visited) {
     visited.add(event.id);
     final childEvents = childrenOf(event.id);
     final childNodes = <CausalNode>[];
-    for (final child in childEvents) {
+    for (var i = 0; i < childEvents.length; i++) {
+      final child = childEvents[i];
       if (!visited.contains(child.id)) {
         childNodes.add(_buildNode(child, visited));
       }

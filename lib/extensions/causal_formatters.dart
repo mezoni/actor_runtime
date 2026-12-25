@@ -37,17 +37,22 @@ extension CausalAsciiFormatter on CausalTracer {
     buffer.writeln(
       '$prefix$connector[evt#${e.id}] ${e.target} : ${e.message.runtimeType}$payload [$precursor]',
     );
+
     final childPrefix = isRoot ? '' : '$prefix${isLast ? '    ' : '│   '}';
     final totalItems = node.spawnedActors.length + node.children.length;
     var index = 0;
-    for (final spawned in node.spawnedActors) {
+    final spawnedActors = node.spawnedActors;
+    for (var i = 0; i < spawnedActors.length; i++) {
+      final spawned = spawnedActors[i];
       index++;
       final lastItem = index == totalItems;
       final branch = lastItem ? '└─* ' : '├─* ';
       buffer.writeln('$childPrefix$branch(spawned) $spawned');
     }
 
-    for (final child in node.children) {
+    final children = node.children;
+    for (var j = 0; j < children.length; j++) {
+      final child = children[j];
       index++;
       final lastItem = index == totalItems;
       _writeNode(buffer, child, childPrefix, lastItem, false, includePayload);
@@ -67,7 +72,8 @@ extension CausalMermaidFormatter on CausalTracer {
     }
 
     final buffer = StringBuffer('flowchart TD\n');
-    for (final e in all) {
+    for (var i = 0; i < all.length; i++) {
+      final e = all[i];
       final safeTarget = e.target.toString().replaceAll('"', '&quot;');
       final label = 'evt#${e.id}: $safeTarget\\n${e.message.runtimeType}';
       buffer.writeln('  E${e.id}["$label"]');

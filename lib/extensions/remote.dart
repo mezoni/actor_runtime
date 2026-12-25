@@ -14,16 +14,23 @@ typedef ReplyExtractor<Msg, ReplyMsg> = ActorRef<ReplyMsg>? Function(Msg msg);
 
 class ActorNode {
   final ActorSystem system;
+
   final JsonCodecRegistry registry;
 
   final Map<String, AnyActorRef> _exposedActors = {};
+
   final Map<String, _OutboundPeer> _peers = {};
+
   final Set<WebSocket> _inboundSockets = {};
+
   final Set<AnyActorRef> _activeReplyBridges = {};
+
   final Set<AnyActorRef> _activeProxies = {};
 
   HttpServer? _server;
+
   int _replyCounter = 0;
+
   bool _closed = false;
 
   ActorNode({
@@ -39,13 +46,13 @@ class ActorNode {
     if (_closed) {
       throw StateError('ActorNode is already closed.');
     }
+
     if (_server != null) {
       throw StateError('ActorNode is already bound.');
     }
 
     final server = await HttpServer.bind(address, port);
     _server = server;
-
     server.listen((request) async {
       if (_closed || !WebSocketTransformer.isUpgradeRequest(request)) {
         final response = request.response;
@@ -56,11 +63,16 @@ class ActorNode {
 
       final socket = await WebSocketTransformer.upgrade(request);
       _inboundSockets.add(socket);
-
       socket.listen(
-        (raw) => _handleIncomingFrame(socket, raw),
-        onDone: () => _inboundSockets.remove(socket),
-        onError: (_) => _inboundSockets.remove(socket),
+        (raw) {
+          _handleIncomingFrame(socket, raw);
+        },
+        onDone: () {
+          _inboundSockets.remove(socket);
+        },
+        onError: (_) {
+          return _inboundSockets.remove(socket);
+        },
       );
     });
 
@@ -73,27 +85,28 @@ class ActorNode {
     if (_closed) {
       return;
     }
-    _closed = true;
 
+    _closed = true;
     for (final proxy in _activeProxies.toList()) {
       system.stop(proxy);
     }
-    _activeProxies.clear();
 
+    _activeProxies.clear();
     for (final bridge in _activeReplyBridges.toList()) {
       system.stop(bridge);
     }
+
     _activeReplyBridges.clear();
     _exposedActors.clear();
-
     for (final peer in _peers.values.toList()) {
       await peer.close();
     }
-    _peers.clear();
 
+    _peers.clear();
     for (final socket in _inboundSockets.toList()) {
       await socket.close();
     }
+
     _inboundSockets.clear();
 
     await _server?.close(force: true);
@@ -105,9 +118,11 @@ class ActorNode {
     if (_closed) {
       throw StateError('Cannot expose "$path" on a closed ActorNode.');
     }
+
     if (path.trim().isEmpty) {
       throw ArgumentError.value(path, 'path', 'Must not be empty.');
     }
+
     if (_exposedActors.containsKey(path)) {
       throw ArgumentError.value(
         path,
@@ -115,6 +130,7 @@ class ActorNode {
         'An actor is already exposed at "$path".',
       );
     }
+
     if (!system.activeActors.contains(actor)) {
       throw StateError('Cannot expose terminated actor $actor at "$path".');
     }
@@ -125,74 +141,35 @@ class ActorNode {
     });
   }
 
-  /// Removes [path] from the public remote registry.
-  void unexpose(String path) {
-    _exposedActors.remove(path);
-  }
-
   /// Creates a transparent local proxy [ActorRef<Msg>] forwarding all messages
   /// over WebSocket to the actor exposed at [remotePath] on [wsUrl].
   ActorRef<Msg> remoteRef<Msg, ReplyMsg>(
     String wsUrl,
     String remotePath, {
     ReplyExtractor<Msg, ReplyMsg>? extractReplyTo,
-    Duration replyTimeout = const Duration(seconds: 30),
   }) {
     if (_closed) {
       throw StateError('Cannot create remoteRef on a closed ActorNode.');
     }
 
-    final peer = _peers.putIfAbsent(
-      wsUrl,
-      () => _OutboundPeer(
-        wsUrl,
-        onMessage: _handleIncomingFrame,
-        onDisconnected: () => _peers.remove(wsUrl),
-      ),
-    );
-
+    final peer = _obtainPeer(wsUrl);
     late final ActorRef<Object?> rawProxy;
     rawProxy = system.spawn<Object?>(
       'remote($remotePath@$wsUrl)',
       (ctx) {
         return Behavior<Object?>(
           (rawMsg) {
-            if (rawMsg is _FailRemoteProxy) {
-              Error.throwWithStackTrace(rawMsg.error, rawMsg.stackTrace);
-            }
-
-            final msg = rawMsg as Msg;
-            final localReplyRef = _resolveReplyRef<Msg, ReplyMsg>(
-              msg,
-              extractReplyTo,
+            return _onProxyMessage<Msg, ReplyMsg>(
+              rawProxy: rawProxy,
+              peer: peer,
+              remotePath: remotePath,
+              rawMsg: rawMsg,
+              extractReplyTo: extractReplyTo,
             );
-
-            String? replyPath;
-            if (localReplyRef != null) {
-              replyPath = _registerOutboundReplyBridge<ReplyMsg>(
-                localReplyRef,
-                replyTimeout: replyTimeout,
-              );
-            }
-
-            final envelope = <String, dynamic>{
-              'target': remotePath,
-              'message': registry.encode(msg),
-              if (replyPath != null) 'replyPath': replyPath,
-            };
-
-            peer.send(
-              jsonEncode(envelope),
-              onError: (err, st) {
-                if (system.activeActors.contains(rawProxy)) {
-                  system.send(rawProxy, _FailRemoteProxy(err, st));
-                }
-              },
-            );
-
-            return Behavior.same();
           },
-          onStop: () => _activeProxies.remove(rawProxy),
+          onStop: () {
+            _unregisterProxy(rawProxy);
+          },
         );
       },
     );
@@ -201,58 +178,24 @@ class ActorNode {
     return ActorRef<Msg>.castFrom(rawProxy);
   }
 
-  ActorRef<ReplyMsg>? _resolveReplyRef<Msg, ReplyMsg>(
-    Msg msg,
-    ReplyExtractor<Msg, ReplyMsg>? extractReplyTo,
-  ) {
-    if (extractReplyTo != null) {
-      return extractReplyTo(msg);
-    }
-    if (msg is RequestMessage) {
-      final rawReply = msg.replyTo;
-      if (rawReply != null) {
-        return rawReply.castTo<ReplyMsg>();
-      }
-    }
-    return null;
+  /// Removes [path] from the public remote registry.
+  void unexpose(String path) {
+    _exposedActors.remove(path);
   }
 
-  String _registerOutboundReplyBridge<ReplyMsg>(
-    ActorRef<ReplyMsg> localReplyRef, {
-    required Duration replyTimeout,
-  }) {
-    final replyPath = '_reply_${++_replyCounter}';
-    Timer? expiryTimer;
+  void _cleanupOutboundBridge(String replyPath, ActorRef<Object?> bridge) {
+    unexpose(replyPath);
+    _activeReplyBridges.remove(bridge);
+  }
 
-    late final ActorRef<Object?> bridge;
-    bridge = system.spawn<Object?>(
-      'RemoteReplyBridge#$replyPath',
-      (bCtx) {
-        expiryTimer =
-            bCtx.scheduleSelf(const _ReplyBridgeTimeout(), replyTimeout);
-        return Behavior<Object?>(
-          (incoming) {
-            if (incoming is _ReplyBridgeTimeout) {
-              unexpose(replyPath);
-              return Behavior.stopped();
-            }
-            expiryTimer?.cancel();
-            unexpose(replyPath);
-            bCtx.send(localReplyRef, incoming as ReplyMsg);
-            return Behavior.stopped();
-          },
-          onStop: () {
-            expiryTimer?.cancel();
-            unexpose(replyPath);
-            _activeReplyBridges.remove(bridge);
-          },
-        );
-      },
-    );
-
-    _activeReplyBridges.add(bridge);
-    _exposedActors[replyPath] = bridge;
-    return replyPath;
+  void _forwardProxyError(
+    ActorRef<Object?> rawProxy,
+    Object err,
+    StackTrace st,
+  ) {
+    if (system.activeActors.contains(rawProxy)) {
+      system.send(rawProxy, _FailRemoteProxy(err, st));
+    }
   }
 
   void _handleIncomingFrame(WebSocket socket, Object? raw) {
@@ -265,23 +208,23 @@ class ActorNode {
       final targetPath = frame['target'] as String;
       final messageMap = (frame['message'] as Map).cast<String, dynamic>();
       final replyPath = frame['replyPath'] as String?;
-
       final targetActor = _exposedActors[targetPath];
       if (targetActor == null) {
         system.log(
           '[RemoteDeadLetter] No local actor exposed at "$targetPath".',
         );
+
         return;
       }
 
       var decodedMessage = registry.decode(messageMap);
-
       if (replyPath != null && decodedMessage is RequestMessage) {
         final replyBridge = _spawnInboundReplyBridge(
           socket,
           replyPath: replyPath,
           targetActor: targetActor,
         );
+
         decodedMessage = decodedMessage.withReplyTo(replyBridge);
       }
 
@@ -289,6 +232,125 @@ class ActorNode {
     } catch (e, st) {
       system.log('[RemoteError] Failed to dispatch incoming frame: $e\n$st');
     }
+  }
+
+  _OutboundPeer _obtainPeer(String wsUrl) {
+    return _peers.putIfAbsent(
+      wsUrl,
+      () {
+        return _OutboundPeer(
+          wsUrl,
+          onMessage: _handleIncomingFrame,
+          onDisconnected: () {
+            _removePeer(wsUrl);
+          },
+        );
+      },
+    );
+  }
+
+  Behavior<Object?> _onOutboundBridgeMessage<ReplyMsg>({
+    required ActorContext<Object?> bCtx,
+    required ActorRef<ReplyMsg> localReplyRef,
+    required Object? incoming,
+  }) {
+    if (incoming is _LocalReplyTerminated) {
+      return Behavior.stopped();
+    }
+
+    bCtx.send(localReplyRef, incoming as ReplyMsg);
+    return Behavior.stopped();
+  }
+
+  Behavior<Object?> _onProxyMessage<Msg, ReplyMsg>({
+    required ActorRef<Object?> rawProxy,
+    required _OutboundPeer peer,
+    required String remotePath,
+    required Object? rawMsg,
+    required ReplyExtractor<Msg, ReplyMsg>? extractReplyTo,
+  }) {
+    if (rawMsg is _FailRemoteProxy) {
+      Error.throwWithStackTrace(rawMsg.error, rawMsg.stackTrace);
+    }
+
+    final msg = rawMsg as Msg;
+    final localReplyRef = _resolveReplyRef<Msg, ReplyMsg>(msg, extractReplyTo);
+    final replyPath = localReplyRef != null
+        ? _registerOutboundReplyBridge<ReplyMsg>(localReplyRef)
+        : null;
+
+    final envelope = <String, dynamic>{
+      'target': remotePath,
+      'message': registry.encode(msg),
+      if (replyPath != null) 'replyPath': replyPath,
+    };
+
+    peer.send(
+      jsonEncode(envelope),
+      onError: (err, st) {
+        _forwardProxyError(rawProxy, err, st);
+      },
+    );
+
+    return Behavior.same();
+  }
+
+  String _registerOutboundReplyBridge<ReplyMsg>(
+    ActorRef<ReplyMsg> localReplyRef,
+  ) {
+    final replyPath = '_reply_${++_replyCounter}';
+
+    late final ActorRef<Object?> bridge;
+    bridge = system.spawn<Object?>(
+      'RemoteReplyBridge#$replyPath',
+      (bCtx) {
+        bCtx.watch<ReplyMsg>(
+          target: localReplyRef,
+          onTerminated: (_) {
+            return const _LocalReplyTerminated();
+          },
+        );
+
+        return Behavior<Object?>(
+          (incoming) {
+            return _onOutboundBridgeMessage<ReplyMsg>(
+              bCtx: bCtx,
+              localReplyRef: localReplyRef,
+              incoming: incoming,
+            );
+          },
+          onStop: () {
+            _cleanupOutboundBridge(replyPath, bridge);
+          },
+        );
+      },
+    );
+
+    _activeReplyBridges.add(bridge);
+    _exposedActors[replyPath] = bridge;
+    return replyPath;
+  }
+
+  void _removePeer(String wsUrl) {
+    _peers.remove(wsUrl);
+  }
+
+  ActorRef<ReplyMsg>? _resolveReplyRef<Msg, ReplyMsg>(
+    Msg msg,
+    ReplyExtractor<Msg, ReplyMsg>? extractReplyTo,
+  ) {
+    if (extractReplyTo != null) {
+      return extractReplyTo(msg);
+    }
+
+    if (msg is RequestMessage) {
+      final rawReply = msg.replyTo;
+      if (rawReply != null) {
+        return rawReply.castTo<ReplyMsg>();
+      }
+    }
+
+    return null;
   }
 
   ActorRef<Object?> _spawnInboundReplyBridge(
@@ -302,7 +364,9 @@ class ActorNode {
       (ctx) {
         ctx.watch<Object?>(
           target: targetActor.castTo<Object?>(),
-          onTerminated: (_) => const _InboundTargetTerminated(),
+          onTerminated: (_) {
+            return const _InboundTargetTerminated();
+          },
         );
 
         return Behavior<Object?>(
@@ -310,6 +374,7 @@ class ActorNode {
             if (replyPayload is _InboundTargetTerminated) {
               return Behavior.stopped();
             }
+
             if (!_closed && socket.readyState == WebSocket.open) {
               final replyFrame = <String, dynamic>{
                 'target': replyPath,
@@ -317,9 +382,12 @@ class ActorNode {
               };
               socket.add(jsonEncode(replyFrame));
             }
+
             return Behavior.stopped();
           },
-          onStop: () => _activeReplyBridges.remove(replyBridge),
+          onStop: () {
+            _activeReplyBridges.remove(replyBridge);
+          },
         );
       },
     );
@@ -327,21 +395,25 @@ class ActorNode {
     _activeReplyBridges.add(replyBridge);
     return replyBridge;
   }
+
+  void _unregisterProxy(ActorRef<Object?> proxy) {
+    _activeProxies.remove(proxy);
+  }
 }
 
 final class _FailRemoteProxy {
   final Object error;
   final StackTrace stackTrace;
 
-  const _FailRemoteProxy(this.error, this.stackTrace);
-}
-
-final class _ReplyBridgeTimeout {
-  const _ReplyBridgeTimeout();
+  _FailRemoteProxy(this.error, this.stackTrace);
 }
 
 final class _InboundTargetTerminated {
   const _InboundTargetTerminated();
+}
+
+final class _LocalReplyTerminated {
+  const _LocalReplyTerminated();
 }
 
 class _OutboundPeer {
@@ -399,11 +471,13 @@ class _OutboundPeer {
             unawaited(ws.close());
             return;
           }
+
           _connecting = false;
           _socket = ws;
-
           ws.listen(
-            (raw) => onMessage(ws, raw),
+            (raw) {
+              onMessage(ws, raw);
+            },
             onDone: () {
               _socket = null;
               onDisconnected();

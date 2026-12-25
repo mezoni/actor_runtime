@@ -5,8 +5,8 @@ import 'package:actor_runtime/extensions/abort_controller.dart';
 import 'package:actor_runtime/extensions/actor_test_kit.dart';
 
 import 'package:actor_runtime/extensions/observable.dart';
-import 'package:actor_runtime/src/fsm/fsm.dart';
-import 'package:actor_runtime/src/fsm/fsm_behavior_logic.dart';
+import 'package:actor_runtime/extensions/fsm.dart';
+import 'package:actor_runtime/extensions/fsm_behavior_logic.dart';
 
 import 'package:test/test.dart';
 

@@ -73,7 +73,7 @@ Under the hood, an actor's runtime state, mailbox, behavior stack, and hierarchy
 To ensure deterministic observability and debugging across asynchronous boundaries, message delivery is modeled as a causal arrival event `<T, M, A, P>` based on **Clinger's Actor Event Diagram**:
 
 ```dart
-const ActorEvent({
+ActorEvent({
   required this.id,
   required this.target,      // T: Target actor receiving the message
   required this.message,     // M: Immutable message payload
@@ -99,19 +99,23 @@ The core library stays minimal by design, exposing clean hooks and context primi
 **Included extensions:**
 
 - `abort_controller`
-- `causal_tracer` & `causal_formatters`
-- `event_bus`
-- `fsm` & `observable`
-- `isolate_actor` & `isolate_worker`
-- `test_kit`
-
-**Planned / possible patterns on top of the core:**
-
+- `actor_test_kit`
+- `causal_formatters`
+- `causal_tracer`
 - `circuit_breaker`
+- `event_bus`
+- `event_upcasting`
+- `fsm_behavior_logic`
+- `fsm`
+- `isolate_actor`
+- `isolate_worker`
+- `json_file_journal`
+- `observable`
 - `persistence`
 - `remote`
 - `routers`
 - `saga`
+- `stateful`
 - `supervision`
 - `throttler`
 

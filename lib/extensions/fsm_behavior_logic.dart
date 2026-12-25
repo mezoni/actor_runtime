@@ -1,8 +1,8 @@
 import 'dart:async';
 
-import '../../actors.dart';
-import '../../extensions/abort_controller.dart';
-import '../../extensions/observable.dart';
+import '../actors.dart';
+import 'abort_controller.dart';
+import 'observable.dart';
 
 /// A declarative base class for authoring finite state machine (FSM) actor
 /// logic.

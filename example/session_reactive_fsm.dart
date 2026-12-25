@@ -2,8 +2,8 @@ import 'dart:async';
 
 import 'package:actor_runtime/actors.dart';
 import 'package:actor_runtime/extensions/abort_controller.dart';
-import 'package:actor_runtime/src/fsm/fsm.dart';
-import 'package:actor_runtime/src/fsm/fsm_behavior_logic.dart';
+import 'package:actor_runtime/extensions/fsm.dart';
+import 'package:actor_runtime/extensions/fsm_behavior_logic.dart';
 
 /// Demonstrates authoring an actor with [FsmBehaviorLogic] for state-scoped
 /// lifecycle hooks, `invoke`, cancellation, and timeouts.
@@ -26,7 +26,6 @@ Future<void> main() async {
     switch (state) {
       case SessionState.connected:
         fsm.send(Disconnect());
-        break;
 
       case SessionState.disconnected:
         step++;
@@ -39,7 +38,6 @@ Future<void> main() async {
             finished.complete();
           }
         }
-        break;
 
       default:
         break;
@@ -149,8 +147,6 @@ final class SessionStateMachine
           userName: message.name,
         );
 
-        break;
-
       case SignUp():
         if (state.value != SessionState.disconnected) {
           return Behavior.unhandled();
@@ -162,8 +158,6 @@ final class SessionStateMachine
           userName: message.name,
         );
 
-        break;
-
       case Cancel():
         if (!_isAuthenticating) {
           return Behavior.unhandled();
@@ -171,7 +165,6 @@ final class SessionStateMachine
 
         _data._error = 'Canceled while $_currentOperation.';
         switchState(SessionState.disconnected);
-        break;
 
       case Disconnect():
         if (state.value != SessionState.connected) {
@@ -181,7 +174,6 @@ final class SessionStateMachine
         _data._userId = null;
         _data._error = null;
         switchState(SessionState.disconnected);
-        break;
 
       case _AuthSucceeded():
         if (!_isAuthenticating) {
@@ -191,7 +183,6 @@ final class SessionStateMachine
         _data._userId = message.userId;
         _data._error = null;
         switchState(SessionState.connected);
-        break;
 
       case _AuthFailed():
         if (!_isAuthenticating) {
@@ -200,7 +191,6 @@ final class SessionStateMachine
 
         _data._error = 'Error while $_currentOperation: ${message.reason}';
         switchState(SessionState.disconnected);
-        break;
     }
 
     return Behavior.same();

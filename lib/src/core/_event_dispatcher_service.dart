@@ -1,4 +1,5 @@
 import '_actor_lifecycle_service.dart';
+import '_internal.dart';
 import '_time.dart';
 import 'actor_event.dart';
 import 'actor_ref.dart';
@@ -52,7 +53,7 @@ final class EventDispatcherService {
     final cell = _lifecycle.cellOf(target);
     if (cell == null) {
       _onLog?.call(
-        '[DeadLetter] ${message.runtimeType} for $target dropped (actor stopped).',
+        '[DeadLetter] ${message.runtimeType} for $target dropped (reason: actor stopped).',
       );
 
       return;
@@ -115,10 +116,10 @@ final class EventDispatcherService {
     final cell = _lifecycle.cellOf(target);
     if (cell == null) {
       _onLog?.call(
-        '[DeadLetter] Scheduled ${message.runtimeType} for $target dropped (actor stopped).',
+        '[DeadLetter] Scheduled ${message.runtimeType} for $target dropped (reason: actor stopped).',
       );
 
-      return _scheduler.schedule(Duration.zero, _noop)..cancel();
+      return _scheduler.schedule(Duration.zero, voidCallback)..cancel();
     }
 
     return cell.scheduleOnce<Msg>(
@@ -158,7 +159,7 @@ final class EventDispatcherService {
 
     if (!_lifecycle.isAlive(target)) {
       _onLog?.call(
-        '[DeadLetter] ${message.runtimeType} for $target dropped (actor stopped).',
+        '[DeadLetter] ${message.runtimeType} for $target dropped (reason: actor stopped).',
       );
 
       return;
@@ -173,6 +174,4 @@ final class EventDispatcherService {
       );
     });
   }
-
-  static void _noop() {}
 }

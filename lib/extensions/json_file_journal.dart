@@ -7,23 +7,25 @@ import 'persistence.dart';
 /// Registry mapping runtime Dart types and string type tags to [TypeSerializer]s.
 class JsonCodecRegistry {
   final Map<Type, TypeSerializer<Object?>> _byType = {};
+
   final Map<String, TypeSerializer<Object?>> _byKey = {};
 
-  /// Registers a [TypeSerializer] for type [T].
-  ///
-  /// Throws [ArgumentError] if [T] or [serializer.typeKey] is already registered.
-  void register<T>(TypeSerializer<T> serializer) {
-    if (_byType.containsKey(T)) {
-      throw ArgumentError(
-          'Type $T is already registered in JsonCodecRegistry.');
+  /// Decodes a tagged JSON envelope back into its strongly-typed Dart object.
+  Object? decode(Map<String, dynamic> tagged) {
+    final typeKey = tagged['type'] as String?;
+    if (typeKey == null) {
+      throw FormatException('Missing "type" field in serialized JSON: $tagged');
     }
-    if (_byKey.containsKey(serializer.typeKey)) {
-      throw ArgumentError(
-        'Type tag "${serializer.typeKey}" is already registered in JsonCodecRegistry.',
+
+    final serializer = _byKey[typeKey];
+    if (serializer == null) {
+      throw StateError(
+        'No TypeSerializer registered for type tag "$typeKey".',
       );
     }
-    _byType[T] = serializer;
-    _byKey[serializer.typeKey] = serializer;
+
+    final payload = (tagged['payload'] as Map).cast<String, dynamic>();
+    return serializer.decode(payload);
   }
 
   /// Encodes [value] into a tagged JSON envelope `{"type": ..., "payload": ...}`.
@@ -45,22 +47,23 @@ class JsonCodecRegistry {
     };
   }
 
-  /// Decodes a tagged JSON envelope back into its strongly-typed Dart object.
-  Object? decode(Map<String, dynamic> tagged) {
-    final typeKey = tagged['type'] as String?;
-    if (typeKey == null) {
-      throw FormatException('Missing "type" field in serialized JSON: $tagged');
+  /// Registers a [TypeSerializer] for type [T].
+  ///
+  /// Throws [ArgumentError] if [T] or [serializer.typeKey] is already registered.
+  void register<T>(TypeSerializer<T> serializer) {
+    if (_byType.containsKey(T)) {
+      throw ArgumentError(
+          'Type $T is already registered in JsonCodecRegistry.');
     }
 
-    final serializer = _byKey[typeKey];
-    if (serializer == null) {
-      throw StateError(
-        'No TypeSerializer registered for type tag "$typeKey".',
+    if (_byKey.containsKey(serializer.typeKey)) {
+      throw ArgumentError(
+        'Type tag "${serializer.typeKey}" is already registered in JsonCodecRegistry.',
       );
     }
 
-    final payload = (tagged['payload'] as Map).cast<String, dynamic>();
-    return serializer.decode(payload);
+    _byType[T] = serializer;
+    _byKey[serializer.typeKey] = serializer;
   }
 }
 
@@ -89,7 +92,8 @@ class JsonFileEventJournal implements EventJournal {
 
     final file = _eventsFile(persistenceId);
     final buffer = StringBuffer();
-    for (final env in envelopes) {
+    for (var i = 0; i < envelopes.length; i++) {
+      final env = envelopes[i];
       final causal = env.causalEvent;
       final record = <String, dynamic>{
         'persistenceId': env.persistenceId,
@@ -217,17 +221,17 @@ class JsonFileEventJournal implements EventJournal {
         '${directory.path}/${_safeFileBase(persistenceId)}.events.jsonl');
   }
 
-  File _snapshotFile(String persistenceId) {
-    return File(
-      '${directory.path}/${_safeFileBase(persistenceId)}.snapshot.json',
-    );
-  }
-
   String _safeFileBase(String persistenceId) {
     final sanitized = persistenceId.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
     final encoded =
         base64Url.encode(utf8.encode(persistenceId)).replaceAll('=', '');
     return '${sanitized}_$encoded';
+  }
+
+  File _snapshotFile(String persistenceId) {
+    return File(
+      '${directory.path}/${_safeFileBase(persistenceId)}.snapshot.json',
+    );
   }
 }
 
@@ -237,13 +241,17 @@ final class TypeSerializer<T> {
   final Map<String, dynamic> Function(T value) toJson;
   final T Function(Map<String, dynamic> json) fromJson;
 
-  const TypeSerializer({
+  TypeSerializer({
     required this.typeKey,
     required this.toJson,
     required this.fromJson,
   });
 
-  T decode(Map<String, Object?> json) => fromJson(json);
+  T decode(Map<String, Object?> json) {
+    return fromJson(json);
+  }
 
-  Map<String, Object?> encode(Object? value) => toJson(value as T);
+  Map<String, Object?> encode(Object? value) {
+    return toJson(value as T);
+  }
 }

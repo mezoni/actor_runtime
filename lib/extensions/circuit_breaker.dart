@@ -189,7 +189,7 @@ final class CircuitFailure extends CircuitOutcome<Never> {
 
   final StackTrace stackTrace;
 
-  const CircuitFailure(this.error, this.stackTrace);
+  CircuitFailure(this.error, this.stackTrace);
 }
 
 /// Result wrapper returned from a protected execution.
@@ -212,7 +212,7 @@ enum CircuitState {
 final class CircuitSuccess<R> extends CircuitOutcome<R> {
   final R value;
 
-  const CircuitSuccess(this.value);
+  CircuitSuccess(this.value);
 }
 
 /// Requests protected execution of [task], replying with [CircuitOutcome<R>].
@@ -441,6 +441,7 @@ final class _CircuitBreakerMachine {
     if (_openedAt == null) {
       return resetTimeout;
     }
+
     final elapsed = ctx.system.now - _openedAt!;
     final remaining = resetTimeout - elapsed;
     return remaining.isNegative ? Duration.zero : remaining;

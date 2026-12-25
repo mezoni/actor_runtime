@@ -59,6 +59,7 @@ linter:
     - slash_for_doc_comments
     - sort_pub_dependencies
     - unawaited_futures
+    - unnecessary_breaks
     - unnecessary_lambdas
     - unnecessary_overrides
     - unnecessary_parenthesis
