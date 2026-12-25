@@ -99,19 +99,23 @@ The core library stays minimal by design, exposing clean hooks and context primi
 **Included extensions:**
 
 - `abort_controller`
-- `causal_tracer` & `causal_formatters`
-- `event_bus`
-- `fsm` & `observable`
-- `isolate_actor` & `isolate_worker`
-- `test_kit`
-
-**Planned / possible patterns on top of the core:**
-
+- `actor_test_kit`
+- `causal_formatters`
+- `causal_tracer`
 - `circuit_breaker`
+- `event_bus`
+- `event_upcasting`
+- `fsm_behavior_logic`
+- `fsm`
+- `isolate_actor`
+- `isolate_worker`
+- `json_file_journal`
+- `observable`
 - `persistence`
 - `remote`
 - `routers`
 - `saga`
+- `stateful`
 - `supervision`
 - `throttler`
 
@@ -524,8 +528,8 @@ import 'dart:async';
 
 import 'package:actor_runtime/actors.dart';
 import 'package:actor_runtime/extensions/abort_controller.dart';
-import 'package:actor_runtime/src/fsm/fsm.dart';
-import 'package:actor_runtime/src/fsm/fsm_behavior_logic.dart';
+import 'package:actor_runtime/extensions/fsm.dart';
+import 'package:actor_runtime/extensions/fsm_behavior_logic.dart';
 
 /// Demonstrates authoring an actor with [FsmBehaviorLogic] materialized via
 /// [FsmBehaviorLogic.toBehavior] for state-scoped lifecycle hooks and `invoke`.
@@ -760,8 +764,8 @@ import 'dart:async';
 
 import 'package:actor_runtime/actors.dart';
 import 'package:actor_runtime/extensions/abort_controller.dart';
-import 'package:actor_runtime/src/fsm/fsm.dart';
-import 'package:actor_runtime/src/fsm/fsm_behavior_logic.dart';
+import 'package:actor_runtime/extensions/fsm.dart';
+import 'package:actor_runtime/extensions/fsm_behavior_logic.dart';
 
 /// Demonstrates authoring an actor with [FsmBehaviorLogic] for state-scoped
 /// lifecycle hooks, `invoke`, cancellation, and timeouts.
@@ -1133,18 +1137,29 @@ Output:
 
 ```txt
 --- Full Actor Bridge (spawnInIsolate + request) ---
-[Main Thread] Heartbeat #2 (UI responsive)
-[Main Thread] Heartbeat #26 (UI responsive)
+[Main Thread] Heartbeat #1 (UI responsive)
+[Main Thread] Heartbeat #3 (UI responsive)
+[Main Thread] Heartbeat #4 (UI responsive)
+[Main Thread] Heartbeat #5 (UI responsive)
+[Main Thread] Heartbeat #6 (UI responsive)
+[Main Thread] Heartbeat #11 (UI responsive)
+[Main Thread] Heartbeat #12 (UI responsive)
+[Main Thread] Heartbeat #13 (UI responsive)
+[Main Thread] Heartbeat #14 (UI responsive)
+[Main Thread] Heartbeat #16 (UI responsive)
+[Main Thread] Heartbeat #18 (UI responsive)
+[Main Thread] Heartbeat #19 (UI responsive)
+[Main Thread] Heartbeat #21 (UI responsive)
+[Main Thread] Heartbeat #22 (UI responsive)
+[Main Thread] Heartbeat #23 (UI responsive)
+[Main Thread] Heartbeat #24 (UI responsive)
+[Main Thread] Heartbeat #27 (UI responsive)
 [Main Thread] Actor result: 216816 primes found.
   [System] Actor AskTemp_MathIsolateActor<NIL, 1> terminated (StoppedGracefully).
   [System] Actor MathIsolateActor<NIL, 0> terminated (ForcefullyStopped(manual)).
 
 --- IsolateWorker Facade (spawnIsolateWorker + execute) ---
-[Main Thread] Heartbeat #1 (UI responsive)
-[Main Thread] Heartbeat #2 (UI responsive)
-[Main Thread] Heartbeat #3 (UI responsive)
-[Main Thread] Heartbeat #4 (UI responsive)
-[Main Thread] Heartbeat #26 (UI responsive)
+[Main Thread] Heartbeat #25 (UI responsive)
 [Main Thread] Worker result: 216816 primes found.
   [System] Actor AskTemp_MathIsolateWorker<NIL, 3> terminated (StoppedGracefully).
   [System] Actor MathIsolateWorker<NIL, 2> terminated (ForcefullyStopped(manual)).
@@ -1329,7 +1344,6 @@ Output:
 
 ```txt
 [Main] 1. Sending ComputePrimeCount via system.request...
-[Main UI Thread] Heartbeat #1 (UI responsive)
 [Main UI Thread] Heartbeat #13 (UI responsive)
 [Main]    -> Computed primes: 216816
   [System] Actor AskTemp_MathIsolateActor<NIL, 1> terminated (StoppedGracefully).
@@ -1458,9 +1472,9 @@ Output:
 [Isolate] step 1/5
 [Isolate] step 2/5
 [Isolate] step 3/5
-[Main Thread] Triggering abort at 1223ms...
-[Main Thread] Aborted (AbortException) at 1242ms -> cannot stop Isolate.run()
 [Isolate] step 4/5
+[Main Thread] Triggering abort at 1216ms...
+[Main Thread] Aborted (AbortException) at 1619ms -> cannot stop Isolate.run()
 [Isolate] step 5/5
 [Isolate] Done
 [Main Thread] Result: Completed 5 steps
@@ -1470,8 +1484,8 @@ Output:
 --- 2. IsolateWorker (Hard Stop via AbortSignal) ---
 [Isolate] step 1/5
 [Isolate] step 2/5
-[Main Thread] Triggering abort at 1002ms...
-[Main Thread] Aborted (AbortException) at 1002ms -> stopping worker
+[Main Thread] Triggering abort at 1006ms...
+[Main Thread] Aborted (AbortException) at 1007ms -> stopping worker
   [System] Actor SteppedIsolateWorker<NIL, 0> terminated (ForcefullyStopped(manual)).
 [Main Thread] Worker failed: Bad state: Target actor SteppedIsolateWorker<NIL, 0> terminated before replying (ForcefullyStopped(manual))
   [System] Actor AskTemp_SteppedIsolateWorker<NIL, 1> terminated (StoppedGracefully).
@@ -1851,13 +1865,13 @@ Future<void> main() async {
 Output:
 
 ```txt
+[Analytics] Tracked UserLoggedIn
+[ProfileScreen] Rendering profile for @alice
+[Analytics] Tracked CartUpdated
+[CartBadge] Badge count -> 3
 
 --- Closing ProfileScreen ---
 [System] Actor ProfileScreen<NIL, 2> terminated (ForcefullyStopped(manual)).
-[Analytics] Tracked UserLoggedIn
-[DeadLetter] UserLoggedIn for ProfileScreen<NIL, 2> dropped (reason: actor stopped).
-[Analytics] Tracked CartUpdated
-[CartBadge] Badge count -> 3
 [Analytics] Tracked UserLoggedIn
 [Analytics] Tracked UserLoggedOut
 [System] Actor EventBus<NIL, 0> terminated (ForcefullyStopped(manual)).
@@ -1943,7 +1957,7 @@ Call failed: Bad state: Payment gateway 503 (attempt #1)
 [System] Actor AskTemp_PaymentGatewayBreaker<NIL, 2> terminated (StoppedGracefully).
 Call failed: Bad state: Payment gateway 503 (attempt #2)
 [System] Actor AskTemp_PaymentGatewayBreaker<NIL, 3> terminated (StoppedGracefully).
-Fast-failed: CircuitBreakerOpenException(PaymentGatewayBreaker is OPEN; retry after 0:00:00.294798)
+Fast-failed: CircuitBreakerOpenException(PaymentGatewayBreaker is OPEN; retry after 0:00:00.296725)
 [CircuitBreaker] PaymentGatewayBreaker<NIL, 0>: open -> halfOpen
 [StateChange] open -> halfOpen
 [CircuitBreaker] PaymentGatewayBreaker<NIL, 0>: halfOpen -> closed
@@ -2016,16 +2030,16 @@ Output:
 
 ```txt
 --- Wave 1: Burst of 5 ---
-[+ 53 ms] Dispatched: Wave 1 - Push #1
-[+ 56 ms] Dispatched: Wave 1 - Push #2
-[+157 ms] Dispatched: Wave 1 - Push #3
-[+157 ms] Dispatched: Wave 1 - Push #4
-[+255 ms] Dispatched: Wave 1 - Push #5
+[+ 96 ms] Dispatched: Wave 1 - Push #1
+[+ 96 ms] Dispatched: Wave 1 - Push #2
+[+199 ms] Dispatched: Wave 1 - Push #3
+[+199 ms] Dispatched: Wave 1 - Push #4
+[+301 ms] Dispatched: Wave 1 - Push #5
 
 --- Wave 2: After idle pause ---
-[+391 ms] Dispatched: Wave 2 - Push #1
-[+492 ms] Dispatched: Wave 2 - Push #2
-[+492 ms] Dispatched: Wave 2 - Push #3
+[+444 ms] Dispatched: Wave 2 - Push #1
+[+546 ms] Dispatched: Wave 2 - Push #2
+[+546 ms] Dispatched: Wave 2 - Push #3
   [System] Actor NotificationGateway<NIL, 0> terminated (ForcefullyStopped(manual)).
   [System] Actor NotificationRateLimiter<NIL, 1> terminated (ForcefullyStopped(manual)).
   [DeadLetter] _TargetStopped for NotificationRateLimiter<NIL, 1> dropped (reason: actor stopped).
@@ -2137,7 +2151,7 @@ Output:
 [DbWorker #2] Booted (healthy=true)
   [System] Actor AskTemp_DbConnection<NIL, 3> terminated (StoppedGracefully).
 [Client] Received: Profile(user_2) from worker #2
-  [System] Actor DbConnection-2<evt#5, 0> terminated (ForcefullyStopped(parentStopped)).
+  [System] Actor DbConnection-2<evt#4, 0> terminated (ForcefullyStopped(parentStopped)).
   [System] Actor DbConnection<NIL, 0> terminated (ForcefullyStopped(manual)).
 ```
 
@@ -2688,11 +2702,11 @@ Output:
 ```txt
 [Server] [System] Actor InboundReplyBridge#_reply_1<NIL, 1> terminated (StoppedGracefully).
 [Client] [System] Actor RemoteReplyBridge#_reply_1<NIL, 2> terminated (StoppedGracefully).
-[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:32939)<NIL, 1> terminated (StoppedGracefully).
-Remote reply: Hello, Alice! (from port 32939)
-[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:32939)<NIL, 3> terminated (ForcefullyStopped(idleTimeout)).
-Remote request timed out: TimeoutException: Actor remote(greeter@ws://127.0.0.1:32939)<NIL, 0> did not respond within 0:00:01.000000
-[Client] [System] Actor remote(greeter@ws://127.0.0.1:32939)<NIL, 0> terminated (ForcefullyStopped(manual)).
+[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:42173)<NIL, 1> terminated (StoppedGracefully).
+Remote reply: Hello, Alice! (from port 42173)
+[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:42173)<NIL, 3> terminated (ForcefullyStopped(idleTimeout)).
+Remote request timed out: TimeoutException: Actor remote(greeter@ws://127.0.0.1:42173)<NIL, 0> did not respond within 0:00:01.000000
+[Client] [System] Actor remote(greeter@ws://127.0.0.1:42173)<NIL, 0> terminated (ForcefullyStopped(manual)).
 [Client] [System] Actor RemoteReplyBridge#_reply_2<NIL, 4> terminated (ForcefullyStopped(manual)).
 [Server] [System] Actor InboundReplyBridge#_reply_2<NIL, 2> terminated (ForcefullyStopped(manual)).
 [Client] [DeadLetter] _LocalReplyTerminated for RemoteReplyBridge#_reply_2<NIL, 4> dropped (reason: actor stopped).
