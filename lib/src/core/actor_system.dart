@@ -6,6 +6,7 @@ import 'actor_context.dart';
 import 'actor_event.dart';
 import 'actor_ref.dart';
 import 'behavior.dart';
+import 'message_envelope.dart';
 import 'scheduler.dart';
 import 'termination.dart';
 
@@ -136,6 +137,12 @@ final class ActorSystem {
     Duration delay = Duration.zero,
     int? activatorEventId,
   }) {
+    if (message is MessageEnvelope &&
+        MessageEnvelopeUtils.getContract(message) ==
+            MessagingContract.unbound) {
+      MessageEnvelopeUtils.bindNoReply(message);
+    }
+
     _dispatcher.send(
       target,
       message,

@@ -59,8 +59,8 @@ Behavior<CircuitBreakerMsg> createCircuitBreakerBehavior(
 
   return Behavior<CircuitBreakerMsg>((msg) {
     switch (msg) {
-      case GetCircuitState(:final replyTo):
-        ctx.send(replyTo, machine.state);
+      case GetCircuitState():
+        msg.reply(ctx, machine.state);
         return Behavior.same();
 
       case ResetCircuitBreaker():
@@ -147,7 +147,7 @@ final class CircuitBreaker {
   Future<CircuitState> currentState() {
     return system.askAsync<CircuitBreakerMsg, CircuitState>(
       ref,
-      GetCircuitState.new,
+      GetCircuitState(),
     );
   }
 
@@ -168,11 +168,9 @@ final class CircuitBreaker {
     required void Function(Object error, StackTrace stackTrace) onError,
     Duration? timeout = const Duration(seconds: 30),
   }) {
-    system.request<CircuitBreakerMsg, CircuitOutcome<R>>(
+    system.ask<CircuitBreakerMsg, CircuitOutcome<R>>(
       ref,
-      (replyTo) {
-        return ExecuteProtected<R>(task, replyTo, timeout: timeout);
-      },
+      ExecuteProtected<R>(task, timeout: timeout),
       timeout:
           timeout == null ? null : timeout + const Duration(milliseconds: 50),
       onDone: (outcome) {
@@ -205,9 +203,7 @@ final class CircuitBreaker {
   }) async {
     final outcome = await system.askAsync<CircuitBreakerMsg, CircuitOutcome<R>>(
       ref,
-      (replyTo) {
-        return ExecuteProtected<R>(task, replyTo, timeout: timeout);
-      },
+      ExecuteProtected<R>(task, timeout: timeout),
       timeout:
           timeout == null ? null : timeout + const Duration(milliseconds: 50),
     );
@@ -226,18 +222,16 @@ final class CircuitBreaker {
   /// Useful for administrative recovery overrides or resetting circuit state
   /// between test scenarios.
   void reset() {
-    system.send(ref, const ResetCircuitBreaker());
+    system.send(ref, ResetCircuitBreaker());
   }
 }
 
 /// Sealed base protocol for all control, query, and protected execution
 /// messages accepted by a [CircuitBreaker] actor.
 ///
-/// Implements [RequestMessage] so actor callers can dispatch commands via
-/// `ctx.ask` across both local and remote actor boundaries.
-sealed class CircuitBreakerMsg implements RequestMessage<CircuitBreakerMsg> {
-  const CircuitBreakerMsg();
-}
+/// Implements [IMessageEnvelope] so actor callers can dispatch commands via
+/// `ask` across both local, isolate, and remote actor boundaries.
+sealed class CircuitBreakerMsg implements IMessageEnvelope {}
 
 /// Exception thrown immediately (fast-fail) when invoking a protected
 /// operation while the circuit breaker is in [CircuitState.open] (or while a
@@ -311,79 +305,67 @@ final class CircuitSuccess<R> extends CircuitOutcome<R> {
 }
 
 /// Requests protected execution of [task] through the circuit breaker,
-/// replying to [replyTo] with a [CircuitOutcome<R>].
+/// replying to the caller with a [CircuitOutcome<R>].
 ///
-/// Primarily used by actor callers via `ctx.ask` when coordinating protected
+/// Primarily used by actor callers via `ask` when coordinating protected
 /// asynchronous calls inside a [Behavior].
-final class ExecuteProtected<R> extends CircuitBreakerMsg {
+final class ExecuteProtected<R> extends CircuitBreakerMsg
+    with MessageEnvelope<CircuitBreakerMsg, CircuitOutcome<R>> {
   /// Asynchronous operation to execute when the circuit permits calls.
   final Future<R> Function() task;
-
-  @override
-  final ActorRef<CircuitOutcome<R>> replyTo;
 
   /// Optional maximum execution duration before the request fails with a
   /// [TimeoutException].
   final Duration? timeout;
 
-  /// Creates an [ExecuteProtected] command wrapping [task], [replyTo], and an
-  /// optional [timeout].
-  ExecuteProtected(this.task, this.replyTo, {this.timeout});
+  /// Creates an [ExecuteProtected] command wrapping [task] and an optional
+  /// [timeout].
+  ExecuteProtected(this.task, {this.timeout});
 
   /// Captures the reified generic type argument [R] so the circuit breaker
   /// behavior can invoke [fn] in a type-safe context without erasing [R].
   T captureType<T>(T Function<E>(ExecuteProtected<E> msg) fn) {
     return fn<R>(this);
   }
-
-  @override
-  ExecuteProtected<R> withReplyTo(ActorRef<Object?> replyTo) {
-    return ExecuteProtected<R>(task, replyTo.castTo(), timeout: timeout);
-  }
 }
 
 /// Queries the current [CircuitState] of the circuit breaker, replying to
-/// [replyTo] with [CircuitState.closed], [CircuitState.open], or
+/// the caller with [CircuitState.closed], [CircuitState.open], or
 /// [CircuitState.halfOpen].
-final class GetCircuitState extends CircuitBreakerMsg {
-  @override
-  final ActorRef<CircuitState> replyTo;
-
-  /// Creates a [GetCircuitState] query targeting [replyTo].
-  GetCircuitState(this.replyTo);
-
-  @override
-  GetCircuitState withReplyTo(ActorRef<Object?> replyTo) {
-    return GetCircuitState(replyTo.castTo());
-  }
+final class GetCircuitState extends CircuitBreakerMsg
+    with MessageEnvelope<CircuitBreakerMsg, CircuitState> {
+  /// Creates a [GetCircuitState] query.
+  GetCircuitState();
 }
 
 /// Fire-and-forget command that manually resets the circuit breaker back to
 /// [CircuitState.closed], clearing consecutive failure counts and canceling
 /// any active cooldown timer.
-final class ResetCircuitBreaker extends CircuitBreakerMsg with NoReplyRequest {
+final class ResetCircuitBreaker extends CircuitBreakerMsg
+    with MessageEnvelope<CircuitBreakerMsg, void> {
   /// Creates a [ResetCircuitBreaker] command.
-  const ResetCircuitBreaker();
+  ResetCircuitBreaker();
 }
 
-final class _AttemptHalfOpen extends CircuitBreakerMsg with NoReplyRequest {
-  const _AttemptHalfOpen();
+final class _AttemptHalfOpen extends CircuitBreakerMsg
+    with MessageEnvelope<CircuitBreakerMsg, void> {
+  _AttemptHalfOpen();
 }
 
-final class _CallFailed<R> extends CircuitBreakerMsg with NoReplyRequest {
+final class _CallFailed<R> extends CircuitBreakerMsg
+    with MessageEnvelope<CircuitBreakerMsg, void> {
   final Object error;
 
   final StackTrace stackTrace;
 
-  @override
-  final ActorRef<CircuitOutcome<R>> replyTo;
+  final ExecuteProtected<R> request;
 
   final bool wasTrial;
 
   _CallFailed(
     this.error,
     this.stackTrace,
-    this.replyTo, {
+    this.request, {
     required this.wasTrial,
   });
 
@@ -392,15 +374,15 @@ final class _CallFailed<R> extends CircuitBreakerMsg with NoReplyRequest {
   }
 }
 
-final class _CallSucceeded<R> extends CircuitBreakerMsg with NoReplyRequest {
+final class _CallSucceeded<R> extends CircuitBreakerMsg
+    with MessageEnvelope<CircuitBreakerMsg, void> {
   final R value;
 
-  @override
-  final ActorRef<CircuitOutcome<R>> replyTo;
+  final ExecuteProtected<R> request;
 
   final bool wasTrial;
 
-  _CallSucceeded(this.value, this.replyTo, {required this.wasTrial});
+  _CallSucceeded(this.value, this.request, {required this.wasTrial});
 
   T captureType<T>(T Function<E>(_CallSucceeded<E> msg) fn) {
     return fn<R>(this);
@@ -436,7 +418,7 @@ final class _CircuitBreakerMachine {
     switch (state) {
       case CircuitState.open:
         _rejectFast(
-          msg.replyTo,
+          msg,
           CircuitBreakerOpenException(
             ctx.self.name,
             remainingCooldown: _remainingCooldown(),
@@ -447,7 +429,7 @@ final class _CircuitBreakerMachine {
       case CircuitState.halfOpen:
         if (_trialInFlight) {
           _rejectFast(
-            msg.replyTo,
+            msg,
             CircuitBreakerOpenException(
               ctx.self.name,
               remainingCooldown: resetTimeout,
@@ -465,7 +447,7 @@ final class _CircuitBreakerMachine {
   }
 
   void handleFailure<R>(_CallFailed<R> msg) {
-    ctx.send(msg.replyTo, CircuitFailure(msg.error, msg.stackTrace));
+    msg.request.reply(ctx, CircuitFailure(msg.error, msg.stackTrace));
     if (msg.wasTrial || state == CircuitState.halfOpen) {
       transitionTo(CircuitState.open);
     } else if (state == CircuitState.closed) {
@@ -477,7 +459,7 @@ final class _CircuitBreakerMachine {
   }
 
   void handleSuccess<R>(_CallSucceeded<R> msg) {
-    ctx.send(msg.replyTo, CircuitSuccess<R>(msg.value));
+    msg.request.reply(ctx, CircuitSuccess<R>(msg.value));
     if (msg.wasTrial || state == CircuitState.halfOpen) {
       transitionTo(CircuitState.closed);
     } else if (state == CircuitState.closed) {
@@ -525,7 +507,7 @@ final class _CircuitBreakerMachine {
     } catch (err, st) {
       ctx.send(
         ctx.self,
-        _CallFailed<R>(err, st, msg.replyTo, wasTrial: isTrial),
+        _CallFailed<R>(err, st, msg, wasTrial: isTrial),
       );
       return;
     }
@@ -533,20 +515,20 @@ final class _CircuitBreakerMachine {
     ctx.pipeToSelf<R>(
       future,
       onSuccess: (val) {
-        return _CallSucceeded<R>(val, msg.replyTo, wasTrial: isTrial);
+        return _CallSucceeded<R>(val, msg, wasTrial: isTrial);
       },
       onError: (err, st) {
-        return _CallFailed<R>(err, st, msg.replyTo, wasTrial: isTrial);
+        return _CallFailed<R>(err, st, msg, wasTrial: isTrial);
       },
     );
   }
 
   void _rejectFast<R>(
-    ActorRef<CircuitOutcome<R>> replyTo,
+    ExecuteProtected<R> request,
     Object error,
     StackTrace stackTrace,
   ) {
-    ctx.send(replyTo, CircuitFailure(error, stackTrace));
+    request.reply(ctx, CircuitFailure(error, stackTrace));
   }
 
   Duration _remainingCooldown() {
@@ -561,6 +543,6 @@ final class _CircuitBreakerMachine {
 
   void _scheduleHalfOpenTimer() {
     _cancelHalfOpenTimer();
-    _halfOpenTimer = ctx.scheduleSelf(const _AttemptHalfOpen(), resetTimeout);
+    _halfOpenTimer = ctx.scheduleSelf(_AttemptHalfOpen(), resetTimeout);
   }
 }

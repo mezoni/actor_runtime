@@ -6,15 +6,6 @@ import '../actors.dart';
 import 'json_file_journal.dart';
 import 'remote_transport.dart';
 
-/// Callback signature for extracting an explicit `replyTo` [ActorRef] from an
-/// outbound message [msg] of type [Msg].
-///
-/// Used by [ActorNode.remoteRef] when sending custom request-reply messages
-/// that do not implement [RequestMessage] (or when overriding the default
-/// `msg.replyTo` target). Returning `null` indicates a fire-and-forget message
-/// that does not require a remote reply bridge.
-typedef ReplyExtractor<Msg, ReplyMsg> = ActorRef<ReplyMsg>? Function(Msg msg);
-
 /// Network boundary bridging a local [ActorSystem] with remote nodes over a
 /// pluggable [RemoteTransport].
 ///
@@ -25,6 +16,44 @@ class ActorNode {
   /// Local [ActorSystem] hosting exposed actors, outbound proxies, and
   /// temporary reply bridges managed by this node.
   final ActorSystem system;
+
+  Behavior<Object?> _onOutboundBridgeMessage({
+    required ActorContext<Object?> bCtx,
+    required AnyActorRef localReplyRef,
+    required Object? incoming,
+  }) {
+    if (incoming is _LocalReplyTerminated) {
+      return Behavior.stopped();
+    }
+
+    bCtx.send(localReplyRef, incoming);
+    return Behavior.stopped();
+  }
+
+  String _registerOutboundReplyBridge(AnyActorRef localReplyRef) {
+    final replyPath = '_reply_${++_replyCounter}';
+    final bridge = _spawnOwnedActor(
+      'RemoteReplyBridge#$replyPath',
+      (bCtx) {
+        bCtx.watch(
+          target: localReplyRef,
+          onTerminated: (_) => const _LocalReplyTerminated(),
+        );
+
+        return Behavior<Object?>(
+          (incoming) => _onOutboundBridgeMessage(
+            bCtx: bCtx,
+            localReplyRef: localReplyRef,
+            incoming: incoming,
+          ),
+        );
+      },
+      onTerminated: () => unexpose(replyPath),
+    );
+
+    _exposedActors[replyPath] = bridge;
+    return replyPath;
+  }
 
   /// Codec registry used to serialize outbound messages and deserialize
   /// incoming transport frames.
@@ -85,14 +114,10 @@ class ActorNode {
     );
   }
 
-  /// Creates a transparent local proxy [ActorRef<Msg>] that forwards all sent
-  /// messages over [transport] to the actor exposed at [remotePath] on
-  /// [endpoint].
-  ActorRef<Msg> remoteRef<Msg, ReplyMsg>(
+  ActorRef<Msg> remoteRef<Msg>(
     String endpoint,
-    String remotePath, {
-    ReplyExtractor<Msg, ReplyMsg>? extractReplyTo,
-  }) {
+    String remotePath,
+  ) {
     _ensureOpen('Cannot create remoteRef on a closed ActorNode.');
 
     final peer = _obtainPeer(endpoint);
@@ -100,12 +125,11 @@ class ActorNode {
     rawProxy = _spawnOwnedActor(
       'remote($remotePath@$endpoint)',
       (ctx) => Behavior<Object?>(
-        (rawMsg) => _onProxyMessage<Msg, ReplyMsg>(
+        (rawMsg) => _onProxyMessage<Msg>(
           rawProxy: rawProxy,
           peer: peer,
           remotePath: remotePath,
           rawMsg: rawMsg,
-          extractReplyTo: extractReplyTo,
         ),
       ),
     );
@@ -277,13 +301,13 @@ class ActorNode {
     required AnyActorRef targetActor,
   }) {
     final decoded = registry.decode(messageMap);
-    if (replyPath != null && decoded is RequestMessage) {
+    if (replyPath != null && decoded is IMessageEnvelope) {
       final replyBridge = _spawnInboundReplyBridge(
         session,
         replyPath: replyPath,
         targetActor: targetActor,
       );
-      return decoded.withReplyTo(replyBridge);
+      MessageEnvelopeUtils.bindWithReply(decoded, replyBridge);
     }
     return decoded;
   }
@@ -329,35 +353,30 @@ class ActorNode {
     session.send(jsonEncode(replyFrame));
   }
 
-  Behavior<Object?> _onOutboundBridgeMessage<ReplyMsg>({
-    required ActorContext<Object?> bCtx,
-    required ActorRef<ReplyMsg> localReplyRef,
-    required Object? incoming,
-  }) {
-    if (incoming is _LocalReplyTerminated) {
-      return Behavior.stopped();
-    }
-
-    bCtx.send(localReplyRef, incoming as ReplyMsg);
-    return Behavior.stopped();
-  }
-
-  Behavior<Object?> _onProxyMessage<Msg, ReplyMsg>({
+  Behavior<Object?> _onProxyMessage<Msg>({
     required ActorRef<Object?> rawProxy,
     required _OutboundPeer peer,
     required String remotePath,
     required Object? rawMsg,
-    required ReplyExtractor<Msg, ReplyMsg>? extractReplyTo,
   }) {
     if (rawMsg is _FailRemoteProxy) {
       Error.throwWithStackTrace(rawMsg.error, rawMsg.stackTrace);
     }
 
     final msg = rawMsg as Msg;
-    final localReplyRef = _resolveReplyRef<Msg, ReplyMsg>(msg, extractReplyTo);
-    final replyPath = localReplyRef != null
-        ? _registerOutboundReplyBridge<ReplyMsg>(localReplyRef)
-        : null;
+    final replyPath = switch (msg) {
+      final IMessageEnvelope env => switch (
+            MessageEnvelopeUtils.getContract(env)) {
+          MessagingContract.withReply => _registerOutboundReplyBridge(
+              MessageEnvelopeUtils.getReplyTo(env),
+            ),
+          MessagingContract.noReply => null,
+          MessagingContract.unbound => throw StateError(
+              'Message ${msg.runtimeType} has unbound contract.',
+            ),
+        },
+      _ => null,
+    };
 
     final envelope = <String, dynamic>{
       'target': remotePath,
@@ -387,53 +406,8 @@ class ActorNode {
     );
   }
 
-  String _registerOutboundReplyBridge<ReplyMsg>(
-    ActorRef<ReplyMsg> localReplyRef,
-  ) {
-    final replyPath = '_reply_${++_replyCounter}';
-    final bridge = _spawnOwnedActor(
-      'RemoteReplyBridge#$replyPath',
-      (bCtx) {
-        bCtx.watch<ReplyMsg>(
-          target: localReplyRef,
-          onTerminated: (_) => const _LocalReplyTerminated(),
-        );
-
-        return Behavior<Object?>(
-          (incoming) => _onOutboundBridgeMessage<ReplyMsg>(
-            bCtx: bCtx,
-            localReplyRef: localReplyRef,
-            incoming: incoming,
-          ),
-        );
-      },
-      onTerminated: () => unexpose(replyPath),
-    );
-
-    _exposedActors[replyPath] = bridge;
-    return replyPath;
-  }
-
   void _removePeer(String endpoint) {
     _peers.remove(endpoint);
-  }
-
-  ActorRef<ReplyMsg>? _resolveReplyRef<Msg, ReplyMsg>(
-    Msg msg,
-    ReplyExtractor<Msg, ReplyMsg>? extractReplyTo,
-  ) {
-    if (extractReplyTo != null) {
-      return extractReplyTo(msg);
-    }
-
-    if (msg is RequestMessage) {
-      final rawReply = msg.replyTo;
-      if (rawReply != null) {
-        return rawReply.castTo<ReplyMsg>();
-      }
-    }
-
-    return null;
   }
 
   ActorRef<Object?> _spawnInboundReplyBridge(

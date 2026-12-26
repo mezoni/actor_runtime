@@ -8,17 +8,10 @@ import 'package:actor_runtime/extensions/remote_transport.dart';
 import 'package:actor_runtime/extensions/websocket_transport.dart';
 import 'package:test/test.dart';
 
-final class _WsPing implements RequestMessage<_WsPing> {
+final class _WsPing with MessageEnvelope<_WsPing, String> {
   final String payload;
 
-  @override
-  final ActorRef<String> replyTo;
-
-  const _WsPing(this.payload, this.replyTo);
-
-  @override
-  _WsPing withReplyTo(ActorRef<Object?> newReplyTo) =>
-      _WsPing(payload, newReplyTo.castTo());
+  _WsPing(this.payload);
 }
 
 void main() {
@@ -87,7 +80,6 @@ void main() {
               toJson: (m) => {'payload': m.payload},
               fromJson: (json) => _WsPing(
                 json['payload'] as String,
-                ActorRef<String>('placeholder'),
               ),
             ),
           )
@@ -118,19 +110,19 @@ void main() {
           );
           final echo = serverSystem.spawn<_WsPing>('Echo', (ctx) {
             return Behavior((msg) {
-              ctx.send(msg.replyTo, 'ws:${msg.payload}');
+              msg.reply(ctx, 'ws:${msg.payload}');
               return Behavior.same();
             });
           });
           serverNode.expose('echo', echo);
 
-          final remoteEcho = clientNode.remoteRef<_WsPing, String>(
+          final remoteEcho = clientNode.remoteRef<_WsPing>(
             'ws://$bound',
             'echo',
           );
-          final result = await clientSystem.askAsync<_WsPing, String>(
+          final result = await clientSystem.askAsync(
             remoteEcho,
-            (replyTo) => _WsPing('ok', replyTo),
+            _WsPing('ok'),
             timeout: const Duration(seconds: 5),
           );
 

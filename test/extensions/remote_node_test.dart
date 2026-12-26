@@ -7,19 +7,6 @@ import 'package:actor_runtime/extensions/json_file_journal.dart';
 import 'package:actor_runtime/extensions/remote_node.dart';
 import 'package:test/test.dart';
 
-final class _EchoReq implements RequestMessage<_EchoReq> {
-  final String text;
-
-  @override
-  final ActorRef<String> replyTo;
-
-  const _EchoReq(this.text, this.replyTo);
-
-  @override
-  _EchoReq withReplyTo(ActorRef<Object?> newReplyTo) =>
-      _EchoReq(text, newReplyTo.castTo());
-}
-
 void main() {
   group('ActorNode (Before / During / After via ActorTestKit)', () {
     late JsonCodecRegistry registry;
@@ -48,7 +35,6 @@ void main() {
             toJson: (m) => {'text': m.text},
             fromJson: (json) => _EchoReq(
               json['text'] as String,
-              ActorRef<String>('placeholder'),
             ),
           ),
         )
@@ -90,26 +76,26 @@ void main() {
     });
 
     test(
-      '1. During (Request-Reply): routes askAsync replies transparently via RequestMessage',
+      '1. During (Request-Reply): routes askAsync replies transparently via MessageEnvelope',
       () async {
         final endpoint = await serverNode.listen('inmem://server:0');
 
         final echoActor = serverKit.system.spawn<_EchoReq>('RemoteEcho', (ctx) {
           return Behavior((msg) {
-            ctx.send(msg.replyTo, 'remote:${msg.text}');
+            msg.reply(ctx, 'remote:${msg.text}');
             return Behavior.same();
           });
         });
         serverNode.expose('echo', echoActor);
 
-        final remoteEcho = clientNode.remoteRef<_EchoReq, String>(
+        final remoteEcho = clientNode.remoteRef<_EchoReq>(
           endpoint,
           'echo',
         );
 
         final replyFuture = clientKit.system.askAsync<_EchoReq, String>(
           remoteEcho,
-          (replyTo) => _EchoReq('hello_cluster', replyTo),
+          _EchoReq('hello_cluster'),
           timeout: const Duration(seconds: 5),
         );
 
@@ -134,7 +120,7 @@ void main() {
         final collector = serverKit.createProbe<String>('Collector');
         serverNode.expose('collector', collector.ref);
 
-        final remoteCollector = clientNode.remoteRef<String, void>(
+        final remoteCollector = clientNode.remoteRef<String>(
           endpoint,
           'collector',
         );
@@ -184,7 +170,7 @@ void main() {
       '4. During: triggers DeathWatch when remote endpoint is unreachable',
       () async {
         final watcher = clientKit.createProbe<String>('Watcher');
-        final unreachableRef = clientNode.remoteRef<_EchoReq, String>(
+        final unreachableRef = clientNode.remoteRef<_EchoReq>(
           'inmem://missing:9999',
           'missing',
         );
@@ -192,7 +178,7 @@ void main() {
 
         clientKit.system.send(
           unreachableRef,
-          _EchoReq('ping', ActorRef<String>('unused')),
+          _EchoReq('ping'),
         );
 
         await pumpEventQueue();
@@ -219,14 +205,14 @@ void main() {
         });
         serverNode.expose('flaky', flakyService);
 
-        final remoteFlaky = clientNode.remoteRef<_EchoReq, String>(
+        final remoteFlaky = clientNode.remoteRef<_EchoReq>(
           endpoint,
           'flaky',
         );
 
-        final askFuture = clientKit.system.askAsync<_EchoReq, String>(
+        final askFuture = clientKit.system.askAsync(
           remoteFlaky,
-          (replyTo) => _EchoReq('drop_me', replyTo),
+          _EchoReq('drop_me'),
           timeout: const Duration(milliseconds: 100),
         );
         final assertTimeout = expectLater(
@@ -263,14 +249,14 @@ void main() {
         final blackhole = serverKit.createProbe<_EchoReq>('Blackhole');
         serverNode.expose('blackhole', blackhole.ref);
 
-        final remoteBlackhole = clientNode.remoteRef<_EchoReq, String>(
+        final remoteBlackhole = clientNode.remoteRef<_EchoReq>(
           endpoint,
           'blackhole',
         );
 
-        final pendingAsk = clientKit.system.askAsync<_EchoReq, String>(
+        final pendingAsk = clientKit.system.askAsync(
           remoteBlackhole,
-          (replyTo) => _EchoReq('hang', replyTo),
+          _EchoReq('hang'),
           timeout: const Duration(seconds: 5),
         );
         final assertRejected = expectLater(pendingAsk, throwsStateError);
@@ -288,7 +274,7 @@ void main() {
         expect(clientKit.system.activeActorCount, 0);
 
         expect(
-          () => clientNode.remoteRef<_EchoReq, String>(
+          () => clientNode.remoteRef<_EchoReq>(
             endpoint,
             'blackhole',
           ),
@@ -304,14 +290,14 @@ void main() {
         final silentProbe = serverKit.createProbe<_EchoReq>('Silent');
         serverNode.expose('silent', silentProbe.ref);
 
-        final remoteSilent = clientNode.remoteRef<_EchoReq, String>(
+        final remoteSilent = clientNode.remoteRef<_EchoReq>(
           endpoint,
           'silent',
         );
 
-        final askFuture = clientKit.system.askAsync<_EchoReq, String>(
+        final askFuture = clientKit.system.askAsync(
           remoteSilent,
-          (replyTo) => _EchoReq('slow_call', replyTo),
+          _EchoReq('slow_call'),
           timeout: const Duration(milliseconds: 100),
         );
         final assertTimeout = expectLater(
@@ -384,13 +370,13 @@ void main() {
         final echoActor = slowServerSystem.spawn<_EchoReq>(
           'SlowEcho',
           (ctx) => Behavior((msg) {
-            ctx.send(msg.replyTo, 'delayed:${msg.text}');
+            msg.reply(ctx, 'delayed:${msg.text}');
             return Behavior.same();
           }),
         );
         slowServerNode.expose('echo', echoActor);
 
-        final remoteEcho = slowClientNode.remoteRef<_EchoReq, String>(
+        final remoteEcho = slowClientNode.remoteRef<_EchoReq>(
           endpoint,
           'echo',
         );
@@ -399,9 +385,9 @@ void main() {
         String? replyValue;
         unawaited(
           slowClientSystem
-              .askAsync<_EchoReq, String>(
+              .askAsync(
             remoteEcho,
-            (replyTo) => _EchoReq('ping', replyTo),
+            _EchoReq('ping'),
             timeout: const Duration(seconds: 5),
           )
               .then((value) {
@@ -444,10 +430,16 @@ void main() {
           throwsStateError,
         );
         expect(
-          () => serverNode.remoteRef<String, void>(endpoint, 'probe'),
+          () => serverNode.remoteRef<String>(endpoint, 'probe'),
           throwsStateError,
         );
       },
     );
   });
+}
+
+final class _EchoReq with MessageEnvelope<_EchoReq, String> {
+  final String text;
+
+  _EchoReq(this.text);
 }

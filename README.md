@@ -132,6 +132,8 @@ This example demonstrates asynchronous request-reply communication between two f
 - **Scoped Ask Pattern (`ctx.ask`):** Rather than manually tracking `correlationId` maps or coupling `AirlineMsg` to `OrderMsg`, `order_service` uses `ctx.ask` to spawn a short-lived child responder per request. Each request's context (`orderId`, `flightNumber`) is safely captured in the mapper callbacks (`onSuccess` / `onError`), with built-in timeout and target-termination handling.
 - **Behavior Designation (`become`):** Rather than mutating internal fields, each actor handles a message by transforming its parameters and returning a new `Behavior` instance (or `Behavior.same()` when no change is needed).
 
+[example/request_reply.dart](https://github.com/mezoni/actor_runtime/blob/main/example/request_reply.dart)
+
 ```dart
 import 'dart:async';
 
@@ -290,7 +292,7 @@ Future<void> main() async {
   system.send(orders, CreateOrder(orderId: 'def-456', flightNumber: 'SU-100'));
   system.send(orders, CreateOrder(orderId: 'xyz-789', flightNumber: 'SU-200'));
 
-  await Future<void>.delayed(const Duration(milliseconds: 100));
+  await Future<void>.delayed(const Duration(milliseconds: 500));
   system.terminateAll();
 }
 ```
@@ -308,10 +310,10 @@ Output:
 [System] Actor AskTemp_airline_service<evt#2, 0> terminated (StoppedGracefully).
 [System] Actor AskTemp_airline_service<evt#3, 0> terminated (StoppedGracefully).
 [Orders] Order abc-123 for SU-100 -> CONFIRMED
+[Orders] Order def-456 for SU-100 -> REJECTED (no seats)
+[Orders] Order xyz-789 for SU-200 -> REJECTED (no seats)
 [System] Actor airline_service<NIL, 0> terminated (ForcefullyStopped(manual)).
 [System] Actor order_service<NIL, 1> terminated (ForcefullyStopped(manual)).
-[DeadLetter] _OrderChecked for order_service<NIL, 1> dropped (reason: actor stopped).
-[DeadLetter] _OrderChecked for order_service<NIL, 1> dropped (reason: actor stopped).
 ```
 
 ### Session Lifecycle: Functional Behavior Style
@@ -321,6 +323,8 @@ This example models a multi-phase client session (`disconnected` -> `connecting`
 - **Behavior-per-Phase:** Each session phase is represented by a dedicated `Behavior` factory (`disconnectedState`, `connectingState`, `authenticatedState`) that handles only the messages valid for that phase and returns `Behavior.unhandled()` for others.
 - **Ephemeral Child Workers:** During authentication, the actor spawns a short-lived `auth_worker` child actor that validates the token, replies to `ctx.self`, and stops (`Behavior.stopped()`).
 - **Lifecycle Hooks (`onExit` & `onStop`):** Entering `authenticatedState` schedules a self-addressed `_InactivityTimeout` timer (`ctx.scheduleSelf`), which is automatically canceled in `onExit` whenever the behavior is replaced, while `onStop` handles final cleanup on termination.
+
+[example/session_functional.dart](https://github.com/mezoni/actor_runtime/blob/main/example/session_functional.dart)
 
 ```dart
 import 'dart:async';
@@ -525,6 +529,8 @@ This example implements the exact same session workflow using `FsmBehaviorLogic`
 - **Explicit State Enum & Pattern Matching:** States are modeled via `SessionState` and handled cleanly with Dart record pattern matching (`switch ((message, state.value))`), including global transitions like `(_, Disconnect())`.
 - **Declarative Transitions (`switchState`):** State changes trigger scoped `entry`, `action`, and `exit` hooks automatically without duplicating cleanup logic across message branches.
 - **State-Scoped Async Tasks (`invoke` & `AbortSignal`):** Both the authentication check and the inactivity watchdog run inside `invoke((signal) async { ... })`—meaning any pending async work or timer is automatically aborted and cleaned up the moment the actor leaves that state or stops.
+
+[example/session_fsm.dart](https://github.com/mezoni/actor_runtime/blob/main/example/session_fsm.dart)
 
 ```dart
 import 'dart:async';
@@ -761,6 +767,8 @@ Going one step further, the `Fsm` facade turns an actor into a standalone, react
 - **High-Level `Fsm` Facade:** Instead of dealing with raw `ActorRef` addresses, callers interact with a dedicated `Fsm` handle exposing `fsm.send(...)`, `fsm.stop()`, and direct synchronous access to `fsm.state` and `fsm.data`.
 - **Reactive `Observable` Model:** Both the machine's current state (`fsm.state`) and fine-grained fields inside `SessionData` (`userId`, `commandCount`, `lastError`) are `Observable` values that notify UI listeners synchronously upon transitions.
 - **State-Bound Async Tasks (`invoke`):** Executes async work inside a state and maps its result (`onDone`) or failure (`onError`) to self-sent messages; if the state changes or the machine stops, `signal` is triggered and neither `onDone` nor `onError` will execute.
+
+[example/session_reactive_fsm.dart](https://github.com/mezoni/actor_runtime/blob/main/example/session_reactive_fsm.dart)
 
 ```dart
 import 'dart:async';
@@ -1004,6 +1012,8 @@ This example executes the same CPU-intensive prime-counting computation (`countP
 - **Event-Driven Worker Facade (`spawnIsolateWorker` + `execute`):** Built directly on top of `spawnInIsolate`, this facade hides `ActorRef`, message envelopes, and `replyTo` wiring behind a reusable worker handle that delivers results or errors via `onDone` and `onError` callbacks.
 - **Immediate Handle & Startup Buffering:** `spawnInIsolate` immediately returns an `ActorRef` and `spawnIsolateWorker` immediately returns an `IsolateWorker` (no `await` required) while the backing `Isolate` boots in the background; any messages sent in the meantime are buffered and flushed once the isolate signals readiness.
 
+[example/isolate_example.dart](https://github.com/mezoni/actor_runtime/blob/main/example/isolate_example.dart)
+
 ```dart
 import 'dart:async';
 
@@ -1139,15 +1149,43 @@ Output:
 --- Full Actor Bridge (spawnInIsolate + request) ---
 [Main Thread] Heartbeat #1 (UI responsive)
 [Main Thread] Heartbeat #2 (UI responsive)
-[Main Thread] Heartbeat #3 (UI responsive)
+[Main Thread] Heartbeat #9 (UI responsive)
 [Main Thread] Heartbeat #26 (UI responsive)
 [Main Thread] Actor result: 216816 primes found.
   [System] Actor AskTemp_MathIsolateActor<NIL, 1> terminated (StoppedGracefully).
   [System] Actor MathIsolateActor<NIL, 0> terminated (ForcefullyStopped(manual)).
 
 --- IsolateWorker Facade (spawnIsolateWorker + execute) ---
+[Main Thread] Heartbeat #1 (UI responsive)
+[Main Thread] Heartbeat #2 (UI responsive)
+[Main Thread] Heartbeat #3 (UI responsive)
+[Main Thread] Heartbeat #4 (UI responsive)
+[Main Thread] Heartbeat #5 (UI responsive)
+[Main Thread] Heartbeat #6 (UI responsive)
+[Main Thread] Heartbeat #7 (UI responsive)
+[Main Thread] Heartbeat #8 (UI responsive)
+[Main Thread] Heartbeat #9 (UI responsive)
+[Main Thread] Heartbeat #10 (UI responsive)
+[Main Thread] Heartbeat #11 (UI responsive)
+[Main Thread] Heartbeat #12 (UI responsive)
+[Main Thread] Heartbeat #13 (UI responsive)
+[Main Thread] Heartbeat #14 (UI responsive)
+[Main Thread] Heartbeat #15 (UI responsive)
+[Main Thread] Heartbeat #16 (UI responsive)
+[Main Thread] Heartbeat #17 (UI responsive)
+[Main Thread] Heartbeat #18 (UI responsive)
+[Main Thread] Heartbeat #19 (UI responsive)
+[Main Thread] Heartbeat #20 (UI responsive)
+[Main Thread] Heartbeat #21 (UI responsive)
+[Main Thread] Heartbeat #22 (UI responsive)
+[Main Thread] Heartbeat #23 (UI responsive)
+[Main Thread] Heartbeat #24 (UI responsive)
 [Main Thread] Heartbeat #25 (UI responsive)
+[Main Thread] Heartbeat #26 (UI responsive)
+[Main Thread] Heartbeat #27 (UI responsive)
+[Main Thread] Heartbeat #28 (UI responsive)
   [System] Actor MathIsolateWorker<NIL, 2> terminated (ForcefullyStopped(manual)).
+[Main Thread] Heartbeat #29 (UI responsive)
 [Main Thread] Worker result: 216816 primes found.
   [System] Actor AskTemp_MathIsolateWorker<NIL, 3> terminated (StoppedGracefully).
   [DeadLetter] _AskTargetTerminated for AskTemp_MathIsolateWorker<NIL, 3> dropped (reason: actor stopped).
@@ -1160,6 +1198,8 @@ This example demonstrates a stateful isolate actor (`createHeavyMathActor`) that
 - **Typed Isolate Protocol (`IsolateMessage<Msg>` + `castTo()`):** Implementing `IsolateMessage<Msg>` on the protocol lets `spawnInIsolate` automatically extract `replyTo` targets and rebind isolate bridge references via `copyWith(replyTo)` using `replyTo.castTo()`, keeping each request's `replyTo` strictly typed (`ActorRef<int>`, `ActorRef<String>`) with zero manual routing closures.
 - **Compile-Time Exhaustiveness:** Using a `sealed class` protocol ensures the Dart compiler verifies that every message subtype implements `IsolateMessage` and is handled inside the isolate actor's `switch` expression.
 - **Multiple Interaction Styles:** Demonstrates event-driven `system.request` callbacks, `Future`-based `system.askAsync` calls (serving cached results immediately without blocking the host event loop), and fire-and-forget `system.send` commands on the same isolate actor.
+
+[example/isolate_polymorphic_actor.dart](https://github.com/mezoni/actor_runtime/blob/main/example/isolate_polymorphic_actor.dart)
 
 ```dart
 import 'dart:async';
@@ -1332,7 +1372,7 @@ Output:
 
 ```txt
 [Main] 1. Sending ComputePrimeCount via system.request...
-[Main UI Thread] Heartbeat #14 (UI responsive)
+[Main UI Thread] Heartbeat #13 (UI responsive)
 [Main]    -> Computed primes: 216816
   [System] Actor AskTemp_MathIsolateActor<NIL, 1> terminated (StoppedGracefully).
 [Main] 2. Sending same ComputePrimeCount via system.askAsync...
@@ -1353,6 +1393,8 @@ This example runs two sequential 5-step synchronous computations (`_steppedCompu
 
 - **Unstoppable One-Shot Execution (`Isolate.run()` / `compute()`):** Once started, the caller holds only a `Future` with no handle to the underlying `Isolate`. Triggering `AbortSignal` cannot terminate the background thread—it keeps burning CPU through all 5 steps until completion.
 - **Immediate Hard Termination (`IsolateWorker` + `worker.stop()`):** Because `IsolateWorker` is backed by a supervised `ActorRef` inside `ActorSystem`, wiring `signal.listen` to `worker.stop()` immediately kills the backing isolate mid-execution (stopping at step 2/5), cancels pending `execute` requests via `onError`, and cleans up temporary ask actors.
+
+[example/isolate_worker_vs_compute.dart](https://github.com/mezoni/actor_runtime/blob/main/example/isolate_worker_vs_compute.dart)
 
 ```dart
 import 'dart:async';
@@ -1456,8 +1498,8 @@ Output:
 --- 1. Isolate.run() / compute() (Unstoppable) ---
 [Isolate] step 1/5
 [Isolate] step 2/5
-[Main Thread] Triggering abort at 1005ms...
-[Main Thread] Aborted (AbortException) at 1008ms -> cannot stop Isolate.run()
+[Main Thread] Triggering abort at 1009ms...
+[Main Thread] Aborted (AbortException) at 1011ms -> cannot stop Isolate.run()
 [Isolate] step 3/5
 [Isolate] step 4/5
 [Isolate] step 5/5
@@ -1469,8 +1511,8 @@ Output:
 --- 2. IsolateWorker (Hard Stop via AbortSignal) ---
 [Isolate] step 1/5
 [Isolate] step 2/5
-[Main Thread] Triggering abort at 1017ms...
-[Main Thread] Aborted (AbortException) at 1017ms -> stopping worker
+[Main Thread] Triggering abort at 1010ms...
+[Main Thread] Aborted (AbortException) at 1010ms -> stopping worker
   [System] Actor SteppedIsolateWorker<NIL, 0> terminated (ForcefullyStopped(manual)).
 [Main Thread] Worker failed: Bad state: Target actor SteppedIsolateWorker<NIL, 0> terminated before replying (ForcefullyStopped(manual))
   [System] Actor AskTemp_SteppedIsolateWorker<NIL, 1> terminated (StoppedGracefully).
@@ -1484,6 +1526,8 @@ Because `ActorSystem` models every message arrival as a causal `<T, M, A, P>` ev
 - **Non-Invasive Recording & Indexing:** Stores events in an optional bounded FIFO buffer (`maxEvents`) indexed by event ID, activator ID, creation event ID, and target actor.
 - **Graph Queries & Root-Cause Backtracking:** `where(...)` filters recorded events by actor, message type, or ID range, while `causalChainTo(eventId)` reconstructs the ancestor chain back to the earliest retained trigger.
 - **ASCII & Mermaid Visualization (`CausalAsciiFormatter` / `CausalMermaidFormatter`):** `toAsciiTrees()` renders indented causal trees (including spawned child actors per event and `precursorId` annotations), and `toMermaidFlowchart()` exports diagrams distinguishing causal activation (`activatorId` solid links) from actor creation (`created`) and mailbox receipt order (`precursor` dotted links).
+
+[example/causal_audit.dart](https://github.com/mezoni/actor_runtime/blob/main/example/causal_audit.dart)
 
 ```dart
 import 'dart:async';
@@ -1507,7 +1551,7 @@ Future<void> main() async {
   // Trigger an external root event (activatorId == null).
   system.send(checkout, PlaceOrder('ORD-77', 150));
 
-  await Future<void>.delayed(const Duration(milliseconds: 50));
+  await Future<void>.delayed(const Duration(milliseconds: 200));
 
   // 1. Render hierarchical ASCII tree with spawned child actors and payloads.
   print('\n--- ASCII Causal Tree ---');
@@ -1687,6 +1731,8 @@ flowchart TD
 - **Topic Channels:** Route events to named channels (e.g., `'orders.vip'`, `'ui.cart_badge'`) filtered by payload type `E`.
 - **Automatic Lifecycle Cleanup:** Stopping a subscriber actor automatically removes all of its type and topic subscriptions via DeathWatch—no manual `dispose` or `cancel` bookkeeping required.
 
+[example/event_bus.dart](https://github.com/mezoni/actor_runtime/blob/main/example/event_bus.dart)
+
 ```dart
 import 'dart:async';
 
@@ -1753,7 +1799,7 @@ Future<void> main() async {
 
   bus.publish(OrderPaid('ORD-3', 5000.0), topic: 'orders.vip');
 
-  await Future<void>.delayed(const Duration(milliseconds: 20));
+  await Future<void>.delayed(const Duration(milliseconds: 200));
   system.terminateAll();
 }
 ```
@@ -1776,6 +1822,8 @@ Output:
 ```
 
 For UI-oriented applications (such as Flutter), screen- or widget-scoped actors can subscribe on mount and simply stop when the view disposes:
+
+[example/event_bus_lifecycle.dart](https://github.com/mezoni/actor_runtime/blob/main/example/event_bus_lifecycle.dart)
 
 ```dart
 import 'dart:async';
@@ -1842,7 +1890,7 @@ Future<void> main() async {
   bus.publish(UserLoggedIn('bob'));
   bus.publish(UserLoggedOut());
 
-  await Future<void>.delayed(const Duration(milliseconds: 20));
+  await Future<void>.delayed(const Duration(milliseconds: 200));
   system.terminateAll();
 }
 ```
@@ -1850,13 +1898,13 @@ Future<void> main() async {
 Output:
 
 ```txt
+[Analytics] Tracked UserLoggedIn
+[ProfileScreen] Rendering profile for @alice
+[Analytics] Tracked CartUpdated
+[CartBadge] Badge count -> 3
 
 --- Closing ProfileScreen ---
 [System] Actor ProfileScreen<NIL, 2> terminated (ForcefullyStopped(manual)).
-[Analytics] Tracked UserLoggedIn
-[DeadLetter] UserLoggedIn for ProfileScreen<NIL, 2> dropped (reason: actor stopped).
-[Analytics] Tracked CartUpdated
-[CartBadge] Badge count -> 3
 [Analytics] Tracked UserLoggedIn
 [Analytics] Tracked UserLoggedOut
 [System] Actor EventBus<NIL, 0> terminated (ForcefullyStopped(manual)).
@@ -1871,6 +1919,8 @@ Output:
 - **Failure Threshold & Fast-Fail (`closed` -> `open`):** After `maxFailures` consecutive errors, the breaker trips to `open` and rejects subsequent calls immediately with `CircuitBreakerOpenException` (including `remainingCooldown` computed from the deterministic `Scheduler.now` clock) without invoking the underlying task.
 - **Controlled Recovery (`open` -> `halfOpen` -> `closed`):** Once `resetTimeout` elapses, a single probe call is permitted while concurrent calls continue to fail fast. If the probe succeeds, the breaker closes; if it fails, it re-opens immediately.
 - **Dual API (CPS & Async):** External callers can use `executeAsync` (with `async/await`) or non-blocking CPS `execute`, while actors inside a `Behavior` can send `ExecuteProtected` directly to `breaker.ref` via `ctx.ask`.
+
+[example/circuit_breaker.dart](https://github.com/mezoni/actor_runtime/blob/main/example/circuit_breaker.dart)
 
 ```dart
 import 'dart:async';
@@ -1942,7 +1992,7 @@ Call failed: Bad state: Payment gateway 503 (attempt #1)
 [System] Actor AskTemp_PaymentGatewayBreaker<NIL, 2> terminated (StoppedGracefully).
 Call failed: Bad state: Payment gateway 503 (attempt #2)
 [System] Actor AskTemp_PaymentGatewayBreaker<NIL, 3> terminated (StoppedGracefully).
-Fast-failed: CircuitBreakerOpenException(PaymentGatewayBreaker is OPEN; retry after 0:00:00.297390)
+Fast-failed: CircuitBreakerOpenException(PaymentGatewayBreaker is OPEN; retry after 0:00:00.297467)
 [CircuitBreaker] PaymentGatewayBreaker<NIL, 0>: open -> halfOpen
 [StateChange] open -> halfOpen
 [CircuitBreaker] PaymentGatewayBreaker<NIL, 0>: halfOpen -> closed
@@ -1959,6 +2009,8 @@ Recovered! Result: RECEIPT-#3
 - **Burst Pacing:** Messages up to `maxMessages` are forwarded immediately; excess messages are queued and drained smoothly across subsequent time windows.
 - **Bounded Buffer & Overflow Policies:** Configure `bufferCapacity` and choose how excess load is handled via `ThrottleOverflowPolicy` (`dropNew`, `dropOldest`, or `throwError`).
 - **Automatic Lifecycle Cleanup:** Watches `target` via DeathWatch and automatically stops itself (cancelling any pending refill timers) when the target or parent actor terminates.
+
+[example/throttler.dart](https://github.com/mezoni/actor_runtime/blob/main/example/throttler.dart)
 
 ```dart
 import 'dart:async';
@@ -2006,7 +2058,7 @@ Future<void> main() async {
     system.send(throttledGateway, 'Wave 2 - Push #$i');
   }
 
-  await Future<void>.delayed(const Duration(milliseconds: 150));
+  await Future<void>.delayed(const Duration(milliseconds: 200));
   system.terminateAll();
 }
 ```
@@ -2015,16 +2067,16 @@ Output:
 
 ```txt
 --- Wave 1: Burst of 5 ---
-[+ 29 ms] Dispatched: Wave 1 - Push #1
-[+ 30 ms] Dispatched: Wave 1 - Push #2
-[+145 ms] Dispatched: Wave 1 - Push #3
-[+146 ms] Dispatched: Wave 1 - Push #4
-[+247 ms] Dispatched: Wave 1 - Push #5
+[+ 25 ms] Dispatched: Wave 1 - Push #1
+[+ 26 ms] Dispatched: Wave 1 - Push #2
+[+131 ms] Dispatched: Wave 1 - Push #3
+[+131 ms] Dispatched: Wave 1 - Push #4
+[+232 ms] Dispatched: Wave 1 - Push #5
 
 --- Wave 2: After idle pause ---
-[+374 ms] Dispatched: Wave 2 - Push #1
-[+475 ms] Dispatched: Wave 2 - Push #2
-[+475 ms] Dispatched: Wave 2 - Push #3
+[+373 ms] Dispatched: Wave 2 - Push #1
+[+476 ms] Dispatched: Wave 2 - Push #2
+[+476 ms] Dispatched: Wave 2 - Push #3
   [System] Actor NotificationGateway<NIL, 0> terminated (ForcefullyStopped(manual)).
   [System] Actor NotificationRateLimiter<NIL, 1> terminated (ForcefullyStopped(manual)).
   [DeadLetter] _TargetStopped for NotificationRateLimiter<NIL, 1> dropped (reason: actor stopped).
@@ -2039,6 +2091,8 @@ In a standard actor (`system.spawn`), an unhandled exception terminates the acto
 - **`RestartStrategy`:** Immediately respawns the crashed child while keeping the external `ActorRef` valid, optionally enforcing a sliding-window rate limit (`maxRestarts` within `withinTimeRange`) tracked on the deterministic `Scheduler.now` clock.
 - **`BackoffRestartStrategy`:** Delays restarts with exponential backoff and random jitter (`minBackoff`, `maxBackoff`, `randomFactor`), buffering incoming messages (including `ask` requests with their `replyTo` references) in a bounded `StashBuffer` and replaying them in FIFO order once the new child generation starts.
 - **`StopStrategy` & `EscalateStrategy`:** Either terminates the supervisor permanently (`StopStrategy`) or rethrows the uncaught child exception so a parent supervisor can restart an entire subtree (`EscalateStrategy`).
+
+[example/supervision.dart](https://github.com/mezoni/actor_runtime/blob/main/example/supervision.dart)
 
 ```dart
 import 'dart:async';
@@ -2152,6 +2206,8 @@ When a single actor becomes a bottleneck—or when you want to partition state b
   - `BroadcastRouting` — delivers every message to all active workers at once (e.g., config reloads or cache invalidation).
   - `RandomRouting` — picks an active worker uniformly at random.
 
+[example/routers.dart](https://github.com/mezoni/actor_runtime/blob/main/example/routers.dart)
+
 ```dart
 import 'dart:async';
 
@@ -2237,7 +2293,7 @@ Future<void> main() async {
   );
   system.send(auditGroup, ReloadConfig());
 
-  await Future<void>.delayed(const Duration(milliseconds: 50));
+  await Future<void>.delayed(const Duration(milliseconds: 200));
 
   system.terminateAll();
 }
@@ -2271,6 +2327,8 @@ Output:
 - **Declarative Command Effects (`Effect`):** Your `commandHandler` stays pure and returns `Effect.persist(event)`, `Effect.persistAll(events)`, `Effect.none()`, or `Effect.stop()` with optional `thenRun` side-effect callbacks (such as replying to `replyTo`).
 - **Automatic Snapshots & Fast Replay:** Configure `snapshotEvery` to checkpoint `StateSnapshot` records automatically, minimizing replay time on startup or after a crash.
 - **Built-In Causal Audit Trail:** Every `PersistedEnvelope` records its monotonic `Scheduler.now` timestamp alongside the triggering `ActorEvent` metadata (`causalEvent`), giving you end-to-end traceability out of the box.
+
+[example/persistence.dart](https://github.com/mezoni/actor_runtime/blob/main/example/persistence.dart)
 
 ```dart
 import 'dart:async';
@@ -2465,6 +2523,8 @@ When a business workflow spans multiple actors or external services (such as res
 - **Automatic Reverse-Order Compensation:** If any step throws synchronously or fails asynchronously, the coordinator executes the `compensate` handlers of all previously completed steps in strict reverse order and reports both `compensatedSteps` and any `compensationErrors` via `SagaCompensated`.
 - **Non-Blocking Actor & Async APIs:** External callers can `await system.runSaga(...)` with a configurable `timeout`, while parent actors can call `ctx.startSaga(...)` to receive the `SagaResult` directly in their mailbox without blocking.
 
+[example/saga.dart](https://github.com/mezoni/actor_runtime/blob/main/example/saga.dart)
+
 ```dart
 import 'dart:async';
 
@@ -2568,6 +2628,8 @@ Order rolled back because "ScheduleDelivery" failed: Bad state: Courier API offl
 - **Expose & Connect (`listen`, `expose`, & `remoteRef`):** Bind an `ActorNode` to any transport endpoint, publish local actors under named string paths (`node.expose('greeter', ref)`), and obtain typed proxy references from any peer (`node.remoteRef(endpoint, 'greeter')`).
 - **Automatic Request-Reply Bridging:** Messages implementing `RequestMessage` automatically wire ephemeral reply bridges bound via `DeathWatch` so `ask` and `askAsync` (including caller-side `timeout` cancellation) work transparently across any transport.
 - **Type-Safe JSON Serialization (`JsonCodecRegistry`):** Register `TypeSerializer` adapters once to encode and decode domain messages and replies across nodes (shared with `JsonFileEventJournal` for persistent event logs).
+
+[example/remote.dart](https://github.com/mezoni/actor_runtime/blob/main/example/remote.dart)
 
 ```dart
 import 'dart:async';
@@ -2763,11 +2825,11 @@ Remote request timed out: TimeoutException: Actor remote(greeter@inmem://greeter
 [Client] [DeadLetter] _LocalReplyTerminated for RemoteReplyBridge#_reply_2<NIL, 5> dropped (reason: actor stopped).
 [Server] [System] Actor InboundReplyBridge#_reply_1<NIL, 2> terminated (StoppedGracefully).
 [Client] [System] Actor RemoteReplyBridge#_reply_1<NIL, 3> terminated (StoppedGracefully).
-[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:34983)<NIL, 2> terminated (StoppedGracefully).
-Remote reply: Hello, Alice! (from 127.0.0.1:34983)
-[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:34983)<NIL, 4> terminated (ForcefullyStopped(idleTimeout)).
-Remote request timed out: TimeoutException: Actor remote(greeter@ws://127.0.0.1:34983)<NIL, 1> did not respond within 0:00:00.200000
-[Client] [System] Actor remote(greeter@ws://127.0.0.1:34983)<NIL, 1> terminated (ForcefullyStopped(manual)).
+[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:34959)<NIL, 2> terminated (StoppedGracefully).
+Remote reply: Hello, Alice! (from 127.0.0.1:34959)
+[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:34959)<NIL, 4> terminated (ForcefullyStopped(idleTimeout)).
+Remote request timed out: TimeoutException: Actor remote(greeter@ws://127.0.0.1:34959)<NIL, 1> did not respond within 0:00:00.200000
+[Client] [System] Actor remote(greeter@ws://127.0.0.1:34959)<NIL, 1> terminated (ForcefullyStopped(manual)).
 [Client] [System] Actor RemoteReplyBridge#_reply_2<NIL, 5> terminated (ForcefullyStopped(manual)).
 [Client] [System] Actor ActorNodeCoordinator<NIL, 0> terminated (ForcefullyStopped(manual)).
 [Server] [System] Actor InboundReplyBridge#_reply_2<NIL, 3> terminated (ForcefullyStopped(manual)).
@@ -2783,6 +2845,8 @@ Remote request timed out: TimeoutException: Actor remote(greeter@ws://127.0.0.1:
 - **Zero-Allocation Push Observers (`subscribeState` & `ActorObserver`):** Attach lightweight callbacks with optional initial snapshot replay (`replayCurrent: true`) and automatic change deduplication (`emitOnlyOnChange: true`).
 - **Fine-Grained Slice Selectors (`selectState` & `toSelectedStream`):** Subscribe to a derived slice of state (such as `state.name` or `state.unreadNotifications`) so observers and UI widgets rebuild only when their specific slice changes.
 - **Lazy Dart `Stream` Bridges (`toStateStream`):** Expose actor state or selected slices as standard lazy `Stream`s that subscribe on `listen` and unsubscribe cleanly on `cancel`.
+
+[example/stateful_actor.dart](https://github.com/mezoni/actor_runtime/blob/main/example/stateful_actor.dart)
 
 ```dart
 import 'dart:async';
@@ -2860,7 +2924,7 @@ Future<void> main() async {
   system.send(profileActor, IncrementBadge()); // Triggers ONLY Badge UI
   system.send(profileActor, RenameUser('Bob')); // Triggers ONLY Header UI
 
-  await Future<void>.delayed(const Duration(milliseconds: 30));
+  await Future<void>.delayed(const Duration(milliseconds: 200));
 
   headerSub.unsubscribe();
   await badgeStreamSub.cancel();

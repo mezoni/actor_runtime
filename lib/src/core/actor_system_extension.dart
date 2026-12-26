@@ -3,52 +3,67 @@ import 'dart:async';
 import '_ask.dart';
 import 'actor_ref.dart';
 import 'actor_system.dart';
-import 'messages.dart';
+import 'message_envelope.dart';
 
 extension ActorSystemExtension on ActorSystem {
-  /// Sends a request built by [messageBuilder] to [target] using a pure
-  /// continuation-passing style (CPS) without allocating a [Completer] or [Future].
+  /// Sends a [request] message of type [Msg] to [target] and expects a reply
+  /// of type [Res], invoking [onDone] upon receiving the response or [onError]
+  /// if the request fails.
   ///
-  /// Spawns a temporary root responder actor that monitors [target] and
-  /// invokes [onSuccess] with the reply or [onError] if [target] terminates
-  /// before replying ([StateError]) or fails to respond within [timeout]
-  /// ([TimeoutException]).
-  void ask<Msg extends RequestMessage<Msg>, Res>({
-    required ActorRef<Msg> target,
-    required Msg Function(ActorRef<Res> replyTo) messageBuilder,
-    required void Function(Res response) onSuccess,
+  /// Spawns a temporary root responder actor (`ActorRef<Res>`) as an
+  /// intermediary to receive the reply without blocking the caller. Reports a
+  /// [TimeoutException] to [onError] if [target] does not reply within
+  /// [timeout], or a [StateError] if [target] terminates before replying.
+  ///
+  /// In real-time systems, direct message passing (`send` with an explicit
+  /// `replyTo` reference) is recommended over `ask` for inter-actor
+  /// communication, because `ask` incurs the overhead of spawning, watching,
+  /// and stopping a temporary actor per request rather than handling replies
+  /// directly within the actor's message loop.
+  void ask<Msg, Res>(
+    ActorRef<Msg> target,
+    MessageEnvelope<Msg, Res> request, {
+    required void Function(Res response) onDone,
     required void Function(Object error, StackTrace stackTrace) onError,
     Duration? timeout,
   }) {
     askInternal<Msg, Res>(
-      system: this,
-      target: target,
-      messageBuilder: messageBuilder,
+      this,
+      target,
+      request,
       timeout: timeout,
-      onSuccess: onSuccess,
+      onDone: onDone,
       onError: onError,
     );
   }
 
-  /// Sends a request built by [messageBuilder] to [target] and returns a
-  /// [Future] that completes with the reply of type [Res].
+  /// Sends [request] to [target] and returns a [Future] that completes with the
+  /// reply of type [Res].
   ///
   /// Spawns a temporary root responder actor to await the response without
   /// blocking the caller. Completes with a [TimeoutException] if [target] does
   /// not reply within [timeout], or a [StateError] if [target] terminates before
   /// replying.
-  Future<Res> askAsync<Msg extends RequestMessage<Msg>, Res>(
+  ///
+  /// **Actor concurrency warning:** Do not `await` the returned [Future]
+  /// directly inside an actor's [Behavior] handler, as suspending across turns
+  /// breaks single-threaded state isolation and can cause race conditions.
+  /// Inside a [Behavior], prefer `ctx.ask(...)` (which maps outcomes back into
+  /// the actor's mailbox), or attach callbacks via
+  /// `unawaited(system.askAsync(...).then(...))` without mutating actor state
+  /// outside message turns.
+  Future<Res> askAsync<Msg, Res>(
     ActorRef<Msg> target,
-    Msg Function(ActorRef<Res> replyTo) messageBuilder, {
+    MessageEnvelope<Msg, Res> request, {
     Duration? timeout,
   }) {
     final completer = Completer<Res>();
     askInternal<Msg, Res>(
-      system: this,
-      target: target,
-      messageBuilder: messageBuilder,
+      this,
+      target,
+      request,
       timeout: timeout,
-      onSuccess: (response) {
+      onDone: (response) {
         if (!completer.isCompleted) {
           completer.complete(response);
         }
@@ -135,29 +150,5 @@ extension ActorSystemExtension on ActorSystem {
         }
       },
     ));
-  }
-
-  /// Sends a request built by [messageBuilder] to [target] and invokes [onDone]
-  /// with the reply of type [Res].
-  ///
-  /// Spawns a temporary root responder actor to await the response without
-  /// blocking the caller. Invokes [onError] with a [TimeoutException] if
-  /// [target] does not reply within [timeout], or a [StateError] if [target]
-  /// terminates before replying.
-  void request<Msg extends RequestMessage<Msg>, Res>(
-    ActorRef<Msg> target,
-    Msg Function(ActorRef<Res> replyTo) messageBuilder, {
-    required void Function(Res response) onDone,
-    required void Function(Object error, StackTrace stackTrace) onError,
-    Duration? timeout,
-  }) {
-    askInternal<Msg, Res>(
-      system: this,
-      target: target,
-      messageBuilder: messageBuilder,
-      timeout: timeout,
-      onSuccess: onDone,
-      onError: onError,
-    );
   }
 }

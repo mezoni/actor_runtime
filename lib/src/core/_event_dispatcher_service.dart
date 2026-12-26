@@ -154,6 +154,7 @@ final class EventDispatcherService {
         delay,
         activatorEventId: activatorEventId,
       );
+
       return;
     }
 

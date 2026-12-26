@@ -4,23 +4,6 @@ import 'package:actor_runtime/actors.dart';
 import 'package:actor_runtime/extensions/isolate_worker.dart';
 import 'package:test/test.dart';
 
-int _countPrimes(int maxNumber) {
-  if (maxNumber < 2) return 0;
-
-  var count = 0;
-  for (var n = 2; n <= maxNumber; n++) {
-    var isPrime = true;
-    for (var i = 2; i * i <= n; i++) {
-      if (n % i == 0) {
-        isPrime = false;
-        break;
-      }
-    }
-    if (isPrime) count++;
-  }
-  return count;
-}
-
 void main() {
   group('IsolateWorker (Before / During / After)', () {
     late ActorSystem system;
@@ -181,4 +164,21 @@ void main() {
       );
     });
   });
+}
+
+int _countPrimes(int maxNumber) {
+  if (maxNumber < 2) return 0;
+
+  var count = 0;
+  for (var n = 2; n <= maxNumber; n++) {
+    var isPrime = true;
+    for (var i = 2; i * i <= n; i++) {
+      if (n % i == 0) {
+        isPrime = false;
+        break;
+      }
+    }
+    if (isPrime) count++;
+  }
+  return count;
 }

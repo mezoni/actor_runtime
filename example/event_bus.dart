@@ -63,6 +63,6 @@ Future<void> main() async {
 
   bus.publish(OrderPaid('ORD-3', 5000.0), topic: 'orders.vip');
 
-  await Future<void>.delayed(const Duration(milliseconds: 20));
+  await Future<void>.delayed(const Duration(milliseconds: 200));
   system.terminateAll();
 }

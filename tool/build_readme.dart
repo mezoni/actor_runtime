@@ -31,7 +31,11 @@ Future<void> main() async {
     final source = (await file.readAsString()).trimRight();
     final output = await _runDartFile(file.path);
 
+    final url = 'https://github.com/mezoni/actor_runtime/blob/main/$rawPath';
+
     rendered[rawPath] = [
+      '[$rawPath]($url)',
+      '',
       '```dart',
       source,
       '```',

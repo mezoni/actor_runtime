@@ -27,7 +27,7 @@ void main() {
             if (msg.cmd == 'boom') {
               throw StateError('Crash in gen $myGen');
             }
-            ctx.send(msg.replyTo, 'gen$myGen:${msg.cmd}');
+            msg.reply(ctx, 'gen$myGen:${msg.cmd}');
             return Behavior.same();
           });
         },
@@ -35,22 +35,22 @@ void main() {
 
       final res1 = await system.askAsync<_CmdReq, String>(
         service,
-        (replyTo) => _CmdReq('hello', replyTo),
+        _CmdReq('hello'),
       );
       expect(res1, 'gen1:hello');
 
       await expectLater(
-        system.askAsync<_CmdReq, String>(
+        system.askAsync(
           service,
-          (replyTo) => _CmdReq('boom', replyTo),
+          _CmdReq('boom'),
           timeout: const Duration(milliseconds: 50),
         ),
         throwsA(isA<TimeoutException>()),
       );
 
-      final res2 = await system.askAsync<_CmdReq, String>(
+      final res2 = await system.askAsync(
         service,
-        (replyTo) => _CmdReq('after_crash', replyTo),
+        _CmdReq('after_crash'),
       );
       expect(res2, 'gen2:after_crash');
     });
@@ -457,15 +457,8 @@ void main() {
   });
 }
 
-final class _CmdReq implements RequestMessage<_CmdReq> {
+final class _CmdReq with MessageEnvelope<_CmdReq, String> {
   final String cmd;
 
-  @override
-  final ActorRef<String> replyTo;
-
-  _CmdReq(this.cmd, this.replyTo);
-
-  @override
-  _CmdReq withReplyTo(ActorRef<Object?> replyTo) =>
-      _CmdReq(cmd, replyTo.castTo());
+  _CmdReq(this.cmd);
 }

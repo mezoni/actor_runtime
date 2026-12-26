@@ -32,9 +32,9 @@ final class ActorCell {
   /// causal precursor (`P`) for the next event.
   int? lastEventId;
 
-  final Set<AnyActorRef> _children = {};
+  Set<AnyActorRef>? _children;
 
-  final Set<Timer> _timers = {};
+  Set<Timer>? _timers;
 
   Timer? _idleTimer;
 
@@ -53,19 +53,23 @@ final class ActorCell {
 
   /// Returns an unmodifiable view of currently active child actors.
   Set<AnyActorRef> get children {
-    if (_children.isEmpty) {
+    final children = _children;
+    if (children == null || children.isEmpty) {
       return const {};
     }
-    return Set.unmodifiable(_children);
+
+    return Set.unmodifiable(children);
   }
 
   /// Returns a point-in-time snapshot of active child actors, safe to iterate
   /// over during bottom-up cascade termination.
   List<AnyActorRef> get childrenSnapshot {
-    if (_children.isEmpty) {
+    final children = _children;
+    if (children == null || children.isEmpty) {
       return const [];
     }
-    return _children.toList(growable: false);
+
+    return children.toList(growable: false);
   }
 
   /// Whether this actor was spawned at the root level (has no [parent]).
@@ -75,7 +79,7 @@ final class ActorCell {
 
   /// Registers [child] as an active child owned by this actor.
   void addChild(AnyActorRef child) {
-    _children.add(child);
+    (_children ??= {}).add(child);
   }
 
   /// Cancels all active timers and runs `onExit` / `onStop` cleanup hooks.
@@ -85,21 +89,20 @@ final class ActorCell {
     if (_isDisposed) {
       return;
     }
-    _isDisposed = true;
 
+    _isDisposed = true;
     _idleTimer?.cancel();
     _idleTimer = null;
-
-    if (_timers.isNotEmpty) {
-      final timersSnapshot = _timers.toList(growable: false);
-      _timers.clear();
+    final timers = _timers;
+    if (timers != null && timers.isNotEmpty) {
+      final timersSnapshot = timers.toList(growable: false);
+      timers.clear();
       for (var i = 0; i < timersSnapshot.length; i++) {
         timersSnapshot[i].cancel();
       }
     }
 
-    _children.clear();
-
+    _children?.clear();
     try {
       Behavior.exit(behavior);
     } catch (e, stackTrace) {
@@ -166,7 +169,7 @@ final class ActorCell {
 
   /// Unregisters [child] from this actor's active child set.
   void removeChild(AnyActorRef child) {
-    _children.remove(child);
+    _children?.remove(child);
   }
 
   /// Resets the inactivity watchdog timer if [idleTimeout] is configured,
@@ -199,12 +202,12 @@ final class ActorCell {
     var completed = false;
     timer = scheduler.schedule(delay, () {
       completed = true;
-      _timers.remove(timer);
+      _timers?.remove(timer);
       onDeliver(message, activatorEventId);
     });
 
     if (!completed && !_isDisposed) {
-      _timers.add(timer);
+      (_timers ??= {}).add(timer);
     }
 
     return timer;

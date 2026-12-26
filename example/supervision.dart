@@ -3,21 +3,12 @@ import 'dart:async';
 import 'package:actor_runtime/actors.dart';
 import 'package:actor_runtime/extensions/supervision.dart';
 
-sealed class DbMsg implements RequestMessage<DbMsg> {
-  const DbMsg();
-}
+sealed class DbMsg implements IMessageEnvelope {}
 
-final class QueryUser extends DbMsg {
+final class QueryUser extends DbMsg with MessageEnvelope<DbMsg, String> {
   final String userId;
 
-  @override
-  final ActorRef<String> replyTo;
-
-  const QueryUser(this.userId, this.replyTo);
-
-  @override
-  QueryUser withReplyTo(ActorRef<Object?> replyTo) =>
-      QueryUser(userId, replyTo.castTo());
+  QueryUser(this.userId);
 }
 
 Future<void> main() async {
@@ -42,11 +33,11 @@ Future<void> main() async {
 
       return Behavior((msg) {
         switch (msg) {
-          case QueryUser(:final userId, :final replyTo):
+          case QueryUser(:final userId):
             if (!dbConnectionHealthy) {
               throw StateError('DB socket refused on attempt #$instanceId');
             }
-            ctx.send(replyTo, 'Profile($userId) from worker #$instanceId');
+            msg.reply(ctx, 'Profile($userId) from worker #$instanceId');
             return Behavior.same();
         }
       });
@@ -55,9 +46,9 @@ Future<void> main() async {
 
   // 1. First query crashes worker #1 -> ask times out, supervisor enters 50ms backoff
   try {
-    await system.askAsync<DbMsg, String>(
+    await system.askAsync(
       dbWorker,
-      (replyTo) => QueryUser('user_1', replyTo),
+      QueryUser('user_1'),
       timeout: const Duration(milliseconds: 30),
     );
   } on TimeoutException {
@@ -65,9 +56,9 @@ Future<void> main() async {
   }
 
   // 2. Second query arrives DURING backoff -> stashed along with its replyTo!
-  final user2Future = system.askAsync<DbMsg, String>(
+  final user2Future = system.askAsync(
     dbWorker,
-    (replyTo) => QueryUser('user_2', replyTo),
+    QueryUser('user_2'),
     timeout: const Duration(milliseconds: 200),
   );
 

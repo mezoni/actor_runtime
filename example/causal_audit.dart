@@ -19,7 +19,7 @@ Future<void> main() async {
   // Trigger an external root event (activatorId == null).
   system.send(checkout, PlaceOrder('ORD-77', 150));
 
-  await Future<void>.delayed(const Duration(milliseconds: 50));
+  await Future<void>.delayed(const Duration(milliseconds: 200));
 
   // 1. Render hierarchical ASCII tree with spawned child actors and payloads.
   print('\n--- ASCII Causal Tree ---');

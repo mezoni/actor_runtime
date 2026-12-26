@@ -82,7 +82,7 @@ Future<void> main() async {
   );
   system.send(auditGroup, ReloadConfig());
 
-  await Future<void>.delayed(const Duration(milliseconds: 50));
+  await Future<void>.delayed(const Duration(milliseconds: 200));
 
   system.terminateAll();
 }

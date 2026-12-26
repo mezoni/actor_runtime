@@ -5,37 +5,81 @@ import 'actor_context.dart';
 import 'actor_ref.dart';
 import 'actor_system_extension.dart';
 import 'behavior.dart';
-import 'messages.dart';
+import 'message_envelope.dart';
 
 extension ActorContextExtension<Msg> on ActorContext<Msg> {
-  /// Sends a request built by [messageBuilder] to [target] and adapts the
-  /// eventual response or failure into a [Msg] delivered back to [self].
+  /// Sends a [request] message of type [TargetMsg] to [target] and expects a
+  /// reply of type [Res], invoking [onDone] upon receiving the response or
+  /// [onError] if the request fails.
   ///
-  /// Spawns a temporary child actor owned by [self] to await the reply, so the
-  /// ask is automatically aborted if [self] terminates. Fails with a
-  /// [TimeoutException] if [target] does not reply within [timeout], or a
-  /// [StateError] if [target] terminates before replying.
+  /// Spawns a temporary child responder actor (`ActorRef<Res>`) owned by [self]
+  /// as an intermediary to receive the reply, automatically aborting the
+  /// request if [self] stops. Reports a [TimeoutException] to [onError] if
+  /// [target] does not reply within [timeout], or a [StateError] if [target]
+  /// terminates before replying.
   ///
-  /// **Mapper contract:** [onSuccess] and [onError] execute inside the temporary
-  /// responder's turn when the outcome arrives. Keep them pure, side-effect-free
-  /// transformations into [Msg]; perform all state updates and error handling
-  /// inside this actor's [Behavior] upon receiving the mapped message.
-  void ask<TargetMsg extends RequestMessage<TargetMsg>, Res>({
-    required ActorRef<TargetMsg> target,
-    required TargetMsg Function(ActorRef<Res> replyTo) messageBuilder,
-    required Msg Function(Res response) onSuccess,
-    required Msg Function(Object error, StackTrace stackTrace) onError,
+  /// In real-time systems, direct message passing (`send` with an explicit
+  /// `replyTo` reference) is recommended over `ask` for inter-actor
+  /// communication, because `ask` incurs the overhead of spawning, watching,
+  /// and stopping a temporary actor per request rather than handling replies
+  /// directly within the actor's message loop.
+  void ask<TargetMsg, Res>(
+    ActorRef<TargetMsg> target,
+    MessageEnvelope<TargetMsg, Res> request, {
+    required void Function(Res response) onDone,
+    required void Function(Object error, StackTrace stackTrace) onError,
     Duration? timeout,
   }) {
     askInternal<TargetMsg, Res>(
-      system: system,
-      target: target,
-      messageBuilder: messageBuilder,
+      system,
+      target,
+      request,
       parent: self,
       timeout: timeout,
-      onSuccess: (res) => send(self, onSuccess(res)),
-      onError: (err, st) => send(self, onError(err, st)),
+      onDone: onDone,
+      onError: onError,
     );
+  }
+
+  /// Sends [request] to [target] and returns a [Future] that completes with the
+  /// reply of type [Res].
+  ///
+  /// Spawns a temporary child actor owned by [self] to await the response, so
+  /// the ask is automatically aborted if [self] terminates. Completes with a
+  /// [TimeoutException] if [target] does not reply within [timeout], or a
+  /// [StateError] if [target] terminates before replying or if [self] stops.
+  ///
+  /// **Actor concurrency warning:** Do not `await` the returned [Future]
+  /// directly inside an actor's [Behavior] handler, as suspending across turns
+  /// breaks single-threaded state isolation and can cause race conditions.
+  /// Inside a [Behavior], prefer [ask] (which maps outcomes back into [Msg]),
+  /// or attach callbacks via `unawaited(ctx.askAsync(...).then(...))` without
+  /// mutating actor state outside message turns.
+  Future<Res> askAsync<TargetMsg, Res>(
+    ActorRef<TargetMsg> target,
+    MessageEnvelope<TargetMsg, Res> request, {
+    Duration? timeout,
+  }) {
+    final completer = Completer<Res>();
+    askInternal<TargetMsg, Res>(
+      system,
+      target,
+      request,
+      parent: self,
+      timeout: timeout,
+      onDone: (response) {
+        if (!completer.isCompleted) {
+          completer.complete(response);
+        }
+      },
+      onError: (error, stackTrace) {
+        if (!completer.isCompleted) {
+          completer.completeError(error, stackTrace);
+        }
+      },
+    );
+
+    return completer.future;
   }
 
   /// Creates a permanent child adapter actor that translates incoming messages

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.6 (2026-12-27)
+
+### Added
+
+- **Platform-Agnostic Isolated Execution (`spawnIsolated` & `spawnIsolatedWorker`):** Introduced `IsolatedActorExtension.spawnIsolated` (`lib/extensions/isolated_actor.dart`) and `IsolatedWorkerExtension.spawnIsolatedWorker` (`lib/extensions/isolated_worker.dart`) to run stateful actors and single-execution tasks inside any isolated environment driven by a pluggable `HostAdapter`.
+- **Ports & Adapters Isolation Runtime:** Added `DuplexChannel`, `RawPipe`, `ChannelFrame` (`SystemFrame` / `DataFrame`), `LifecycleMonitor` (`WorkerPhase`), `WorkerLauncher`, `HostAdapter`, `WorkerAdapter`, and `WorkerEnvironment` to decouple actor proxy coordination from platform-specific transport primitives.
+- **Dart VM & In-Memory Adapters:** Added `IsolateHostAdapter` / `IsolateWorkerAdapter` / `IsolateRawPipe` for physical Dart VM `Isolate`s and `InMemoryHostAdapter` / `InMemoryWorkerAdapter` / `InMemoryRawPipe` for fast, deterministic single-threaded testing with deferred launch and abrupt-exit simulation.
+
+### Changed
+
+- **Multiplexed Channel Transport:** Refactored `ActorSystem.spawnInIsolate` and `ActorSystem.spawnIsolateWorker` as thin Dart VM facades over `spawnIsolated` and `spawnIsolatedWorker`, multiplexing concurrent `ask` requests over a single `DuplexChannel` via correlation IDs instead of allocating per-request `ReceivePort`s.
+
 ## 0.1.4 (2026-12-25)
 
 ### Added

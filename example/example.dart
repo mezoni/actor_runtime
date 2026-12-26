@@ -141,6 +141,6 @@ Future<void> main() async {
   system.send(orders, CreateOrder(orderId: 'def-456', flightNumber: 'SU-100'));
   system.send(orders, CreateOrder(orderId: 'xyz-789', flightNumber: 'SU-200'));
 
-  await Future<void>.delayed(const Duration(milliseconds: 100));
+  await Future<void>.delayed(const Duration(milliseconds: 200));
   system.terminateAll();
 }

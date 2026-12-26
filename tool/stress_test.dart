@@ -2,10 +2,12 @@ import 'dart:io';
 
 Future<void> main(List<String> args) async {
   final testFiles = <String>[
+    'test/extensions/isolate_actor_test.dart',
     'test/extensions/isolate_worker_test.dart',
     //'test/extensions/remote_test.dart',
     //'test/extensions/remote_node_test.dart',
     //'test/extensions/websocket_transport_test.dart',
+    //'test/extensions/in_memory_transport_test.dart',
   ];
 
   if (testFiles.isEmpty) {

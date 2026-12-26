@@ -4,24 +4,13 @@ import 'package:actor_runtime/actors.dart';
 
 // 1. Message protocols.
 
-sealed class AirlineMsg implements RequestMessage<AirlineMsg> {}
+sealed class AirlineMsg implements IMessageEnvelope {}
 
-final class CheckSeatsRequest extends AirlineMsg {
+final class CheckSeatsRequest extends AirlineMsg
+    with MessageEnvelope<AirlineMsg, SeatsAvailabilityReply> {
   final String flightNumber;
 
-  @override
-  final ActorRef<SeatsAvailabilityReply> replyTo;
-
-  CheckSeatsRequest({
-    required this.flightNumber,
-    required this.replyTo,
-  });
-
-  @override
-  CheckSeatsRequest withReplyTo(ActorRef<Object?> replyTo) => CheckSeatsRequest(
-        flightNumber: flightNumber,
-        replyTo: replyTo.castTo(),
-      );
+  CheckSeatsRequest({required this.flightNumber});
 }
 
 final class SeatsAvailabilityReply {
@@ -71,14 +60,14 @@ Behavior<AirlineMsg> airlineBehavior(
 ) {
   return Behavior((msg) {
     switch (msg) {
-      case CheckSeatsRequest(:final flightNumber, :final replyTo):
+      case CheckSeatsRequest(:final flightNumber):
         final seats = seatsByFlight[flightNumber] ?? 0;
         final available = seats > 0;
         ctx.system.log(
           '[Airline] Flight $flightNumber: seats=$seats -> available=$available',
         );
 
-        ctx.send(replyTo, SeatsAvailabilityReply(available: available));
+        msg.reply(ctx, SeatsAvailabilityReply(available: available));
 
         if (available) {
           final updatedSeats = Map<String, int>.of(seatsByFlight)
@@ -102,22 +91,25 @@ Behavior<OrderMsg> orderServiceBehavior(
         ctx.system
             .log('[Orders] Checking flight $flightNumber for $orderId...');
 
-        ctx.ask<AirlineMsg, SeatsAvailabilityReply>(
-          target: airline,
+        ctx.ask(
+          airline,
+          CheckSeatsRequest(flightNumber: flightNumber),
           timeout: const Duration(seconds: 2),
-          messageBuilder: (replyTo) => CheckSeatsRequest(
-            flightNumber: flightNumber,
-            replyTo: replyTo,
+          onDone: (reply) => ctx.send(
+            ctx.self,
+            _OrderChecked(
+              orderId: orderId,
+              flightNumber: flightNumber,
+              available: reply.available,
+            ),
           ),
-          onSuccess: (reply) => _OrderChecked(
-            orderId: orderId,
-            flightNumber: flightNumber,
-            available: reply.available,
-          ),
-          onError: (error, _) => _OrderCheckFailed(
-            orderId: orderId,
-            flightNumber: flightNumber,
-            error: error,
+          onError: (error, _) => ctx.send(
+            ctx.self,
+            _OrderCheckFailed(
+              orderId: orderId,
+              flightNumber: flightNumber,
+              error: error,
+            ),
           ),
         );
         return Behavior.same();
@@ -136,8 +128,8 @@ Behavior<OrderMsg> orderServiceBehavior(
   });
 }
 
-/// Demonstrates the Request-Reply pattern using `RequestMessage` and
-/// `ActorContext.ask` between two functional actors.
+/// Demonstrates the Request-Reply pattern using [MessageEnvelope] and
+/// [ActorContext.ask] between two functional actors.
 Future<void> main() async {
   final system = ActorSystem(onLog: print);
 
@@ -155,6 +147,6 @@ Future<void> main() async {
   system.send(orders, CreateOrder(orderId: 'def-456', flightNumber: 'SU-100'));
   system.send(orders, CreateOrder(orderId: 'xyz-789', flightNumber: 'SU-200'));
 
-  await Future<void>.delayed(const Duration(milliseconds: 100));
+  await Future<void>.delayed(const Duration(milliseconds: 500));
   system.terminateAll();
 }

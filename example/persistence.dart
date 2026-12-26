@@ -4,43 +4,26 @@ import 'package:actor_runtime/actors.dart';
 import 'package:actor_runtime/extensions/persistence.dart';
 import 'package:actor_runtime/extensions/supervision.dart';
 
-sealed class AccountCmd implements RequestMessage<AccountCmd> {
-  const AccountCmd();
-}
+sealed class AccountCmd implements IMessageEnvelope {}
 
-final class Deposit extends AccountCmd with NoReplyRequest {
+final class Deposit extends AccountCmd with MessageEnvelope<AccountCmd, void> {
   final int amount;
 
   Deposit(this.amount);
 }
 
-final class Withdraw extends AccountCmd {
+final class Withdraw extends AccountCmd
+    with MessageEnvelope<AccountCmd, String> {
   final int amount;
 
-  @override
-  final ActorRef<String> replyTo;
-
-  Withdraw(this.amount, this.replyTo);
-
-  @override
-  Withdraw withReplyTo(ActorRef<Object?> replyTo) =>
-      Withdraw(amount, replyTo.castTo());
+  Withdraw(this.amount);
 }
 
-final class SimulateCrash extends AccountCmd with NoReplyRequest {
-  const SimulateCrash();
-}
+final class SimulateCrash extends AccountCmd
+    with MessageEnvelope<AccountCmd, void> {}
 
-final class GetBalance extends AccountCmd {
-  @override
-  final ActorRef<int> replyTo;
-
-  GetBalance(this.replyTo);
-
-  @override
-  GetBalance withReplyTo(ActorRef<Object?> replyTo) =>
-      GetBalance(replyTo.castTo());
-}
+final class GetBalance extends AccountCmd
+    with MessageEnvelope<AccountCmd, int> {}
 
 sealed class AccountEvent {}
 
@@ -90,24 +73,24 @@ Behavior<AccountCmd> createBankAccount(
         case Deposit(:final amount):
           return Effect.persist(Deposited(amount));
 
-        case Withdraw(:final amount, :final replyTo):
+        case Withdraw(:final amount):
           if (state.balance < amount) {
             return Effect.none(
-              thenRun: (_) => ctx.send(replyTo, 'Rejected: insufficient funds'),
+              thenRun: (_) => cmd.reply(ctx, 'Rejected: insufficient funds'),
             );
           }
           return Effect.persist(
             Withdrawn(amount),
-            thenRun: (newState) => ctx.send(
-                replyTo, 'Approved: new balance = ${newState.balance}'),
+            thenRun: (newState) =>
+                cmd.reply(ctx, 'Approved: new balance = ${newState.balance}'),
           );
 
         case SimulateCrash():
           throw StateError('Hardware memory fault!');
 
-        case GetBalance(:final replyTo):
+        case GetBalance():
           return Effect.none(
-            thenRun: (s) => ctx.send(replyTo, s.balance),
+            thenRun: (s) => cmd.reply(ctx, s.balance),
           );
       }
     },
@@ -134,9 +117,9 @@ Future<void> main() async {
   system.send(account, Deposit(500));
   system.send(account, Deposit(250));
 
-  final withdrawReply = await system.askAsync<AccountCmd, String>(
+  final withdrawReply = await system.askAsync(
     account,
-    (replyTo) => Withdraw(100, replyTo),
+    Withdraw(100),
   );
   print('[Client] $withdrawReply');
 
@@ -145,11 +128,9 @@ Future<void> main() async {
   await Future<void>.delayed(const Duration(milliseconds: 30));
 
   // Verify that the recovered balance is still 650 (500 + 250 - 100)
-  final balanceAfterCrash = await system.askAsync<AccountCmd, int>(
+  final balanceAfterCrash = await system.askAsync(
     account,
-    (replyTo) {
-      return GetBalance(replyTo);
-    },
+    GetBalance(),
   );
   print('[Client] Balance after crash & recovery = $balanceAfterCrash');
 

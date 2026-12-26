@@ -15,7 +15,7 @@ import '../actors.dart';
 ///   remain (either immediately upon creation or after the last routee stops),
 ///   stopping the router under [EmptyPoolPolicy.stopRouter] or silently
 ///   dropping messages under [EmptyPoolPolicy.dropMessages].
-Behavior<Object?> createGroupRouter<Msg>(
+Behavior<Object?> createGroupRouterBehavior<Msg>(
   ActorContext<Object?> ctx, {
   required List<ActorRef<Msg>> routees,
   RoutingStrategy<Msg>? strategy,
@@ -65,7 +65,7 @@ Behavior<Object?> createGroupRouter<Msg>(
 ///   dropping messages under [EmptyPoolPolicy.dropMessages].
 ///
 /// Throws an [ArgumentError] if [poolSize] is less than `1`.
-Behavior<Object?> createPoolRouter<Msg>(
+Behavior<Object?> createPoolRouterBehavior<Msg>(
   ActorContext<Object?> ctx, {
   required int poolSize,
   required Behavior<Msg> Function(ActorContext<Msg> ctx, int index)
@@ -388,7 +388,7 @@ extension ActorRouterContextExtension<ParentMsg> on ActorContext<ParentMsg> {
     final ref = spawn<Object?>(
       name,
       (ctx) {
-        return createGroupRouter<Msg>(
+        return createGroupRouterBehavior<Msg>(
           ctx,
           routees: routees,
           strategy: strategy,
@@ -413,7 +413,7 @@ extension ActorRouterContextExtension<ParentMsg> on ActorContext<ParentMsg> {
     final ref = spawn<Object?>(
       name,
       (ctx) {
-        return createPoolRouter<Msg>(
+        return createPoolRouterBehavior<Msg>(
           ctx,
           poolSize: poolSize,
           workerFactory: workerFactory,
@@ -439,7 +439,7 @@ extension ActorRouterSystemExtension on ActorSystem {
     final ref = spawn<Object?>(
       name,
       (ctx) {
-        return createGroupRouter<Msg>(
+        return createGroupRouterBehavior<Msg>(
           ctx,
           routees: routees,
           strategy: strategy,
@@ -464,7 +464,7 @@ extension ActorRouterSystemExtension on ActorSystem {
     final ref = spawn<Object?>(
       name,
       (ctx) {
-        return createPoolRouter<Msg>(
+        return createPoolRouterBehavior<Msg>(
           ctx,
           poolSize: poolSize,
           workerFactory: workerFactory,

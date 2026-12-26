@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:actor_runtime/actors.dart';
-import 'package:actor_runtime/extensions/isolate_actor.dart';
+import 'package:actor_runtime/extensions/isolate_actor_old.dart';
 
 Future<void> main() async {
   final system = ActorSystem(onLog: (log) => print('  $log'));
@@ -16,12 +16,12 @@ Future<void> main() async {
   });
 
   try {
-    // 1. Event-driven callback style (`system.request`) -> returns `int`
-    print('[Main] 1. Sending ComputePrimeCount via system.request...');
+    // 1. Event-driven callback style (`system.ask`) -> returns `int`
+    print('[Main] 1. Sending ComputePrimeCount via system.ask...');
     final firstDone = Completer<void>();
-    system.request<HeavyMathMsg, int>(
+    system.ask(
       mathActor,
-      (replyTo) => ComputePrimeCount(3000000, replyTo),
+      ComputePrimeCount(3000000),
       timeout: const Duration(seconds: 5),
       onDone: (primeCount) {
         print('[Main]    -> Computed primes: $primeCount');
@@ -36,18 +36,18 @@ Future<void> main() async {
 
     // 2. Future/async style (`system.askAsync`) -> returns `int` (from cache)
     print('[Main] 2. Sending same ComputePrimeCount via system.askAsync...');
-    final cachedCount = await system.askAsync<HeavyMathMsg, int>(
+    final cachedCount = await system.askAsync(
       mathActor,
-      (replyTo) => ComputePrimeCount(3000000, replyTo),
+      ComputePrimeCount(3000000),
       timeout: const Duration(seconds: 5),
     );
     print('[Main]    -> Cached primes: $cachedCount');
 
     // 3. Different response type (`String`) on the same isolate actor
     print('[Main] 3. Querying GetCacheSummary via system.askAsync...');
-    final summary = await system.askAsync<HeavyMathMsg, String>(
+    final summary = await system.askAsync(
       mathActor,
-      GetCacheSummary.new,
+      GetCacheSummary(),
       timeout: const Duration(seconds: 5),
     );
     print('[Main]    -> Actor state summary: $summary');
@@ -56,9 +56,9 @@ Future<void> main() async {
     print('[Main] 4. Sending ClearCache via system.send...');
     system.send(mathActor, ClearCache());
 
-    final afterClear = await system.askAsync<HeavyMathMsg, String>(
+    final afterClear = await system.askAsync(
       mathActor,
-      GetCacheSummary.new,
+      GetCacheSummary(),
       timeout: const Duration(seconds: 5),
     );
     print('[Main]    -> After reset: $afterClear');
@@ -91,11 +91,11 @@ Behavior<HeavyMathMsg> createHeavyMathActor(
 
   return Behavior<HeavyMathMsg>((msg) {
     switch (msg) {
-      case ComputePrimeCount(:final maxNumber, :final replyTo):
+      case ComputePrimeCount(:final maxNumber):
         final nextRequests = requestCount + 1;
         final cached = cache[maxNumber];
         if (cached != null) {
-          ctx.send(replyTo, cached);
+          msg.reply(ctx, cached);
           return createHeavyMathActor(
             ctx,
             cache: cache,
@@ -108,17 +108,17 @@ Behavior<HeavyMathMsg> createHeavyMathActor(
           if (isPrime(i)) count++;
         }
 
-        ctx.send(replyTo, count);
+        msg.reply(ctx, count);
         return createHeavyMathActor(
           ctx,
           cache: <int, int>{...cache, maxNumber: count},
           requestCount: nextRequests,
         );
 
-      case GetCacheSummary(:final replyTo):
+      case GetCacheSummary():
         final summary =
             'totalRequests=$requestCount, cachedKeys=${cache.keys.toList()}';
-        ctx.send(replyTo, summary);
+        msg.reply(ctx, summary);
         return Behavior.same();
 
       case ClearCache():
@@ -133,32 +133,19 @@ Behavior<HeavyMathMsg> createHeavyMathActor(
 }
 
 /// Fire-and-forget command (`tell`): resets actor state without a reply.
-final class ClearCache extends HeavyMathMsg with NoReplyRequest {}
+final class ClearCache extends HeavyMathMsg
+    with MessageEnvelope<HeavyMathMsg, void> {}
 
 /// Request returning an [int] (number of primes).
-final class ComputePrimeCount extends HeavyMathMsg {
+final class ComputePrimeCount extends HeavyMathMsg
+    with MessageEnvelope<HeavyMathMsg, int> {
   final int maxNumber;
 
-  @override
-  final ActorRef<int> replyTo;
-
-  ComputePrimeCount(this.maxNumber, this.replyTo);
-
-  @override
-  ComputePrimeCount withReplyTo(ActorRef<Object?> replyTo) =>
-      ComputePrimeCount(maxNumber, replyTo.castTo());
+  ComputePrimeCount(this.maxNumber);
 }
 
 /// Request returning a [String] (human-readable cache summary).
-final class GetCacheSummary extends HeavyMathMsg {
-  @override
-  final ActorRef<String> replyTo;
+final class GetCacheSummary extends HeavyMathMsg
+    with MessageEnvelope<HeavyMathMsg, String> {}
 
-  GetCacheSummary(this.replyTo);
-
-  @override
-  GetCacheSummary withReplyTo(ActorRef<Object?> replyTo) =>
-      GetCacheSummary(replyTo.castTo());
-}
-
-sealed class HeavyMathMsg implements RequestMessage<HeavyMathMsg> {}
+sealed class HeavyMathMsg implements IMessageEnvelope {}

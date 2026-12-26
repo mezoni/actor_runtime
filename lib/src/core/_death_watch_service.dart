@@ -96,7 +96,6 @@ final class DeathWatchService {
 
     final entry = _WatchEntry(watcher, callback);
     _addEntry(target, entry);
-
     return () => _removeEntry(target, entry);
   }
 

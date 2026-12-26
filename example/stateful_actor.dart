@@ -73,7 +73,7 @@ Future<void> main() async {
   system.send(profileActor, IncrementBadge()); // Triggers ONLY Badge UI
   system.send(profileActor, RenameUser('Bob')); // Triggers ONLY Header UI
 
-  await Future<void>.delayed(const Duration(milliseconds: 30));
+  await Future<void>.delayed(const Duration(milliseconds: 200));
 
   headerSub.unsubscribe();
   await badgeStreamSub.cancel();

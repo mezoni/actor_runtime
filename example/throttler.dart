@@ -43,6 +43,6 @@ Future<void> main() async {
     system.send(throttledGateway, 'Wave 2 - Push #$i');
   }
 
-  await Future<void>.delayed(const Duration(milliseconds: 150));
+  await Future<void>.delayed(const Duration(milliseconds: 200));
   system.terminateAll();
 }

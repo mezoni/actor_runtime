@@ -16,11 +16,11 @@ void main() {
       kit.disposeAndVerify();
     });
 
-    test('1. system.request: successful reply and temp actor cleanup', () {
+    test('1. system.ask: successful reply and temp actor cleanup', () {
       final worker = kit.system.spawn<_TestReq>(
         'Worker',
         (ctx) => Behavior((msg) {
-          ctx.send(msg.replyTo, 'ok:${msg.cmd}');
+          msg.reply(ctx, 'ok:${msg.cmd}');
           return Behavior.same();
         }),
       );
@@ -28,9 +28,9 @@ void main() {
       String? result;
       Object? error;
 
-      kit.system.request<_TestReq, String>(
+      kit.system.ask<_TestReq, String>(
         worker,
-        (replyTo) => _TestReq('ping', replyTo),
+        _TestReq('ping'),
         onDone: (res) => result = res,
         onError: (err, _) => error = err,
       );
@@ -41,8 +41,7 @@ void main() {
       expect(kit.system.activeActorCount, 1);
     });
 
-    test('2. system.request: fails with TimeoutException when target hangs',
-        () {
+    test('2. system.ask: fails with TimeoutException when target hangs', () {
       final silent = kit.system.spawn<_TestReq>(
         'Silent',
         (ctx) => Behavior((msg) => Behavior.same()),
@@ -51,9 +50,9 @@ void main() {
       String? result;
       Object? error;
 
-      kit.system.request<_TestReq, String>(
+      kit.system.ask<_TestReq, String>(
         silent,
-        (replyTo) => _TestReq('hang', replyTo),
+        _TestReq('hang'),
         timeout: const Duration(milliseconds: 200),
         onDone: (res) => result = res,
         onError: (err, _) => error = err,
@@ -66,8 +65,7 @@ void main() {
       expect(kit.system.activeActorCount, 1);
     });
 
-    test(
-        '3. system.request: fails fast with StateError if target dies or crashes',
+    test('3. system.ask: fails fast with StateError if target dies or crashes',
         () {
       final fragile = kit.system.spawn<_TestReq>(
         'Fragile',
@@ -80,9 +78,9 @@ void main() {
       );
 
       Object? error;
-      kit.system.request<_TestReq, String>(
+      kit.system.ask<_TestReq, String>(
         fragile,
-        (replyTo) => _TestReq('boom', replyTo),
+        _TestReq('boom'),
         timeout: const Duration(seconds: 10),
         onDone: (_) {},
         onError: (err, _) => error = err,
@@ -93,41 +91,52 @@ void main() {
       expect(kit.system.activeActorCount, 0);
     });
 
-    test('4. system.request: catches synchronous exception in messageBuilder',
-        () {
+    test('4. system.ask: rejects reusing an already bound MessageEnvelope', () {
       final worker = kit.system.spawn<_TestReq>(
         'Worker',
-        (ctx) => Behavior((msg) => Behavior.same()),
+        (ctx) => Behavior((msg) {
+          msg.reply(ctx, 'ok');
+          return Behavior.same();
+        }),
       );
 
-      Object? error;
-      kit.system.request<_TestReq, String>(
+      final reusedReq = _TestReq('once');
+      kit.system.ask<_TestReq, String>(
         worker,
-        (replyTo) => throw ArgumentError('Bad builder input'),
+        reusedReq,
         onDone: (_) {},
-        onError: (err, _) => error = err,
+        onError: (_, __) {},
       );
       kit.flush();
 
-      expect(error, isA<ArgumentError>());
+      expect(
+        () => kit.system.ask<_TestReq, String>(
+          worker,
+          reusedReq,
+          onDone: (_) {},
+          onError: (_, __) {},
+        ),
+        throwsStateError,
+      );
+      kit.flush();
+
       expect(kit.system.activeActorCount, 1);
     });
 
-    test('5. system.request: fails with StateError on unexpected reply type',
-        () {
+    test('5. system.ask: fails with StateError on unexpected reply type', () {
       final rogue = kit.system.spawn<_TestReq>(
         'Rogue',
         (ctx) => Behavior((msg) {
-          final untypedRef = ActorRef<int>.castFrom(msg.replyTo);
-          ctx.send(untypedRef, 42);
+          final replyTo = MessageEnvelopeUtils.getReplyTo(msg);
+          ctx.system.send(replyTo, 42);
           return Behavior.same();
         }),
       );
 
       Object? error;
-      kit.system.request<_TestReq, String>(
+      kit.system.ask<_TestReq, String>(
         rogue,
-        (replyTo) => _TestReq('wrong_type', replyTo),
+        _TestReq('wrong_type'),
         onDone: (_) {},
         onError: (err, _) => error = err,
       );
@@ -150,7 +159,7 @@ void main() {
         'Worker',
         (ctx) => Behavior((msg) {
           if (msg.cmd == 'ok') {
-            ctx.send(msg.replyTo, 'future_ok');
+            msg.reply(ctx, 'future_ok');
           }
           return Behavior.same();
         }),
@@ -158,28 +167,26 @@ void main() {
 
       final okFuture = kit.system.askAsync<_TestReq, String>(
         worker,
-        (replyTo) => _TestReq('ok', replyTo),
+        _TestReq('ok'),
       );
       kit.flush();
       expect(await okFuture, 'future_ok');
 
       final failFuture = kit.system.askAsync<_TestReq, String>(
         worker,
-        (replyTo) => _TestReq('hang', replyTo),
+        _TestReq('hang'),
         timeout: const Duration(milliseconds: 50),
       );
       kit.advanceTime(const Duration(milliseconds: 50));
       await expectLater(failFuture, throwsA(isA<TimeoutException>()));
     });
 
-    test(
-        '7. ActorContext.ask: delivers mapped reply to parent and aborts if parent stops',
-        () {
+    test('7. ActorContext.ask: delivers reply and aborts if parent stops', () {
       final worker = kit.system.spawn<_TestReq>(
         'Worker',
         (ctx) => Behavior((msg) {
           if (msg.cmd == 'fast') {
-            ctx.send(msg.replyTo, 'child_ok');
+            msg.reply(ctx, 'child_ok');
           }
           return Behavior.same();
         }),
@@ -192,22 +199,20 @@ void main() {
         (ctx) => Behavior((msg) {
           if (msg == 'start_fast') {
             ctx.ask<_TestReq, String>(
-              target: worker,
-              messageBuilder: (replyTo) => _TestReq('fast', replyTo),
-              onSuccess: (res) => 'got:$res',
-              onError: (err, _) => 'err:$err',
+              worker,
+              _TestReq('fast'),
+              onDone: (res) => receivedByParent.add('got:$res'),
+              onError: (err, _) => receivedByParent.add('err:$err'),
             );
           } else if (msg == 'start_hang_and_die') {
             ctx.ask<_TestReq, String>(
-              target: worker,
-              messageBuilder: (replyTo) => _TestReq('hang', replyTo),
+              worker,
+              _TestReq('hang'),
               timeout: const Duration(seconds: 10),
-              onSuccess: (res) => 'got:$res',
-              onError: (err, _) => 'err:$err',
+              onDone: (res) => receivedByParent.add('got:$res'),
+              onError: (err, _) => receivedByParent.add('err:$err'),
             );
             return Behavior.stopped();
-          } else {
-            receivedByParent.add(msg);
           }
           return Behavior.same();
         }),
@@ -228,22 +233,22 @@ void main() {
       final worker = kit.system.spawn<_TestReq>(
         'Worker',
         (ctx) => Behavior((msg) {
-          ctx.send(msg.replyTo, 'reply:${msg.cmd}');
+          msg.reply(ctx, 'reply:${msg.cmd}');
           return Behavior.same();
         }),
       );
 
       final f1 = kit.system.askAsync<_TestReq, String>(
         worker,
-        (replyTo) => _TestReq('first', replyTo),
+        _TestReq('first'),
       );
       final f2 = kit.system.askAsync<_TestReq, String>(
         worker,
-        (replyTo) => _TestReq('second', replyTo),
+        _TestReq('second'),
       );
       final f3 = kit.system.askAsync<_TestReq, String>(
         worker,
-        (replyTo) => _TestReq('third', replyTo),
+        _TestReq('third'),
       );
 
       kit.flush();
@@ -258,15 +263,8 @@ void main() {
   });
 }
 
-final class _TestReq implements RequestMessage<_TestReq> {
+final class _TestReq with MessageEnvelope<_TestReq, String> {
   final String cmd;
 
-  @override
-  final ActorRef<String> replyTo;
-
-  _TestReq(this.cmd, this.replyTo);
-
-  @override
-  _TestReq withReplyTo(ActorRef<Object?> replyTo) =>
-      _TestReq(cmd, replyTo.castTo());
+  _TestReq(this.cmd);
 }

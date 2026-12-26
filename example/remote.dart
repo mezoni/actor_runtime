@@ -8,42 +8,24 @@ import 'package:actor_runtime/extensions/remote_node.dart';
 import 'package:actor_runtime/extensions/remote_transport.dart';
 import 'package:actor_runtime/extensions/websocket_transport.dart';
 
-sealed class GreeterMsg implements RequestMessage<GreeterMsg> {
-  const GreeterMsg();
-}
+sealed class GreeterMsg implements IMessageEnvelope {}
 
-final class Greet extends GreeterMsg {
+final class Greet extends GreeterMsg with MessageEnvelope<GreeterMsg, String> {
   final String name;
   final Duration delay;
 
-  @override
-  final ActorRef<String> replyTo;
-
-  const Greet(
-    this.name,
-    this.replyTo, {
+  Greet(
+    this.name, {
     this.delay = Duration.zero,
   });
-
-  @override
-  Greet withReplyTo(ActorRef<Object?> newReplyTo) => Greet(
-        name,
-        newReplyTo.castTo<String>(),
-        delay: delay,
-      );
 }
 
-final class _SendDelayedReply extends GreeterMsg {
+final class _SendDelayedReply extends GreeterMsg
+    with MessageEnvelope<GreeterMsg, void> {
   final String text;
+  final Greet request;
 
-  @override
-  final ActorRef<String> replyTo;
-
-  const _SendDelayedReply(this.text, this.replyTo);
-
-  @override
-  _SendDelayedReply withReplyTo(ActorRef<Object?> newReplyTo) =>
-      _SendDelayedReply(text, newReplyTo.castTo<String>());
+  _SendDelayedReply(this.text, this.request);
 }
 
 JsonCodecRegistry _buildRegistry() {
@@ -57,7 +39,6 @@ JsonCodecRegistry _buildRegistry() {
         },
         fromJson: (json) => Greet(
           json['name'] as String,
-          ActorRef<String>('placeholder'),
           delay: Duration(milliseconds: (json['delayMs'] as int?) ?? 0),
         ),
       ),
@@ -94,17 +75,17 @@ Future<void> _runScenario({
   final greeter = serverSystem.spawn<GreeterMsg>('Greeter', (ctx) {
     return Behavior((msg) {
       switch (msg) {
-        case Greet(:final name, :final delay, :final replyTo):
+        case Greet(:final name, :final delay):
           final text = 'Hello, $name! (from $bound)';
           if (delay > Duration.zero) {
-            ctx.scheduleSelf(_SendDelayedReply(text, replyTo), delay);
+            ctx.scheduleSelf(_SendDelayedReply(text, msg), delay);
           } else {
-            ctx.send(replyTo, text);
+            msg.reply(ctx, text);
           }
           return Behavior.same();
 
-        case _SendDelayedReply(:final text, :final replyTo):
-          ctx.send(replyTo, text);
+        case _SendDelayedReply(:final text, :final request):
+          request.reply(ctx, text);
           return Behavior.same();
       }
     });
@@ -116,23 +97,23 @@ Future<void> _runScenario({
     registry: registry,
     transport: clientTransport,
   );
-  final remoteGreeter = clientNode.remoteRef<GreeterMsg, String>(
+  final remoteGreeter = clientNode.remoteRef<GreeterMsg>(
     targetUrl,
     'greeter',
   );
 
   // 1. Standard request-reply
-  final reply = await clientSystem.askAsync<GreeterMsg, String>(
+  final reply = await clientSystem.askAsync(
     remoteGreeter,
-    (replyTo) => Greet('Alice', replyTo),
+    Greet('Alice'),
   );
   print('Remote reply: $reply');
 
   // 2. Request with caller-side timeout
   try {
-    await clientSystem.askAsync<GreeterMsg, String>(
+    await clientSystem.askAsync(
       remoteGreeter,
-      (replyTo) => Greet('Bob', replyTo, delay: const Duration(seconds: 3)),
+      Greet('Bob', delay: const Duration(seconds: 3)),
       timeout: const Duration(milliseconds: 200),
     );
   } on TimeoutException catch (e) {

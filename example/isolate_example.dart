@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:actor_runtime/actors.dart';
-import 'package:actor_runtime/extensions/isolate_actor.dart';
+import 'package:actor_runtime/extensions/isolate_actor_old.dart';
 import 'package:actor_runtime/extensions/isolate_worker.dart';
 
 Future<void> main() async {
@@ -40,16 +40,16 @@ int countPrimes(int maxNumber) {
 Behavior<HeavyMathMsg> createHeavyMathActor(ActorContext<HeavyMathMsg> ctx) {
   return Behavior<HeavyMathMsg>((msg) {
     switch (msg) {
-      case ComputePrimeCount(:final maxNumber, :final replyTo):
+      case ComputePrimeCount(:final maxNumber):
         final count = countPrimes(maxNumber);
-        ctx.send(replyTo, count);
+        msg.reply(ctx, count);
     }
     return Behavior.same();
   });
 }
 
 Future<void> _runActorIsolateExample(ActorSystem system) async {
-  print('--- Full Actor Bridge (spawnInIsolate + request) ---');
+  print('--- Full Actor Bridge (spawnInIsolate + ask) ---');
 
   final mathActor = system.spawnInIsolate<HeavyMathMsg>(
     'MathIsolateActor',
@@ -61,9 +61,9 @@ Future<void> _runActorIsolateExample(ActorSystem system) async {
   });
 
   final done = Completer<void>();
-  system.request<HeavyMathMsg, int>(
+  system.ask(
     mathActor,
-    (replyTo) => ComputePrimeCount(3000000, replyTo),
+    ComputePrimeCount(3000000),
     timeout: const Duration(seconds: 5),
     onDone: (primeCount) {
       heartbeat.cancel();
@@ -110,17 +110,11 @@ Future<void> _runWorkerFacadeExample(ActorSystem system) async {
   worker.stop();
 }
 
-final class ComputePrimeCount extends HeavyMathMsg {
+final class ComputePrimeCount extends HeavyMathMsg
+    with MessageEnvelope<HeavyMathMsg, int> {
   final int maxNumber;
 
-  @override
-  final ActorRef<int> replyTo;
-
-  ComputePrimeCount(this.maxNumber, this.replyTo);
-
-  @override
-  ComputePrimeCount withReplyTo(ActorRef<Object?> replyTo) =>
-      ComputePrimeCount(maxNumber, replyTo.castTo());
+  ComputePrimeCount(this.maxNumber);
 }
 
-sealed class HeavyMathMsg implements RequestMessage<HeavyMathMsg> {}
+sealed class HeavyMathMsg implements IMessageEnvelope {}

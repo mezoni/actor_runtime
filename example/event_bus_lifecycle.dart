@@ -62,6 +62,6 @@ Future<void> main() async {
   bus.publish(UserLoggedIn('bob'));
   bus.publish(UserLoggedOut());
 
-  await Future<void>.delayed(const Duration(milliseconds: 20));
+  await Future<void>.delayed(const Duration(milliseconds: 200));
   system.terminateAll();
 }
