@@ -36,9 +36,11 @@ mixin MessageEnvelope<Msg, Res> implements IMessageEnvelope {
   }
 }
 
+/// Runtime internal API; member-level documentation is intentionally omitted.
 final class MessageEnvelopeUtils {
   MessageEnvelopeUtils._();
 
+  /// Runtime internal API; member-level documentation is intentionally omitted.
   static void assertUnbound(AnyMessageEnvelope envelope) {
     if (envelope._contract != MessagingContract.unbound) {
       throw StateError(
@@ -47,11 +49,13 @@ final class MessageEnvelopeUtils {
     }
   }
 
+  /// Runtime internal API; member-level documentation is intentionally omitted.
   static void bindNoReply(AnyMessageEnvelope envelope) {
     assertUnbound(envelope);
     envelope._contract = MessagingContract.noReply;
   }
 
+  /// Runtime internal API; member-level documentation is intentionally omitted.
   static void bindWithReply(
     AnyMessageEnvelope envelope,
     AnyActorRef replyTo, {
@@ -63,14 +67,17 @@ final class MessageEnvelopeUtils {
     envelope._correlationId = correlationId;
   }
 
+  /// Runtime internal API; member-level documentation is intentionally omitted.
   static MessagingContract getContract(AnyMessageEnvelope envelope) {
     return envelope._contract;
   }
 
+  /// Runtime internal API; member-level documentation is intentionally omitted.
   static int? getCorrelationId(AnyMessageEnvelope envelope) {
     return envelope._correlationId;
   }
 
+  /// Runtime internal API; member-level documentation is intentionally omitted.
   static AnyActorRef getReplyTo(AnyMessageEnvelope envelope) {
     final replyTo = envelope._replyTo;
     if (replyTo == null) {
@@ -82,6 +89,7 @@ final class MessageEnvelopeUtils {
     return replyTo;
   }
 
+  /// Runtime internal API; member-level documentation is intentionally omitted.
   static Object? getResponse(AnyMessageEnvelope envelope) {
     if (!envelope._hasResponse) {
       throw StateError(
@@ -92,20 +100,24 @@ final class MessageEnvelopeUtils {
     return envelope._response;
   }
 
+  /// Runtime internal API; member-level documentation is intentionally omitted.
   static bool hasResponse(AnyMessageEnvelope envelope) {
     return envelope._hasResponse;
   }
 
+  /// Runtime internal API; member-level documentation is intentionally omitted.
   static void rebindReplyTo(AnyMessageEnvelope envelope, AnyActorRef replyTo) {
     _assertWithReply(envelope);
     envelope._replyTo = replyTo;
   }
 
+  /// Runtime internal API; member-level documentation is intentionally omitted.
   static void setReplyTo(AnyMessageEnvelope envelope, AnyActorRef replyTo) {
     _assertWithReply(envelope);
     envelope._replyTo = replyTo;
   }
 
+  /// Runtime internal API; member-level documentation is intentionally omitted.
   static void setResponse(AnyMessageEnvelope envelope, Object? response) {
     _assertWithReply(envelope);
     if (envelope._hasResponse) {
@@ -118,6 +130,7 @@ final class MessageEnvelopeUtils {
     envelope._hasResponse = true;
   }
 
+  /// Runtime internal API; member-level documentation is intentionally omitted.
   static void _assertWithReply(AnyMessageEnvelope envelope) {
     if (envelope._contract != MessagingContract.withReply) {
       throw StateError(
@@ -127,6 +140,7 @@ final class MessageEnvelopeUtils {
   }
 }
 
+/// Runtime internal API; member-level documentation is intentionally omitted.
 enum MessagingContract {
   noReply,
   unbound,

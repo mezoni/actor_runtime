@@ -1,3 +1,5 @@
+import 'package:meta/meta.dart';
+
 import '_time.dart';
 import 'actor_context.dart';
 import 'actor_ref.dart';
@@ -7,6 +9,11 @@ import 'message_envelope.dart';
 import 'scheduler.dart';
 import 'termination.dart';
 
+/// Coordinates request-reply lifecycles (`ask` / `askAsync`), correlation IDs,
+/// [Scheduler] timeouts, and `DeathWatch` failure propagation—intercepting
+/// actor-to-actor replies directly in [ActorCell] while managing temporary
+/// responder actors for external callers.
+@internal
 final class AskService {
   final _ParentAskCoordinator _parentCoordinator;
   final _ExternalAskCoordinator _externalCoordinator;
@@ -15,6 +22,14 @@ final class AskService {
       : _parentCoordinator = _ParentAskCoordinator(system: system),
         _externalCoordinator = _ExternalAskCoordinator(system: system);
 
+  /// Dispatches a typed [request] to [target] and invokes [onDone] upon a
+  /// matching reply of type [Res], or [onError] if the request times out,
+  /// receives an unexpected payload type, or aborts due to actor termination.
+  ///
+  /// When [parent] is provided, the reply is correlated by ID and intercepted
+  /// directly inside the caller's mailbox without spawning a temporary actor.
+  /// When [parent] is `null`, a short-lived responder actor is spawned to
+  /// receive the reply.
   void ask<Msg, Res>(
     ActorRef<Msg> target,
     MessageEnvelope<Msg, Res> request, {
@@ -46,6 +61,12 @@ final class AskService {
     );
   }
 
+  /// Inspects an incoming mailbox [message] for [owner] and completes the
+  /// corresponding pending request if [message] carries a bound response.
+  ///
+  /// Returns `true` if [message] was recognized as a correlated ask response
+  /// (including late arrivals after timeout) so [ActorCell] can bypass
+  /// normal [Behavior] dispatch; returns `false` otherwise.
   bool tryHandleResponse(AnyActorRef owner, Object? message) {
     if (message is! AnyMessageEnvelope) {
       return false;
