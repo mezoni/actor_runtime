@@ -2,8 +2,8 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 
-import '../actors.dart';
-import 'json_file_journal.dart';
+import '../../../actors.dart';
+import '../../../extensions/json_file_journal.dart';
 import 'remote_transport.dart';
 
 /// Network boundary bridging a local [ActorSystem] with remote nodes over a
@@ -301,7 +301,7 @@ class ActorNode {
     required AnyActorRef targetActor,
   }) {
     final decoded = registry.decode(messageMap);
-    if (replyPath != null && decoded is IMessageEnvelope) {
+    if (replyPath != null && decoded is AnyMessageEnvelope) {
       final replyBridge = _spawnInboundReplyBridge(
         session,
         replyPath: replyPath,
@@ -365,7 +365,7 @@ class ActorNode {
 
     final msg = rawMsg as Msg;
     final replyPath = switch (msg) {
-      final IMessageEnvelope env => switch (
+      final AnyMessageEnvelope env => switch (
             MessageEnvelopeUtils.getContract(env)) {
           MessagingContract.withReply => _registerOutboundReplyBridge(
               MessageEnvelopeUtils.getReplyTo(env),

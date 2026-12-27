@@ -4,6 +4,7 @@ import 'actor_event.dart';
 import 'actor_ref.dart';
 import 'actor_system.dart';
 import 'behavior.dart';
+import 'message_envelope.dart';
 import 'scheduler.dart';
 import 'termination.dart';
 
@@ -29,6 +30,38 @@ final class ActorContext<Msg> {
   /// message deliveries and idle watchdogs (defaults to [DefaultScheduler]).
   Scheduler get scheduler {
     return system.scheduler;
+  }
+
+  /// Sends a [request] message of type [TargetMsg] to [target] and expects a
+  /// reply of type [Res], invoking [onDone] upon receiving the response or
+  /// [onError] if the request fails.
+  ///
+  /// Spawns a temporary child responder actor (`ActorRef<Res>`) owned by [self]
+  /// as an intermediary to receive the reply, automatically aborting the
+  /// request if [self] stops. Reports a [TimeoutException] to [onError] if
+  /// [target] does not reply within [timeout], or a [StateError] if [target]
+  /// terminates before replying.
+  ///
+  /// In real-time systems, direct message passing (`send` with an explicit
+  /// `replyTo` reference) is recommended over `ask` for inter-actor
+  /// communication, because `ask` incurs the overhead of spawning, watching,
+  /// and stopping a temporary actor per request rather than handling replies
+  /// directly within the actor's message loop.
+  void ask<TargetMsg, Res>(
+    ActorRef<TargetMsg> target,
+    MessageEnvelope<TargetMsg, Res> request, {
+    required void Function(Res response) onDone,
+    required void Function(Object error, StackTrace stackTrace) onError,
+    Duration? timeout,
+  }) {
+    system.ask<TargetMsg, Res>(
+      target,
+      request,
+      parent: self,
+      timeout: timeout,
+      onDone: onDone,
+      onError: onError,
+    );
   }
 
   /// Schedules a single [message] to be delivered to [self] after [delay].

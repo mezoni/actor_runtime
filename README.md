@@ -11,7 +11,8 @@ Actor model library with typed behaviors and causal event tracking, inspired by 
     - [Internal System Services](#internal-system-services)
     - [Built for Extensibility](#built-for-extensibility)
   - [Examples](#examples)
-    - [Request-Reply with `RequestMessage` and `ActorContext.ask`](#request-reply-with-requestmessage-and-actorcontextask)
+    - [Request-Reply with `MessageEnvelope` and \`ActorContext.ask\`\`](#request-reply-with-messageenvelope-and-actorcontextask)
+    - [Request-Reply Performance Benchmark (`Ping-Pong` vs `ActorContext.ask` vs `system.ask`)](#request-reply-performance-benchmark-ping-pong-vs-actorcontextask-vs-systemask)
     - [Session Lifecycle: Functional Behavior Style](#session-lifecycle-functional-behavior-style)
     - [Session Lifecycle: Declarative FSM (`FsmBehaviorLogic`)](#session-lifecycle-declarative-fsm-fsmbehaviorlogic)
     - [Reactive State Machine Facade (`Fsm` + `Observable`)](#reactive-state-machine-facade-fsm--observable)
@@ -62,7 +63,7 @@ The library provides a pragmatic, type-safe implementation of the Actor Model ta
 - **Composable Behavior-Driven Design:** Actors are not defined by mutable classes, but by declarative, strongly typed `Behavior<Msg>` state transitions (`become`). Because behaviors are pure, composable descriptions, higher-level patterns—such as supervision, rate limiting, routing, state machines, and event sourcing—wrap around any actor without altering its core logic.
 - **Location-Transparent References:** An actor is exposed externally only as an immutable, lightweight `ActorRef<Msg>` containing no business logic. Callers interact strictly via asynchronous message passing, allowing the exact same actor reference contract to span local mailboxes, background isolates, and pluggable network transports.
 - **Contextual Bridge & Lifecycle Supervision:** During message processing, an actor receives an `ActorContext<Msg>`—a dedicated bridge to the runtime exposing core primitives (`spawn`, `watch`, `send`, `ask`, `stop`, `scheduleSelf`, `now`) and `DeathWatch` lifecycle notifications while delegating actual scheduling back to the system.
-- **Unified Request-Reply & Causal Observability:** Alongside fire-and-forget messaging (`send`), the core runtime provides a typed request-reply contract (`RequestMessage<Msg>` and `NoReplyRequest`) that unifies `ask`, `request`, and `askAsync` across local, isolate, and remote boundaries, paired with non-invasive causal `<T, M, A, P>` event hooks (`onEvent`) for end-to-end tracing.
+- **Unified Request-Reply & Causal Observability:** Alongside fire-and-forget messaging (`send`), the core runtime provides a typed request-reply envelope contract (`MessageEnvelope<Msg, Res>` backed by an integrated `AskService`—correlating actor-to-actor replies directly in the caller's mailbox without spawning intermediate actors, while unifying `ask` and `askAsync` across local, isolate, and remote boundaries, paired with non-invasive causal `<T, M, A, P>` event hooks (`onEvent`) for end-to-end tracing.
 
 ### Actor Lifecycle & Execution (`ActorCell`)
 
@@ -124,12 +125,12 @@ The core library stays minimal by design, exposing clean hooks and context primi
 
 ## Examples
 
-### Request-Reply with `RequestMessage` and `ActorContext.ask`
+### Request-Reply with `MessageEnvelope` and `ActorContext.ask``
 
 This example demonstrates asynchronous request-reply communication between two functional actors (`airline_service` and `order_service`). Following the classical actor axioms, actors do not store mutable fields—instead, each message handler transforms incoming data and designates the next `Behavior` to process subsequent messages:
 
-- **Typed Protocols & Location Transparency (`RequestMessage`):** Messages are modeled as `sealed` class hierarchies (`AirlineMsg` and `OrderMsg`) for exhaustive pattern matching. `AirlineMsg` implements `RequestMessage<AirlineMsg>`, allowing replies to be routed seamlessly whether `airline_service` runs locally or in a separate isolate.
-- **Scoped Ask Pattern (`ctx.ask`):** Rather than manually tracking `correlationId` maps or coupling `AirlineMsg` to `OrderMsg`, `order_service` uses `ctx.ask` to spawn a short-lived child responder per request. Each request's context (`orderId`, `flightNumber`) is safely captured in the mapper callbacks (`onSuccess` / `onError`), with built-in timeout and target-termination handling.
+- **Typed Protocols & Location Transparency (`MessageEnvelope`):** Messages are modeled as `sealed` class hierarchies (`AirlineMsg` and `OrderMsg`) for exhaustive pattern matching. Request commands implement `IMessageEnvelope` and mix in `MessageEnvelope<AirlineMsg, SeatsAvailabilityReply>`, encapsulating reply routing (`replyTo`), correlation IDs, and response payloads in place so replies route seamlessly whether `airline_service` runs locally, in a separate isolate, or over a remote transport.
+- **Zero-Actor Scoped Ask (`ctx.ask`):** Rather than manually tracking correlation maps, coupling `AirlineMsg` to `OrderMsg`, or spawning temporary child responder actors, `order_service` uses `ctx.ask` backed by the core `AskService`. Replies are correlated automatically and intercepted directly inside `ActorCell` before reaching `Behavior`, while each request's context (`orderId`, `flightNumber`) is safely captured in the mapper callbacks (`onDone` / `onError`) and piped back via `ctx.send(ctx.self, ...)` with built-in `Scheduler` timeouts and `DeathWatch` termination handling.
 - **Behavior Designation (`become`):** Rather than mutating internal fields, each actor handles a message by transforming its parameters and returning a new `Behavior` instance (or `Behavior.same()` when no change is needed).
 
 [example/request_reply.dart](https://github.com/mezoni/actor_runtime/blob/main/example/request_reply.dart)
@@ -141,24 +142,13 @@ import 'package:actor_runtime/actors.dart';
 
 // 1. Message protocols.
 
-sealed class AirlineMsg implements RequestMessage<AirlineMsg> {}
+sealed class AirlineMsg implements IMessageEnvelope {}
 
-final class CheckSeatsRequest extends AirlineMsg {
+final class CheckSeatsRequest extends AirlineMsg
+    with MessageEnvelope<AirlineMsg, SeatsAvailabilityReply> {
   final String flightNumber;
 
-  @override
-  final ActorRef<SeatsAvailabilityReply> replyTo;
-
-  CheckSeatsRequest({
-    required this.flightNumber,
-    required this.replyTo,
-  });
-
-  @override
-  CheckSeatsRequest withReplyTo(ActorRef<Object?> replyTo) => CheckSeatsRequest(
-        flightNumber: flightNumber,
-        replyTo: replyTo.castTo(),
-      );
+  CheckSeatsRequest({required this.flightNumber});
 }
 
 final class SeatsAvailabilityReply {
@@ -208,14 +198,14 @@ Behavior<AirlineMsg> airlineBehavior(
 ) {
   return Behavior((msg) {
     switch (msg) {
-      case CheckSeatsRequest(:final flightNumber, :final replyTo):
+      case CheckSeatsRequest(:final flightNumber):
         final seats = seatsByFlight[flightNumber] ?? 0;
         final available = seats > 0;
         ctx.system.log(
           '[Airline] Flight $flightNumber: seats=$seats -> available=$available',
         );
 
-        ctx.send(replyTo, SeatsAvailabilityReply(available: available));
+        msg.reply(ctx, SeatsAvailabilityReply(available: available));
 
         if (available) {
           final updatedSeats = Map<String, int>.of(seatsByFlight)
@@ -239,22 +229,25 @@ Behavior<OrderMsg> orderServiceBehavior(
         ctx.system
             .log('[Orders] Checking flight $flightNumber for $orderId...');
 
-        ctx.ask<AirlineMsg, SeatsAvailabilityReply>(
-          target: airline,
+        ctx.ask(
+          airline,
+          CheckSeatsRequest(flightNumber: flightNumber),
           timeout: const Duration(seconds: 2),
-          messageBuilder: (replyTo) => CheckSeatsRequest(
-            flightNumber: flightNumber,
-            replyTo: replyTo,
+          onDone: (reply) => ctx.send(
+            ctx.self,
+            _OrderChecked(
+              orderId: orderId,
+              flightNumber: flightNumber,
+              available: reply.available,
+            ),
           ),
-          onSuccess: (reply) => _OrderChecked(
-            orderId: orderId,
-            flightNumber: flightNumber,
-            available: reply.available,
-          ),
-          onError: (error, _) => _OrderCheckFailed(
-            orderId: orderId,
-            flightNumber: flightNumber,
-            error: error,
+          onError: (error, _) => ctx.send(
+            ctx.self,
+            _OrderCheckFailed(
+              orderId: orderId,
+              flightNumber: flightNumber,
+              error: error,
+            ),
           ),
         );
         return Behavior.same();
@@ -273,8 +266,8 @@ Behavior<OrderMsg> orderServiceBehavior(
   });
 }
 
-/// Demonstrates the Request-Reply pattern using `RequestMessage` and
-/// `ActorContext.ask` between two functional actors.
+/// Demonstrates the Request-Reply pattern using [MessageEnvelope] and
+/// [ActorContext.ask] between two functional actors.
 Future<void> main() async {
   final system = ActorSystem(onLog: print);
 
@@ -306,14 +299,305 @@ Output:
 [Airline] Flight SU-100: seats=1 -> available=true
 [Airline] Flight SU-100: seats=0 -> available=false
 [Airline] Flight SU-200: seats=0 -> available=false
-[System] Actor AskTemp_airline_service<evt#1, 0> terminated (StoppedGracefully).
-[System] Actor AskTemp_airline_service<evt#2, 0> terminated (StoppedGracefully).
-[System] Actor AskTemp_airline_service<evt#3, 0> terminated (StoppedGracefully).
 [Orders] Order abc-123 for SU-100 -> CONFIRMED
 [Orders] Order def-456 for SU-100 -> REJECTED (no seats)
 [Orders] Order xyz-789 for SU-200 -> REJECTED (no seats)
 [System] Actor airline_service<NIL, 0> terminated (ForcefullyStopped(manual)).
 [System] Actor order_service<NIL, 1> terminated (ForcefullyStopped(manual)).
+```
+
+### Request-Reply Performance Benchmark (`Ping-Pong` vs `ActorContext.ask` vs `system.ask`)
+
+This benchmark measures the runtime overhead of three request-reply strategies across multi-cycle workloads using a monotonic `Stopwatch`:
+
+- **Raw Mailbox Baseline (`Ping-Pong`):** Measures pure actor-to-actor message passing (`send` -> `send`) with an explicit `replyTo` reference and zero correlation, timer, or `DeathWatch` bookkeeping.
+- **In-Cell Correlated Ask (`ActorContext.ask`):** Evaluates the zero-actor request-reply path inside `AskService`, where `MessageEnvelope` carries the `correlationId` and response payload directly back to the caller's mailbox for immediate interception by `ActorCell`—achieving near-baseline throughput without spawning temporary responder actors.
+- **External Boundary Ask (`system.ask`):** Contrasts actor-to-actor correlation against non-actor callers at the system boundary, which spawn a short-lived temporary responder actor per request to bridge external callback execution with the asynchronous actor runtime.
+
+[example/ask_benchmark.dart](https://github.com/mezoni/actor_runtime/blob/main/example/ask_benchmark.dart)
+
+```dart
+import 'dart:async';
+
+import 'package:actor_runtime/actors.dart';
+
+const int _warmupIterations = 500;
+const int _cycles = 5;
+const int _requestsPerCycle = 1000;
+
+Future<void> main() async {
+  print('=== Benchmark: Ping-Pong vs ActorContext.ask vs system.ask ===');
+  print('Cycles: $_cycles x $_requestsPerCycle requests\n');
+
+  final system = ActorSystem();
+
+  // 1. Warmup JIT
+  await _runPingPong(system, _warmupIterations);
+  await _runActorAsk(system, _warmupIterations);
+  await _runExternalAsk(system, _warmupIterations);
+
+  // 2. Measure 5 cycles x 1000 requests
+  final pingPongTimes = <int>[];
+  final actorAskTimes = <int>[];
+  final externalAskTimes = <int>[];
+
+  for (var cycle = 1; cycle <= _cycles; cycle++) {
+    final ppUs = await _runPingPong(system, _requestsPerCycle);
+    final aaUs = await _runActorAsk(system, _requestsPerCycle);
+    final eaUs = await _runExternalAsk(system, _requestsPerCycle);
+
+    pingPongTimes.add(ppUs);
+    actorAskTimes.add(aaUs);
+    externalAskTimes.add(eaUs);
+
+    print(
+      'Cycle $cycle:\n'
+      '  Ping-Pong:              ${_fmt(ppUs)}\n'
+      '  ActorContext.ask:       ${_fmt(aaUs)}\n'
+      '  system.ask (tempActor): ${_fmt(eaUs)}',
+    );
+  }
+
+  print('\n--- Summary (Average over $_cycles cycles) ---');
+  final avgPp = _avg(pingPongTimes);
+  final avgAa = _avg(actorAskTimes);
+  final avgEa = _avg(externalAskTimes);
+
+  print('Ping-Pong (send):            ${_fmt(avgPp)} (1.00x baseline)');
+  print(
+    'ActorContext.ask (in-cell):  ${_fmt(avgAa)} '
+    '(${(avgAa / avgPp).toStringAsFixed(2)}x vs ping-pong)',
+  );
+  print(
+    'system.ask (tempActor):      ${_fmt(avgEa)} '
+    '(${(avgEa / avgAa).toStringAsFixed(2)}x slower than ActorContext.ask)',
+  );
+
+  system.terminateAll();
+}
+
+// ============================================================================
+// 1. Two actors with pure Ping-Pong (send / send)
+// ============================================================================
+
+sealed class _PingPongMsg {}
+
+final class _PingTime extends _PingPongMsg {
+  final ActorRef<_PingPongMsg> replyTo;
+
+  _PingTime(this.replyTo);
+}
+
+final class _PongTime extends _PingPongMsg {
+  final Duration now;
+
+  _PongTime(this.now);
+}
+
+final class _StartPingPong extends _PingPongMsg {}
+
+Future<int> _runPingPong(ActorSystem system, int count) async {
+  final done = Completer<void>();
+
+  final responder = system.spawn<_PingPongMsg>(
+    'PpResponder',
+    (ctx) => Behavior((msg) {
+      if (msg is _PingTime) {
+        ctx.send(msg.replyTo, _PongTime(ctx.scheduler.now));
+      }
+      return Behavior.same();
+    }),
+  );
+
+  var remaining = count;
+  late final ActorRef<_PingPongMsg> initiator;
+  initiator = system.spawn<_PingPongMsg>(
+    'PpInitiator',
+    (ctx) => Behavior((msg) {
+      switch (msg) {
+        case _StartPingPong():
+          ctx.send(responder, _PingTime(initiator));
+        case _PongTime():
+          remaining--;
+          if (remaining > 0) {
+            ctx.send(responder, _PingTime(initiator));
+          } else if (!done.isCompleted) {
+            done.complete();
+          }
+        case _PingTime():
+          break;
+      }
+      return Behavior.same();
+    }),
+  );
+
+  final sw = Stopwatch()..start();
+  system.send(initiator, _StartPingPong());
+  await done.future;
+  sw.stop();
+
+  system.stop(initiator);
+  system.stop(responder);
+  return sw.elapsedMicroseconds;
+}
+
+// ============================================================================
+// 2. Two actors with ActorContext.ask (in-mailbox correlation, no tempActor)
+// ============================================================================
+
+sealed class _TimeAskMsg {}
+
+final class _AskTimeReq extends _TimeAskMsg
+    with MessageEnvelope<_TimeAskMsg, Duration> {}
+
+sealed class _CallerMsg {}
+
+final class _StartActorAsk extends _CallerMsg {}
+
+Future<int> _runActorAsk(ActorSystem system, int count) async {
+  final done = Completer<void>();
+
+  final responder = system.spawn<_TimeAskMsg>(
+    'AskResponder',
+    (ctx) => Behavior((msg) {
+      if (msg is _AskTimeReq) {
+        msg.reply(ctx, ctx.scheduler.now);
+      }
+      return Behavior.same();
+    }),
+  );
+
+  var remaining = count;
+  final initiator = system.spawn<_CallerMsg>(
+    'AskInitiator',
+    (ctx) => Behavior((msg) {
+      if (msg is _StartActorAsk) {
+        void sendNext() {
+          ctx.ask<_TimeAskMsg, Duration>(
+            responder,
+            _AskTimeReq(),
+            timeout: const Duration(seconds: 5),
+            onDone: (_) {
+              remaining--;
+              if (remaining > 0) {
+                sendNext();
+              } else if (!done.isCompleted) {
+                done.complete();
+              }
+            },
+            onError: (err, st) {
+              if (!done.isCompleted) done.completeError(err, st);
+            },
+          );
+        }
+
+        sendNext();
+      }
+      return Behavior.same();
+    }),
+  );
+
+  final sw = Stopwatch()..start();
+  system.send(initiator, _StartActorAsk());
+  await done.future;
+  sw.stop();
+
+  system.stop(initiator);
+  system.stop(responder);
+  return sw.elapsedMicroseconds;
+}
+
+// ============================================================================
+// 3. External system.ask (spawns tempActor per request)
+// ============================================================================
+
+Future<int> _runExternalAsk(ActorSystem system, int count) async {
+  final done = Completer<void>();
+
+  final responder = system.spawn<_TimeAskMsg>(
+    'ExtAskResponder',
+    (ctx) => Behavior((msg) {
+      if (msg is _AskTimeReq) {
+        msg.reply(ctx, ctx.scheduler.now);
+      }
+      return Behavior.same();
+    }),
+  );
+
+  var remaining = count;
+  void sendNext() {
+    system.ask<_TimeAskMsg, Duration>(
+      responder,
+      _AskTimeReq(),
+      timeout: const Duration(seconds: 5),
+      onDone: (_) {
+        remaining--;
+        if (remaining > 0) {
+          sendNext();
+        } else if (!done.isCompleted) {
+          done.complete();
+        }
+      },
+      onError: (err, st) {
+        if (!done.isCompleted) done.completeError(err, st);
+      },
+    );
+  }
+
+  final sw = Stopwatch()..start();
+  sendNext();
+  await done.future;
+  sw.stop();
+
+  system.stop(responder);
+  return sw.elapsedMicroseconds;
+}
+
+// ============================================================================
+// Formatting helpers
+// ============================================================================
+
+int _avg(List<int> values) => values.reduce((a, b) => a + b) ~/ values.length;
+
+String _fmt(int microseconds) {
+  final ms = (microseconds / 1000).toStringAsFixed(2);
+  final perOpNs =
+      ((microseconds * 1000) / _requestsPerCycle).toStringAsFixed(0);
+  return '${ms.padLeft(6)} ms (${perOpNs.padLeft(5)} ns/op)';
+}
+```
+
+Output:
+
+```txt
+=== Benchmark: Ping-Pong vs ActorContext.ask vs system.ask ===
+Cycles: 5 x 1000 requests
+
+Cycle 1:
+  Ping-Pong:               45.55 ms (45548 ns/op)
+  ActorContext.ask:        23.09 ms (23093 ns/op)
+  system.ask (tempActor):  43.61 ms (43607 ns/op)
+Cycle 2:
+  Ping-Pong:               23.88 ms (23879 ns/op)
+  ActorContext.ask:        15.19 ms (15190 ns/op)
+  system.ask (tempActor):  30.10 ms (30097 ns/op)
+Cycle 3:
+  Ping-Pong:               22.94 ms (22938 ns/op)
+  ActorContext.ask:        12.69 ms (12689 ns/op)
+  system.ask (tempActor):  17.22 ms (17220 ns/op)
+Cycle 4:
+  Ping-Pong:               19.53 ms (19529 ns/op)
+  ActorContext.ask:         7.05 ms ( 7051 ns/op)
+  system.ask (tempActor):  15.16 ms (15164 ns/op)
+Cycle 5:
+  Ping-Pong:               18.79 ms (18786 ns/op)
+  ActorContext.ask:         5.46 ms ( 5462 ns/op)
+  system.ask (tempActor):  11.69 ms (11688 ns/op)
+
+--- Summary (Average over 5 cycles) ---
+Ping-Pong (send):             26.14 ms (26136 ns/op) (1.00x baseline)
+ActorContext.ask (in-cell):   12.70 ms (12697 ns/op) (0.49x vs ping-pong)
+system.ask (tempActor):       23.55 ms (23555 ns/op) (1.86x slower than ActorContext.ask)
 ```
 
 ### Session Lifecycle: Functional Behavior Style
@@ -1057,16 +1341,16 @@ int countPrimes(int maxNumber) {
 Behavior<HeavyMathMsg> createHeavyMathActor(ActorContext<HeavyMathMsg> ctx) {
   return Behavior<HeavyMathMsg>((msg) {
     switch (msg) {
-      case ComputePrimeCount(:final maxNumber, :final replyTo):
+      case ComputePrimeCount(:final maxNumber):
         final count = countPrimes(maxNumber);
-        ctx.send(replyTo, count);
+        msg.reply(ctx, count);
     }
     return Behavior.same();
   });
 }
 
 Future<void> _runActorIsolateExample(ActorSystem system) async {
-  print('--- Full Actor Bridge (spawnInIsolate + request) ---');
+  print('--- Full Actor Bridge (spawnInIsolate + ask) ---');
 
   final mathActor = system.spawnInIsolate<HeavyMathMsg>(
     'MathIsolateActor',
@@ -1078,9 +1362,9 @@ Future<void> _runActorIsolateExample(ActorSystem system) async {
   });
 
   final done = Completer<void>();
-  system.request<HeavyMathMsg, int>(
+  system.ask(
     mathActor,
-    (replyTo) => ComputePrimeCount(3000000, replyTo),
+    ComputePrimeCount(3000000),
     timeout: const Duration(seconds: 5),
     onDone: (primeCount) {
       heartbeat.cancel();
@@ -1127,68 +1411,32 @@ Future<void> _runWorkerFacadeExample(ActorSystem system) async {
   worker.stop();
 }
 
-final class ComputePrimeCount extends HeavyMathMsg {
+final class ComputePrimeCount extends HeavyMathMsg
+    with MessageEnvelope<HeavyMathMsg, int> {
   final int maxNumber;
 
-  @override
-  final ActorRef<int> replyTo;
-
-  ComputePrimeCount(this.maxNumber, this.replyTo);
-
-  @override
-  ComputePrimeCount withReplyTo(ActorRef<Object?> replyTo) =>
-      ComputePrimeCount(maxNumber, replyTo.castTo());
+  ComputePrimeCount(this.maxNumber);
 }
 
-sealed class HeavyMathMsg implements RequestMessage<HeavyMathMsg> {}
+sealed class HeavyMathMsg implements IMessageEnvelope {}
 ```
 
 Output:
 
 ```txt
---- Full Actor Bridge (spawnInIsolate + request) ---
+--- Full Actor Bridge (spawnInIsolate + ask) ---
 [Main Thread] Heartbeat #1 (UI responsive)
-[Main Thread] Heartbeat #2 (UI responsive)
-[Main Thread] Heartbeat #9 (UI responsive)
 [Main Thread] Heartbeat #26 (UI responsive)
 [Main Thread] Actor result: 216816 primes found.
   [System] Actor AskTemp_MathIsolateActor<NIL, 1> terminated (StoppedGracefully).
   [System] Actor MathIsolateActor<NIL, 0> terminated (ForcefullyStopped(manual)).
 
 --- IsolateWorker Facade (spawnIsolateWorker + execute) ---
-[Main Thread] Heartbeat #1 (UI responsive)
-[Main Thread] Heartbeat #2 (UI responsive)
-[Main Thread] Heartbeat #3 (UI responsive)
-[Main Thread] Heartbeat #4 (UI responsive)
-[Main Thread] Heartbeat #5 (UI responsive)
-[Main Thread] Heartbeat #6 (UI responsive)
-[Main Thread] Heartbeat #7 (UI responsive)
-[Main Thread] Heartbeat #8 (UI responsive)
-[Main Thread] Heartbeat #9 (UI responsive)
-[Main Thread] Heartbeat #10 (UI responsive)
-[Main Thread] Heartbeat #11 (UI responsive)
-[Main Thread] Heartbeat #12 (UI responsive)
-[Main Thread] Heartbeat #13 (UI responsive)
-[Main Thread] Heartbeat #14 (UI responsive)
-[Main Thread] Heartbeat #15 (UI responsive)
-[Main Thread] Heartbeat #16 (UI responsive)
-[Main Thread] Heartbeat #17 (UI responsive)
-[Main Thread] Heartbeat #18 (UI responsive)
-[Main Thread] Heartbeat #19 (UI responsive)
-[Main Thread] Heartbeat #20 (UI responsive)
-[Main Thread] Heartbeat #21 (UI responsive)
-[Main Thread] Heartbeat #22 (UI responsive)
-[Main Thread] Heartbeat #23 (UI responsive)
-[Main Thread] Heartbeat #24 (UI responsive)
-[Main Thread] Heartbeat #25 (UI responsive)
-[Main Thread] Heartbeat #26 (UI responsive)
-[Main Thread] Heartbeat #27 (UI responsive)
-[Main Thread] Heartbeat #28 (UI responsive)
   [System] Actor MathIsolateWorker<NIL, 2> terminated (ForcefullyStopped(manual)).
-[Main Thread] Heartbeat #29 (UI responsive)
+[Main Thread] Heartbeat #25 (UI responsive)
 [Main Thread] Worker result: 216816 primes found.
   [System] Actor AskTemp_MathIsolateWorker<NIL, 3> terminated (StoppedGracefully).
-  [DeadLetter] _AskTargetTerminated for AskTemp_MathIsolateWorker<NIL, 3> dropped (reason: actor stopped).
+  [DeadLetter] _ExternalTargetTerminated for AskTemp_MathIsolateWorker<NIL, 3> dropped (reason: actor stopped).
 ```
 
 ### Polymorphic Stateful Isolate Actors (`IsolateMessage<Msg>` + `askAsync` / `request`)
@@ -1220,12 +1468,12 @@ Future<void> main() async {
   });
 
   try {
-    // 1. Event-driven callback style (`system.request`) -> returns `int`
-    print('[Main] 1. Sending ComputePrimeCount via system.request...');
+    // 1. Event-driven callback style (`system.ask`) -> returns `int`
+    print('[Main] 1. Sending ComputePrimeCount via system.ask...');
     final firstDone = Completer<void>();
-    system.request<HeavyMathMsg, int>(
+    system.ask(
       mathActor,
-      (replyTo) => ComputePrimeCount(3000000, replyTo),
+      ComputePrimeCount(3000000),
       timeout: const Duration(seconds: 5),
       onDone: (primeCount) {
         print('[Main]    -> Computed primes: $primeCount');
@@ -1240,18 +1488,18 @@ Future<void> main() async {
 
     // 2. Future/async style (`system.askAsync`) -> returns `int` (from cache)
     print('[Main] 2. Sending same ComputePrimeCount via system.askAsync...');
-    final cachedCount = await system.askAsync<HeavyMathMsg, int>(
+    final cachedCount = await system.askAsync(
       mathActor,
-      (replyTo) => ComputePrimeCount(3000000, replyTo),
+      ComputePrimeCount(3000000),
       timeout: const Duration(seconds: 5),
     );
     print('[Main]    -> Cached primes: $cachedCount');
 
     // 3. Different response type (`String`) on the same isolate actor
     print('[Main] 3. Querying GetCacheSummary via system.askAsync...');
-    final summary = await system.askAsync<HeavyMathMsg, String>(
+    final summary = await system.askAsync(
       mathActor,
-      GetCacheSummary.new,
+      GetCacheSummary(),
       timeout: const Duration(seconds: 5),
     );
     print('[Main]    -> Actor state summary: $summary');
@@ -1260,9 +1508,9 @@ Future<void> main() async {
     print('[Main] 4. Sending ClearCache via system.send...');
     system.send(mathActor, ClearCache());
 
-    final afterClear = await system.askAsync<HeavyMathMsg, String>(
+    final afterClear = await system.askAsync(
       mathActor,
-      GetCacheSummary.new,
+      GetCacheSummary(),
       timeout: const Duration(seconds: 5),
     );
     print('[Main]    -> After reset: $afterClear');
@@ -1295,11 +1543,11 @@ Behavior<HeavyMathMsg> createHeavyMathActor(
 
   return Behavior<HeavyMathMsg>((msg) {
     switch (msg) {
-      case ComputePrimeCount(:final maxNumber, :final replyTo):
+      case ComputePrimeCount(:final maxNumber):
         final nextRequests = requestCount + 1;
         final cached = cache[maxNumber];
         if (cached != null) {
-          ctx.send(replyTo, cached);
+          msg.reply(ctx, cached);
           return createHeavyMathActor(
             ctx,
             cache: cache,
@@ -1312,17 +1560,17 @@ Behavior<HeavyMathMsg> createHeavyMathActor(
           if (isPrime(i)) count++;
         }
 
-        ctx.send(replyTo, count);
+        msg.reply(ctx, count);
         return createHeavyMathActor(
           ctx,
           cache: <int, int>{...cache, maxNumber: count},
           requestCount: nextRequests,
         );
 
-      case GetCacheSummary(:final replyTo):
+      case GetCacheSummary():
         final summary =
             'totalRequests=$requestCount, cachedKeys=${cache.keys.toList()}';
-        ctx.send(replyTo, summary);
+        msg.reply(ctx, summary);
         return Behavior.same();
 
       case ClearCache():
@@ -1337,42 +1585,42 @@ Behavior<HeavyMathMsg> createHeavyMathActor(
 }
 
 /// Fire-and-forget command (`tell`): resets actor state without a reply.
-final class ClearCache extends HeavyMathMsg with NoReplyRequest {}
+final class ClearCache extends HeavyMathMsg
+    with MessageEnvelope<HeavyMathMsg, void> {}
 
 /// Request returning an [int] (number of primes).
-final class ComputePrimeCount extends HeavyMathMsg {
+final class ComputePrimeCount extends HeavyMathMsg
+    with MessageEnvelope<HeavyMathMsg, int> {
   final int maxNumber;
 
-  @override
-  final ActorRef<int> replyTo;
-
-  ComputePrimeCount(this.maxNumber, this.replyTo);
-
-  @override
-  ComputePrimeCount withReplyTo(ActorRef<Object?> replyTo) =>
-      ComputePrimeCount(maxNumber, replyTo.castTo());
+  ComputePrimeCount(this.maxNumber);
 }
 
 /// Request returning a [String] (human-readable cache summary).
-final class GetCacheSummary extends HeavyMathMsg {
-  @override
-  final ActorRef<String> replyTo;
+final class GetCacheSummary extends HeavyMathMsg
+    with MessageEnvelope<HeavyMathMsg, String> {}
 
-  GetCacheSummary(this.replyTo);
-
-  @override
-  GetCacheSummary withReplyTo(ActorRef<Object?> replyTo) =>
-      GetCacheSummary(replyTo.castTo());
-}
-
-sealed class HeavyMathMsg implements RequestMessage<HeavyMathMsg> {}
+sealed class HeavyMathMsg implements IMessageEnvelope {}
 ```
 
 Output:
 
 ```txt
-[Main] 1. Sending ComputePrimeCount via system.request...
+[Main] 1. Sending ComputePrimeCount via system.ask...
+[Main UI Thread] Heartbeat #1 (UI responsive)
+[Main UI Thread] Heartbeat #2 (UI responsive)
+[Main UI Thread] Heartbeat #3 (UI responsive)
+[Main UI Thread] Heartbeat #4 (UI responsive)
+[Main UI Thread] Heartbeat #5 (UI responsive)
+[Main UI Thread] Heartbeat #6 (UI responsive)
+[Main UI Thread] Heartbeat #7 (UI responsive)
+[Main UI Thread] Heartbeat #8 (UI responsive)
+[Main UI Thread] Heartbeat #9 (UI responsive)
+[Main UI Thread] Heartbeat #10 (UI responsive)
+[Main UI Thread] Heartbeat #11 (UI responsive)
+[Main UI Thread] Heartbeat #12 (UI responsive)
 [Main UI Thread] Heartbeat #13 (UI responsive)
+[Main UI Thread] Heartbeat #14 (UI responsive)
 [Main]    -> Computed primes: 216816
   [System] Actor AskTemp_MathIsolateActor<NIL, 1> terminated (StoppedGracefully).
 [Main] 2. Sending same ComputePrimeCount via system.askAsync...
@@ -1498,9 +1746,9 @@ Output:
 --- 1. Isolate.run() / compute() (Unstoppable) ---
 [Isolate] step 1/5
 [Isolate] step 2/5
-[Main Thread] Triggering abort at 1009ms...
-[Main Thread] Aborted (AbortException) at 1011ms -> cannot stop Isolate.run()
 [Isolate] step 3/5
+[Main Thread] Triggering abort at 1254ms...
+[Main Thread] Aborted (AbortException) at 1257ms -> cannot stop Isolate.run()
 [Isolate] step 4/5
 [Isolate] step 5/5
 [Isolate] Done
@@ -1511,8 +1759,9 @@ Output:
 --- 2. IsolateWorker (Hard Stop via AbortSignal) ---
 [Isolate] step 1/5
 [Isolate] step 2/5
-[Main Thread] Triggering abort at 1010ms...
-[Main Thread] Aborted (AbortException) at 1010ms -> stopping worker
+[Isolate] step 3/5
+[Main Thread] Triggering abort at 1262ms...
+[Main Thread] Aborted (AbortException) at 1262ms -> stopping worker
   [System] Actor SteppedIsolateWorker<NIL, 0> terminated (ForcefullyStopped(manual)).
 [Main Thread] Worker failed: Bad state: Target actor SteppedIsolateWorker<NIL, 0> terminated before replying (ForcefullyStopped(manual))
   [System] Actor AskTemp_SteppedIsolateWorker<NIL, 1> terminated (StoppedGracefully).
@@ -1992,7 +2241,7 @@ Call failed: Bad state: Payment gateway 503 (attempt #1)
 [System] Actor AskTemp_PaymentGatewayBreaker<NIL, 2> terminated (StoppedGracefully).
 Call failed: Bad state: Payment gateway 503 (attempt #2)
 [System] Actor AskTemp_PaymentGatewayBreaker<NIL, 3> terminated (StoppedGracefully).
-Fast-failed: CircuitBreakerOpenException(PaymentGatewayBreaker is OPEN; retry after 0:00:00.297467)
+Fast-failed: CircuitBreakerOpenException(PaymentGatewayBreaker is OPEN; retry after 0:00:00.297966)
 [CircuitBreaker] PaymentGatewayBreaker<NIL, 0>: open -> halfOpen
 [StateChange] open -> halfOpen
 [CircuitBreaker] PaymentGatewayBreaker<NIL, 0>: halfOpen -> closed
@@ -2067,16 +2316,16 @@ Output:
 
 ```txt
 --- Wave 1: Burst of 5 ---
-[+ 25 ms] Dispatched: Wave 1 - Push #1
-[+ 26 ms] Dispatched: Wave 1 - Push #2
-[+131 ms] Dispatched: Wave 1 - Push #3
-[+131 ms] Dispatched: Wave 1 - Push #4
-[+232 ms] Dispatched: Wave 1 - Push #5
+[+ 21 ms] Dispatched: Wave 1 - Push #1
+[+ 22 ms] Dispatched: Wave 1 - Push #2
+[+123 ms] Dispatched: Wave 1 - Push #3
+[+124 ms] Dispatched: Wave 1 - Push #4
+[+225 ms] Dispatched: Wave 1 - Push #5
 
 --- Wave 2: After idle pause ---
-[+373 ms] Dispatched: Wave 2 - Push #1
-[+476 ms] Dispatched: Wave 2 - Push #2
-[+476 ms] Dispatched: Wave 2 - Push #3
+[+369 ms] Dispatched: Wave 2 - Push #1
+[+471 ms] Dispatched: Wave 2 - Push #2
+[+471 ms] Dispatched: Wave 2 - Push #3
   [System] Actor NotificationGateway<NIL, 0> terminated (ForcefullyStopped(manual)).
   [System] Actor NotificationRateLimiter<NIL, 1> terminated (ForcefullyStopped(manual)).
   [DeadLetter] _TargetStopped for NotificationRateLimiter<NIL, 1> dropped (reason: actor stopped).
@@ -2100,21 +2349,12 @@ import 'dart:async';
 import 'package:actor_runtime/actors.dart';
 import 'package:actor_runtime/extensions/supervision.dart';
 
-sealed class DbMsg implements RequestMessage<DbMsg> {
-  const DbMsg();
-}
+sealed class DbMsg implements IMessageEnvelope {}
 
-final class QueryUser extends DbMsg {
+final class QueryUser extends DbMsg with MessageEnvelope<DbMsg, String> {
   final String userId;
 
-  @override
-  final ActorRef<String> replyTo;
-
-  const QueryUser(this.userId, this.replyTo);
-
-  @override
-  QueryUser withReplyTo(ActorRef<Object?> replyTo) =>
-      QueryUser(userId, replyTo.castTo());
+  QueryUser(this.userId);
 }
 
 Future<void> main() async {
@@ -2139,11 +2379,11 @@ Future<void> main() async {
 
       return Behavior((msg) {
         switch (msg) {
-          case QueryUser(:final userId, :final replyTo):
+          case QueryUser(:final userId):
             if (!dbConnectionHealthy) {
               throw StateError('DB socket refused on attempt #$instanceId');
             }
-            ctx.send(replyTo, 'Profile($userId) from worker #$instanceId');
+            msg.reply(ctx, 'Profile($userId) from worker #$instanceId');
             return Behavior.same();
         }
       });
@@ -2152,9 +2392,9 @@ Future<void> main() async {
 
   // 1. First query crashes worker #1 -> ask times out, supervisor enters 50ms backoff
   try {
-    await system.askAsync<DbMsg, String>(
+    await system.askAsync(
       dbWorker,
-      (replyTo) => QueryUser('user_1', replyTo),
+      QueryUser('user_1'),
       timeout: const Duration(milliseconds: 30),
     );
   } on TimeoutException {
@@ -2162,9 +2402,9 @@ Future<void> main() async {
   }
 
   // 2. Second query arrives DURING backoff -> stashed along with its replyTo!
-  final user2Future = system.askAsync<DbMsg, String>(
+  final user2Future = system.askAsync(
     dbWorker,
-    (replyTo) => QueryUser('user_2', replyTo),
+    QueryUser('user_2'),
     timeout: const Duration(milliseconds: 200),
   );
 
@@ -2190,7 +2430,7 @@ Output:
 [DbWorker #2] Booted (healthy=true)
   [System] Actor AskTemp_DbConnection<NIL, 3> terminated (StoppedGracefully).
 [Client] Received: Profile(user_2) from worker #2
-  [System] Actor DbConnection-2<evt#5, 0> terminated (ForcefullyStopped(parentStopped)).
+  [System] Actor DbConnection-2<evt#4, 0> terminated (ForcefullyStopped(parentStopped)).
   [System] Actor DbConnection<NIL, 0> terminated (ForcefullyStopped(manual)).
 ```
 
@@ -2337,43 +2577,26 @@ import 'package:actor_runtime/actors.dart';
 import 'package:actor_runtime/extensions/persistence.dart';
 import 'package:actor_runtime/extensions/supervision.dart';
 
-sealed class AccountCmd implements RequestMessage<AccountCmd> {
-  const AccountCmd();
-}
+sealed class AccountCmd implements IMessageEnvelope {}
 
-final class Deposit extends AccountCmd with NoReplyRequest {
+final class Deposit extends AccountCmd with MessageEnvelope<AccountCmd, void> {
   final int amount;
 
   Deposit(this.amount);
 }
 
-final class Withdraw extends AccountCmd {
+final class Withdraw extends AccountCmd
+    with MessageEnvelope<AccountCmd, String> {
   final int amount;
 
-  @override
-  final ActorRef<String> replyTo;
-
-  Withdraw(this.amount, this.replyTo);
-
-  @override
-  Withdraw withReplyTo(ActorRef<Object?> replyTo) =>
-      Withdraw(amount, replyTo.castTo());
+  Withdraw(this.amount);
 }
 
-final class SimulateCrash extends AccountCmd with NoReplyRequest {
-  const SimulateCrash();
-}
+final class SimulateCrash extends AccountCmd
+    with MessageEnvelope<AccountCmd, void> {}
 
-final class GetBalance extends AccountCmd {
-  @override
-  final ActorRef<int> replyTo;
-
-  GetBalance(this.replyTo);
-
-  @override
-  GetBalance withReplyTo(ActorRef<Object?> replyTo) =>
-      GetBalance(replyTo.castTo());
-}
+final class GetBalance extends AccountCmd
+    with MessageEnvelope<AccountCmd, int> {}
 
 sealed class AccountEvent {}
 
@@ -2423,24 +2646,24 @@ Behavior<AccountCmd> createBankAccount(
         case Deposit(:final amount):
           return Effect.persist(Deposited(amount));
 
-        case Withdraw(:final amount, :final replyTo):
+        case Withdraw(:final amount):
           if (state.balance < amount) {
             return Effect.none(
-              thenRun: (_) => ctx.send(replyTo, 'Rejected: insufficient funds'),
+              thenRun: (_) => cmd.reply(ctx, 'Rejected: insufficient funds'),
             );
           }
           return Effect.persist(
             Withdrawn(amount),
-            thenRun: (newState) => ctx.send(
-                replyTo, 'Approved: new balance = ${newState.balance}'),
+            thenRun: (newState) =>
+                cmd.reply(ctx, 'Approved: new balance = ${newState.balance}'),
           );
 
         case SimulateCrash():
           throw StateError('Hardware memory fault!');
 
-        case GetBalance(:final replyTo):
+        case GetBalance():
           return Effect.none(
-            thenRun: (s) => ctx.send(replyTo, s.balance),
+            thenRun: (s) => cmd.reply(ctx, s.balance),
           );
       }
     },
@@ -2467,9 +2690,9 @@ Future<void> main() async {
   system.send(account, Deposit(500));
   system.send(account, Deposit(250));
 
-  final withdrawReply = await system.askAsync<AccountCmd, String>(
+  final withdrawReply = await system.askAsync(
     account,
-    (replyTo) => Withdraw(100, replyTo),
+    Withdraw(100),
   );
   print('[Client] $withdrawReply');
 
@@ -2478,11 +2701,9 @@ Future<void> main() async {
   await Future<void>.delayed(const Duration(milliseconds: 30));
 
   // Verify that the recovered balance is still 650 (500 + 250 - 100)
-  final balanceAfterCrash = await system.askAsync<AccountCmd, int>(
+  final balanceAfterCrash = await system.askAsync(
     account,
-    (replyTo) {
-      return GetBalance(replyTo);
-    },
+    GetBalance(),
   );
   print('[Client] Balance after crash & recovery = $balanceAfterCrash');
 
@@ -2636,48 +2857,28 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:actor_runtime/actors.dart';
-import 'package:actor_runtime/extensions/in_memory_transport.dart';
 import 'package:actor_runtime/extensions/json_file_journal.dart';
-import 'package:actor_runtime/extensions/remote_node.dart';
-import 'package:actor_runtime/extensions/remote_transport.dart';
+import 'package:actor_runtime/extensions/remote.dart';
 import 'package:actor_runtime/extensions/websocket_transport.dart';
 
-sealed class GreeterMsg implements RequestMessage<GreeterMsg> {
-  const GreeterMsg();
-}
+sealed class GreeterMsg implements IMessageEnvelope {}
 
-final class Greet extends GreeterMsg {
+final class Greet extends GreeterMsg with MessageEnvelope<GreeterMsg, String> {
   final String name;
   final Duration delay;
 
-  @override
-  final ActorRef<String> replyTo;
-
-  const Greet(
-    this.name,
-    this.replyTo, {
+  Greet(
+    this.name, {
     this.delay = Duration.zero,
   });
-
-  @override
-  Greet withReplyTo(ActorRef<Object?> newReplyTo) => Greet(
-        name,
-        newReplyTo.castTo<String>(),
-        delay: delay,
-      );
 }
 
-final class _SendDelayedReply extends GreeterMsg {
+final class _SendDelayedReply extends GreeterMsg
+    with MessageEnvelope<GreeterMsg, void> {
   final String text;
+  final Greet request;
 
-  @override
-  final ActorRef<String> replyTo;
-
-  const _SendDelayedReply(this.text, this.replyTo);
-
-  @override
-  _SendDelayedReply withReplyTo(ActorRef<Object?> newReplyTo) =>
-      _SendDelayedReply(text, newReplyTo.castTo<String>());
+  _SendDelayedReply(this.text, this.request);
 }
 
 JsonCodecRegistry _buildRegistry() {
@@ -2691,7 +2892,6 @@ JsonCodecRegistry _buildRegistry() {
         },
         fromJson: (json) => Greet(
           json['name'] as String,
-          ActorRef<String>('placeholder'),
           delay: Duration(milliseconds: (json['delayMs'] as int?) ?? 0),
         ),
       ),
@@ -2728,17 +2928,17 @@ Future<void> _runScenario({
   final greeter = serverSystem.spawn<GreeterMsg>('Greeter', (ctx) {
     return Behavior((msg) {
       switch (msg) {
-        case Greet(:final name, :final delay, :final replyTo):
+        case Greet(:final name, :final delay):
           final text = 'Hello, $name! (from $bound)';
           if (delay > Duration.zero) {
-            ctx.scheduleSelf(_SendDelayedReply(text, replyTo), delay);
+            ctx.scheduleSelf(_SendDelayedReply(text, msg), delay);
           } else {
-            ctx.send(replyTo, text);
+            msg.reply(ctx, text);
           }
           return Behavior.same();
 
-        case _SendDelayedReply(:final text, :final replyTo):
-          ctx.send(replyTo, text);
+        case _SendDelayedReply(:final text, :final request):
+          request.reply(ctx, text);
           return Behavior.same();
       }
     });
@@ -2750,23 +2950,23 @@ Future<void> _runScenario({
     registry: registry,
     transport: clientTransport,
   );
-  final remoteGreeter = clientNode.remoteRef<GreeterMsg, String>(
+  final remoteGreeter = clientNode.remoteRef<GreeterMsg>(
     targetUrl,
     'greeter',
   );
 
   // 1. Standard request-reply
-  final reply = await clientSystem.askAsync<GreeterMsg, String>(
+  final reply = await clientSystem.askAsync(
     remoteGreeter,
-    (replyTo) => Greet('Alice', replyTo),
+    Greet('Alice'),
   );
   print('Remote reply: $reply');
 
   // 2. Request with caller-side timeout
   try {
-    await clientSystem.askAsync<GreeterMsg, String>(
+    await clientSystem.askAsync(
       remoteGreeter,
-      (replyTo) => Greet('Bob', replyTo, delay: const Duration(seconds: 3)),
+      Greet('Bob', delay: const Duration(seconds: 3)),
       timeout: const Duration(milliseconds: 200),
     );
   } on TimeoutException catch (e) {
@@ -2825,11 +3025,11 @@ Remote request timed out: TimeoutException: Actor remote(greeter@inmem://greeter
 [Client] [DeadLetter] _LocalReplyTerminated for RemoteReplyBridge#_reply_2<NIL, 5> dropped (reason: actor stopped).
 [Server] [System] Actor InboundReplyBridge#_reply_1<NIL, 2> terminated (StoppedGracefully).
 [Client] [System] Actor RemoteReplyBridge#_reply_1<NIL, 3> terminated (StoppedGracefully).
-[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:34959)<NIL, 2> terminated (StoppedGracefully).
-Remote reply: Hello, Alice! (from 127.0.0.1:34959)
-[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:34959)<NIL, 4> terminated (ForcefullyStopped(idleTimeout)).
-Remote request timed out: TimeoutException: Actor remote(greeter@ws://127.0.0.1:34959)<NIL, 1> did not respond within 0:00:00.200000
-[Client] [System] Actor remote(greeter@ws://127.0.0.1:34959)<NIL, 1> terminated (ForcefullyStopped(manual)).
+[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:44857)<NIL, 2> terminated (StoppedGracefully).
+Remote reply: Hello, Alice! (from 127.0.0.1:44857)
+[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:44857)<NIL, 4> terminated (ForcefullyStopped(idleTimeout)).
+Remote request timed out: TimeoutException: Actor remote(greeter@ws://127.0.0.1:44857)<NIL, 1> did not respond within 0:00:00.200000
+[Client] [System] Actor remote(greeter@ws://127.0.0.1:44857)<NIL, 1> terminated (ForcefullyStopped(manual)).
 [Client] [System] Actor RemoteReplyBridge#_reply_2<NIL, 5> terminated (ForcefullyStopped(manual)).
 [Client] [System] Actor ActorNodeCoordinator<NIL, 0> terminated (ForcefullyStopped(manual)).
 [Server] [System] Actor InboundReplyBridge#_reply_2<NIL, 3> terminated (ForcefullyStopped(manual)).

@@ -1,3 +1,6 @@
+import 'package:meta/meta.dart';
+
+import '_ask_service.dart';
 import '_time.dart';
 import 'actor_ref.dart';
 import 'behavior.dart';
@@ -8,12 +11,15 @@ import 'termination.dart';
 ///
 /// Tracks the actor's current [behavior], child ownership set, active timers,
 /// idle watchdog, and causal precursor event ID.
+@internal
 final class ActorCell {
   /// Reference identifying the actor owned by this cell.
   final AnyActorRef self;
 
   /// Scheduler used for single-shot delayed deliveries and idle watchdogs.
   final Scheduler scheduler;
+
+  final AskService askService;
 
   /// Optional diagnostic sink for unhandled messages and cleanup errors.
   final void Function(String log)? onLog;
@@ -45,6 +51,7 @@ final class ActorCell {
     required this.self,
     required this.scheduler,
     required this.behavior,
+    required this.askService,
     this.onLog,
     this.parent,
     this.lastEventId,
@@ -130,6 +137,10 @@ final class ActorCell {
     required bool Function() isAlive,
     required void Function(TerminationReason reason) onTerminate,
   }) {
+    if (askService.tryHandleResponse(self, message)) {
+      return;
+    }
+
     final current = behavior;
     try {
       final next = current.invokeDynamic(message);

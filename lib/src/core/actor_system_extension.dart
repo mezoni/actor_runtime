@@ -1,42 +1,10 @@
 import 'dart:async';
 
-import '_ask.dart';
 import 'actor_ref.dart';
 import 'actor_system.dart';
 import 'message_envelope.dart';
 
 extension ActorSystemExtension on ActorSystem {
-  /// Sends a [request] message of type [Msg] to [target] and expects a reply
-  /// of type [Res], invoking [onDone] upon receiving the response or [onError]
-  /// if the request fails.
-  ///
-  /// Spawns a temporary root responder actor (`ActorRef<Res>`) as an
-  /// intermediary to receive the reply without blocking the caller. Reports a
-  /// [TimeoutException] to [onError] if [target] does not reply within
-  /// [timeout], or a [StateError] if [target] terminates before replying.
-  ///
-  /// In real-time systems, direct message passing (`send` with an explicit
-  /// `replyTo` reference) is recommended over `ask` for inter-actor
-  /// communication, because `ask` incurs the overhead of spawning, watching,
-  /// and stopping a temporary actor per request rather than handling replies
-  /// directly within the actor's message loop.
-  void ask<Msg, Res>(
-    ActorRef<Msg> target,
-    MessageEnvelope<Msg, Res> request, {
-    required void Function(Res response) onDone,
-    required void Function(Object error, StackTrace stackTrace) onError,
-    Duration? timeout,
-  }) {
-    askInternal<Msg, Res>(
-      this,
-      target,
-      request,
-      timeout: timeout,
-      onDone: onDone,
-      onError: onError,
-    );
-  }
-
   /// Sends [request] to [target] and returns a [Future] that completes with the
   /// reply of type [Res].
   ///
@@ -58,8 +26,7 @@ extension ActorSystemExtension on ActorSystem {
     Duration? timeout,
   }) {
     final completer = Completer<Res>();
-    askInternal<Msg, Res>(
-      this,
+    ask<Msg, Res>(
       target,
       request,
       timeout: timeout,

@@ -1,5 +1,7 @@
 import 'actor_ref.dart';
 
+typedef AnyMessageEnvelope = MessageEnvelope<Object?, Object?>;
+
 /// Base contract for message hierarchies where messages are dispatched via
 /// `ask` or sent across isolate boundaries (e.g., `spawnInIsolate`).
 ///
@@ -8,9 +10,6 @@ import 'actor_ref.dart';
 /// mix in [MessageEnvelope] on every concrete message subclass instead of
 /// implementing [getMessageEnvelope] manually.
 abstract interface class IMessageEnvelope {
-  /// Returns the underlying [MessageEnvelope] carrying the routing state.
-  ///
-  /// Do not override or implement manually; mix in [MessageEnvelope] instead.
   MessageEnvelope<Object?, Object?> getMessageEnvelope();
 }
 
@@ -26,103 +25,110 @@ abstract interface class IMessageEnvelope {
 /// [MessagingContract] and cannot be reused for another request.
 mixin MessageEnvelope<Msg, Res> implements IMessageEnvelope {
   AnyActorRef? _replyTo;
+  int? _correlationId;
+  Object? _response;
+  bool _hasResponse = false;
   MessagingContract _contract = MessagingContract.unbound;
 
   @override
-  MessageEnvelope<Object?, Object?> getMessageEnvelope() => this;
+  MessageEnvelope<Object?, Object?> getMessageEnvelope() {
+    return this;
+  }
 }
 
-/// Low-level helpers for inspecting and binding [MessageEnvelope] state.
-///
-/// Intended for runtime internals and transport/bridge extensions (such as
-/// remote nodes or isolate proxies). Application code should use `ask`,
-/// `send`, and [MessageEnvelopeExtension.reply] instead.
 final class MessageEnvelopeUtils {
   MessageEnvelopeUtils._();
 
-  /// Binds an [MessagingContract.unbound] envelope [msg] to [MessagingContract.noReply].
-  ///
-  /// Throws a [StateError] if [msg] is not [MessagingContract.unbound].
-  static void bindNoReply(IMessageEnvelope msg) {
-    final env = msg.getMessageEnvelope();
-    if (env._contract != MessagingContract.unbound) {
+  static void assertUnbound(AnyMessageEnvelope envelope) {
+    if (envelope._contract != MessagingContract.unbound) {
       throw StateError(
-        'Expected an unbound MessageEnvelope for ${msg.runtimeType}, but got ${env._contract.name}.',
+        'Expected an unbound MessageEnvelope for ${envelope.runtimeType}, but got ${envelope._contract.name}.',
       );
     }
-    env._contract = MessagingContract.noReply;
   }
 
-  /// Binds an [MessagingContract.unbound] envelope [msg] to [MessagingContract.withReply]
-  /// targeting [replyTo].
-  ///
-  /// Throws a [StateError] if [msg] is not [MessagingContract.unbound].
-  static void bindWithReply(IMessageEnvelope msg, AnyActorRef replyTo) {
-    final env = msg.getMessageEnvelope();
-    if (env._contract != MessagingContract.unbound) {
-      throw StateError(
-        'Expected an unbound MessageEnvelope for ${msg.runtimeType}, but got ${env._contract.name}.',
-      );
-    }
-    env._contract = MessagingContract.withReply;
-    env._replyTo = replyTo;
+  static void bindNoReply(AnyMessageEnvelope envelope) {
+    assertUnbound(envelope);
+    envelope._contract = MessagingContract.noReply;
   }
 
-  /// Returns the current [MessagingContract] bound to [msg].
-  static MessagingContract getContract(IMessageEnvelope msg) =>
-      msg.getMessageEnvelope()._contract;
+  static void bindWithReply(
+    AnyMessageEnvelope envelope,
+    AnyActorRef replyTo, {
+    int? correlationId,
+  }) {
+    assertUnbound(envelope);
+    envelope._contract = MessagingContract.withReply;
+    envelope._replyTo = replyTo;
+    envelope._correlationId = correlationId;
+  }
 
-  /// Returns the reply target [ActorRef] bound to [msg].
-  ///
-  /// Throws a [StateError] if [msg] was not bound with [MessagingContract.withReply].
-  static AnyActorRef getReplyTo(IMessageEnvelope msg) {
-    final env = msg.getMessageEnvelope();
-    final replyTo = env._replyTo;
+  static MessagingContract getContract(AnyMessageEnvelope envelope) {
+    return envelope._contract;
+  }
+
+  static int? getCorrelationId(AnyMessageEnvelope envelope) {
+    return envelope._correlationId;
+  }
+
+  static AnyActorRef getReplyTo(AnyMessageEnvelope envelope) {
+    final replyTo = envelope._replyTo;
     if (replyTo == null) {
       throw StateError(
-        'Expected a replyTo reference for ${msg.runtimeType}, but contract is ${env._contract.name}.',
+        'Expected a replyTo reference for ${envelope.runtimeType}, but contract is ${envelope._contract.name}.',
       );
     }
+
     return replyTo;
   }
 
-  /// Rebinds the reply target of [msg] to [replyTo] across a transport or
-  /// isolate boundary.
-  ///
-  /// Throws a [StateError] if [msg] does not have [MessagingContract.withReply].
-  static void rebindReplyTo(IMessageEnvelope msg, AnyActorRef replyTo) {
-    final env = msg.getMessageEnvelope();
-    if (env._contract != MessagingContract.withReply) {
+  static Object? getResponse(AnyMessageEnvelope envelope) {
+    if (!envelope._hasResponse) {
       throw StateError(
-        'Expected a withReply MessageEnvelope for ${msg.runtimeType}, but got ${env._contract.name}.',
+        'No response bound on MessageEnvelope for ${envelope.runtimeType}.',
       );
     }
-    env._replyTo = replyTo;
+
+    return envelope._response;
   }
 
-  /// Rebinds the reply target of [msg] to [replyTo] across a transport or
-  /// isolate boundary.
-  ///
-  /// Throws a [StateError] if [msg] does not have [MessagingContract.withReply].
-  static void setReplyTo(IMessageEnvelope msg, AnyActorRef replyTo) {
-    final env = msg.getMessageEnvelope();
-    if (env._contract != MessagingContract.withReply) {
+  static bool hasResponse(AnyMessageEnvelope envelope) {
+    return envelope._hasResponse;
+  }
+
+  static void rebindReplyTo(AnyMessageEnvelope envelope, AnyActorRef replyTo) {
+    _assertWithReply(envelope);
+    envelope._replyTo = replyTo;
+  }
+
+  static void setReplyTo(AnyMessageEnvelope envelope, AnyActorRef replyTo) {
+    _assertWithReply(envelope);
+    envelope._replyTo = replyTo;
+  }
+
+  static void setResponse(AnyMessageEnvelope envelope, Object? response) {
+    _assertWithReply(envelope);
+    if (envelope._hasResponse) {
       throw StateError(
-        'Expected a withReply MessageEnvelope for ${msg.runtimeType}, but got ${env._contract.name}.',
+        'Response already set on MessageEnvelope for ${envelope.runtimeType}.',
       );
     }
-    env._replyTo = replyTo;
+
+    envelope._response = response;
+    envelope._hasResponse = true;
+  }
+
+  static void _assertWithReply(AnyMessageEnvelope envelope) {
+    if (envelope._contract != MessagingContract.withReply) {
+      throw StateError(
+        'Expected a withReply MessageEnvelope for ${envelope.runtimeType}, but got ${envelope._contract.name}.',
+      );
+    }
   }
 }
 
-/// Describes the delivery and reply contract bound to a [MessageEnvelope].
 enum MessagingContract {
-  /// The message was dispatched as a fire-and-forget command; no reply is expected.
   noReply,
-
-  /// The message has been instantiated but not yet dispatched via `ask` or `send`.
   unbound,
-
-  /// The message was dispatched as a request expecting a reply to a bound [ActorRef].
   withReply,
 }

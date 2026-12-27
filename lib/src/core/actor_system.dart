@@ -1,4 +1,5 @@
 import '_actor_lifecycle_service.dart';
+import '_ask_service.dart';
 import '_death_watch_service.dart';
 import '_event_dispatcher_service.dart';
 import '_time.dart';
@@ -25,6 +26,8 @@ final class ActorSystem {
   /// message deliveries and idle watchdogs (defaults to [DefaultScheduler]).
   final Scheduler scheduler;
 
+  late final AskService _askService;
+
   late final DeathWatchService _deathWatch;
 
   late final ActorLifecycleService _lifecycle;
@@ -44,11 +47,15 @@ final class ActorSystem {
         onLog?.call('DeathWatch callback error: $error\n$stackTrace');
       },
     );
+
+    _askService = AskService(system: this);
     _lifecycle = ActorLifecycleService(
       scheduler: this.scheduler,
       deathWatch: _deathWatch,
+      askService: _askService,
       onLog: onLog,
     );
+
     _dispatcher = EventDispatcherService(
       scheduler: this.scheduler,
       lifecycle: _lifecycle,
@@ -78,6 +85,38 @@ final class ActorSystem {
   /// Use this instead of [DateTime.now] inside actor behaviors and extensions
   /// so time-dependent logic remains deterministic under virtual test clocks.
   Duration get now => scheduler.now;
+
+  /// Sends a [request] message of type [Msg] to [target] and expects a reply
+  /// of type [Res], invoking [onDone] upon receiving the response or [onError]
+  /// if the request fails.
+  ///
+  /// Spawns a temporary root responder actor (`ActorRef<Res>`) as an
+  /// intermediary to receive the reply without blocking the caller. Reports a
+  /// [TimeoutException] to [onError] if [target] does not reply within
+  /// [timeout], or a [StateError] if [target] terminates before replying.
+  ///
+  /// In real-time systems, direct message passing (`send` with an explicit
+  /// `replyTo` reference) is recommended over `ask` for inter-actor
+  /// communication, because `ask` incurs the overhead of spawning, watching,
+  /// and stopping a temporary actor per request rather than handling replies
+  /// directly within the actor's message loop.
+  void ask<TargetMsg, Res>(
+    ActorRef<TargetMsg> target,
+    MessageEnvelope<TargetMsg, Res> request, {
+    required void Function(Res response) onDone,
+    required void Function(Object error, StackTrace stackTrace) onError,
+    Duration? timeout,
+    AnyActorRef? parent,
+  }) {
+    _askService.ask<TargetMsg, Res>(
+      target,
+      request,
+      timeout: timeout,
+      onDone: onDone,
+      onError: onError,
+      parent: parent,
+    );
+  }
 
   /// Returns an unmodifiable view of currently active child actors owned by
   /// [parent] (or an empty set if [parent] has stopped or has no children).

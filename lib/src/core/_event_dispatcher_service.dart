@@ -1,3 +1,5 @@
+import 'package:meta/meta.dart';
+
 import '_actor_lifecycle_service.dart';
 import '_internal.dart';
 import '_time.dart';
@@ -7,6 +9,7 @@ import 'scheduler.dart';
 
 /// Internal service handling asynchronous message scheduling, delivery, and
 /// causal `<T, M, A, P>` event tracing across the actor runtime.
+@internal
 final class EventDispatcherService {
   final Scheduler _scheduler;
 

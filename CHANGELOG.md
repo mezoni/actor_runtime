@@ -1,16 +1,12 @@
 # Changelog
 
-## 0.1.6 (2026-12-27)
-
-### Added
-
-- **Platform-Agnostic Isolated Execution (`spawnIsolated` & `spawnIsolatedWorker`):** Introduced `IsolatedActorExtension.spawnIsolated` (`lib/extensions/isolated_actor.dart`) and `IsolatedWorkerExtension.spawnIsolatedWorker` (`lib/extensions/isolated_worker.dart`) to run stateful actors and single-execution tasks inside any isolated environment driven by a pluggable `HostAdapter`.
-- **Ports & Adapters Isolation Runtime:** Added `DuplexChannel`, `RawPipe`, `ChannelFrame` (`SystemFrame` / `DataFrame`), `LifecycleMonitor` (`WorkerPhase`), `WorkerLauncher`, `HostAdapter`, `WorkerAdapter`, and `WorkerEnvironment` to decouple actor proxy coordination from platform-specific transport primitives.
-- **Dart VM & In-Memory Adapters:** Added `IsolateHostAdapter` / `IsolateWorkerAdapter` / `IsolateRawPipe` for physical Dart VM `Isolate`s and `InMemoryHostAdapter` / `InMemoryWorkerAdapter` / `InMemoryRawPipe` for fast, deterministic single-threaded testing with deferred launch and abrupt-exit simulation.
+## 0.1.5 (2026-12-27)
 
 ### Changed
 
-- **Multiplexed Channel Transport:** Refactored `ActorSystem.spawnInIsolate` and `ActorSystem.spawnIsolateWorker` as thin Dart VM facades over `spawnIsolated` and `spawnIsolatedWorker`, multiplexing concurrent `ask` requests over a single `DuplexChannel` via correlation IDs instead of allocating per-request `ReceivePort`s.
+- **Core-Integrated `AskService` & Zero-Actor Actor-to-Actor Ask:** Replaced the external ask extension and temporary responder actor spawning (`tempActor`) for actor-to-actor requests (`ActorContext.ask` / `askAsync`) with a core-integrated `AskService` backed by correlation IDs, deterministic `Scheduler` timers, `DeathWatch` subscriptions, and direct mailbox interception in `ActorCell` (preserving temporary responder actors solely for external non-actor callers).
+- **Enhanced Request-Reply Envelope Contract (`MessageEnvelope` & `MessageEnvelopeUtils`):** Superseded the legacy `RequestMessage` / `NoReplyRequest` approach with the unified `MessageEnvelope<Msg, Res>` mixin and `MessageEnvelopeUtils` runtime bridge (`MessagingContract.unbound`, `noReply`, `withReply`), encapsulating reply routing (`replyTo`), correlation IDs, and response payloads directly within the envelope across local, isolate, and remote boundaries.
+- **Expanded Ask & Request Test Suite (`test/ask_test.dart`):** Added lifecycle and concurrency test coverage (`ActorContext.ask` out-of-order correlation, reentrant asks, target/parent termination, timeouts, and late-reply interception) alongside existing `system.ask` / `askAsync` checks.
 
 ## 0.1.4 (2026-12-25)
 

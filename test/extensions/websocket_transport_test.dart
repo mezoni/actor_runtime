@@ -3,16 +3,10 @@ import 'dart:io';
 
 import 'package:actor_runtime/actors.dart';
 import 'package:actor_runtime/extensions/json_file_journal.dart';
-import 'package:actor_runtime/extensions/remote_node.dart';
-import 'package:actor_runtime/extensions/remote_transport.dart';
+import 'package:actor_runtime/extensions/remote.dart';
 import 'package:actor_runtime/extensions/websocket_transport.dart';
+
 import 'package:test/test.dart';
-
-final class _WsPing with MessageEnvelope<_WsPing, String> {
-  final String payload;
-
-  _WsPing(this.payload);
-}
 
 void main() {
   group('WebSocketTransport (Before / During / After)', () {
@@ -215,4 +209,10 @@ void main() {
       },
     );
   });
+}
+
+final class _WsPing with MessageEnvelope<_WsPing, String> {
+  final String payload;
+
+  _WsPing(this.payload);
 }

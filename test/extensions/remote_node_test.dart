@@ -2,9 +2,9 @@ import 'dart:async';
 
 import 'package:actor_runtime/actors.dart';
 import 'package:actor_runtime/extensions/actor_test_kit.dart';
-import 'package:actor_runtime/extensions/in_memory_transport.dart';
 import 'package:actor_runtime/extensions/json_file_journal.dart';
-import 'package:actor_runtime/extensions/remote_node.dart';
+import 'package:actor_runtime/src/extensions/remote/in_memory_transport.dart';
+import 'package:actor_runtime/src/extensions/remote/remote_node.dart';
 import 'package:test/test.dart';
 
 void main() {

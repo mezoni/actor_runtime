@@ -1,6 +1,6 @@
 import 'package:actor_runtime/extensions/actor_test_kit.dart';
-import 'package:actor_runtime/extensions/in_memory_transport.dart';
-import 'package:actor_runtime/extensions/remote_transport.dart';
+import 'package:actor_runtime/src/extensions/remote/in_memory_transport.dart';
+import 'package:actor_runtime/src/extensions/remote/remote_transport.dart';
 import 'package:test/test.dart';
 
 void main() {

@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:actor_runtime/actors.dart';
-import 'package:actor_runtime/extensions/isolate_actor_old.dart';
+import 'package:actor_runtime/extensions/isolate_actor.dart';
 
 Future<void> main() async {
   final system = ActorSystem(onLog: (log) => print('  $log'));

@@ -2,10 +2,8 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:actor_runtime/actors.dart';
-import 'package:actor_runtime/extensions/in_memory_transport.dart';
 import 'package:actor_runtime/extensions/json_file_journal.dart';
-import 'package:actor_runtime/extensions/remote_node.dart';
-import 'package:actor_runtime/extensions/remote_transport.dart';
+import 'package:actor_runtime/extensions/remote.dart';
 import 'package:actor_runtime/extensions/websocket_transport.dart';
 
 sealed class GreeterMsg implements IMessageEnvelope {}

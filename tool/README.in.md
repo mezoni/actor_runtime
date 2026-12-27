@@ -11,7 +11,8 @@ Actor model library with typed behaviors and causal event tracking, inspired by 
     - [Internal System Services](#internal-system-services)
     - [Built for Extensibility](#built-for-extensibility)
   - [Examples](#examples)
-    - [Request-Reply with `RequestMessage` and `ActorContext.ask`](#request-reply-with-requestmessage-and-actorcontextask)
+    - [Request-Reply with `MessageEnvelope` and \`ActorContext.ask\`\`](#request-reply-with-messageenvelope-and-actorcontextask)
+    - [Request-Reply Performance Benchmark (`Ping-Pong` vs `ActorContext.ask` vs `system.ask`)](#request-reply-performance-benchmark-ping-pong-vs-actorcontextask-vs-systemask)
     - [Session Lifecycle: Functional Behavior Style](#session-lifecycle-functional-behavior-style)
     - [Session Lifecycle: Declarative FSM (`FsmBehaviorLogic`)](#session-lifecycle-declarative-fsm-fsmbehaviorlogic)
     - [Reactive State Machine Facade (`Fsm` + `Observable`)](#reactive-state-machine-facade-fsm--observable)
@@ -62,7 +63,7 @@ The library provides a pragmatic, type-safe implementation of the Actor Model ta
 - **Composable Behavior-Driven Design:** Actors are not defined by mutable classes, but by declarative, strongly typed `Behavior<Msg>` state transitions (`become`). Because behaviors are pure, composable descriptions, higher-level patterns—such as supervision, rate limiting, routing, state machines, and event sourcing—wrap around any actor without altering its core logic.
 - **Location-Transparent References:** An actor is exposed externally only as an immutable, lightweight `ActorRef<Msg>` containing no business logic. Callers interact strictly via asynchronous message passing, allowing the exact same actor reference contract to span local mailboxes, background isolates, and pluggable network transports.
 - **Contextual Bridge & Lifecycle Supervision:** During message processing, an actor receives an `ActorContext<Msg>`—a dedicated bridge to the runtime exposing core primitives (`spawn`, `watch`, `send`, `ask`, `stop`, `scheduleSelf`, `now`) and `DeathWatch` lifecycle notifications while delegating actual scheduling back to the system.
-- **Unified Request-Reply & Causal Observability:** Alongside fire-and-forget messaging (`send`), the core runtime provides a typed request-reply contract (`RequestMessage<Msg>` and `NoReplyRequest`) that unifies `ask`, `request`, and `askAsync` across local, isolate, and remote boundaries, paired with non-invasive causal `<T, M, A, P>` event hooks (`onEvent`) for end-to-end tracing.
+- **Unified Request-Reply & Causal Observability:** Alongside fire-and-forget messaging (`send`), the core runtime provides a typed request-reply envelope contract (`MessageEnvelope<Msg, Res>` backed by an integrated `AskService`—correlating actor-to-actor replies directly in the caller's mailbox without spawning intermediate actors, while unifying `ask` and `askAsync` across local, isolate, and remote boundaries, paired with non-invasive causal `<T, M, A, P>` event hooks (`onEvent`) for end-to-end tracing.
 
 ### Actor Lifecycle & Execution (`ActorCell`)
 
@@ -124,15 +125,25 @@ The core library stays minimal by design, exposing clean hooks and context primi
 
 ## Examples
 
-### Request-Reply with `RequestMessage` and `ActorContext.ask`
+### Request-Reply with `MessageEnvelope` and `ActorContext.ask``
 
 This example demonstrates asynchronous request-reply communication between two functional actors (`airline_service` and `order_service`). Following the classical actor axioms, actors do not store mutable fields—instead, each message handler transforms incoming data and designates the next `Behavior` to process subsequent messages:
 
-- **Typed Protocols & Location Transparency (`RequestMessage`):** Messages are modeled as `sealed` class hierarchies (`AirlineMsg` and `OrderMsg`) for exhaustive pattern matching. `AirlineMsg` implements `RequestMessage<AirlineMsg>`, allowing replies to be routed seamlessly whether `airline_service` runs locally or in a separate isolate.
-- **Scoped Ask Pattern (`ctx.ask`):** Rather than manually tracking `correlationId` maps or coupling `AirlineMsg` to `OrderMsg`, `order_service` uses `ctx.ask` to spawn a short-lived child responder per request. Each request's context (`orderId`, `flightNumber`) is safely captured in the mapper callbacks (`onSuccess` / `onError`), with built-in timeout and target-termination handling.
+- **Typed Protocols & Location Transparency (`MessageEnvelope`):** Messages are modeled as `sealed` class hierarchies (`AirlineMsg` and `OrderMsg`) for exhaustive pattern matching. Request commands implement `IMessageEnvelope` and mix in `MessageEnvelope<AirlineMsg, SeatsAvailabilityReply>`, encapsulating reply routing (`replyTo`), correlation IDs, and response payloads in place so replies route seamlessly whether `airline_service` runs locally, in a separate isolate, or over a remote transport.
+- **Zero-Actor Scoped Ask (`ctx.ask`):** Rather than manually tracking correlation maps, coupling `AirlineMsg` to `OrderMsg`, or spawning temporary child responder actors, `order_service` uses `ctx.ask` backed by the core `AskService`. Replies are correlated automatically and intercepted directly inside `ActorCell` before reaching `Behavior`, while each request's context (`orderId`, `flightNumber`) is safely captured in the mapper callbacks (`onDone` / `onError`) and piped back via `ctx.send(ctx.self, ...)` with built-in `Scheduler` timeouts and `DeathWatch` termination handling.
 - **Behavior Designation (`become`):** Rather than mutating internal fields, each actor handles a message by transforming its parameters and returning a new `Behavior` instance (or `Behavior.same()` when no change is needed).
 
 {{example:example/request_reply.dart}}
+
+### Request-Reply Performance Benchmark (`Ping-Pong` vs `ActorContext.ask` vs `system.ask`)
+
+This benchmark measures the runtime overhead of three request-reply strategies across multi-cycle workloads using a monotonic `Stopwatch`:
+
+- **Raw Mailbox Baseline (`Ping-Pong`):** Measures pure actor-to-actor message passing (`send` -> `send`) with an explicit `replyTo` reference and zero correlation, timer, or `DeathWatch` bookkeeping.
+- **In-Cell Correlated Ask (`ActorContext.ask`):** Evaluates the zero-actor request-reply path inside `AskService`, where `MessageEnvelope` carries the `correlationId` and response payload directly back to the caller's mailbox for immediate interception by `ActorCell`—achieving near-baseline throughput without spawning temporary responder actors.
+- **External Boundary Ask (`system.ask`):** Contrasts actor-to-actor correlation against non-actor callers at the system boundary, which spawn a short-lived temporary responder actor per request to bridge external callback execution with the asynchronous actor runtime.
+
+{{example:example/ask_benchmark.dart}}
 
 ### Session Lifecycle: Functional Behavior Style
 

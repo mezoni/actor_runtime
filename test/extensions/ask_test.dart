@@ -260,6 +260,323 @@ void main() {
       ]);
       expect(kit.system.activeActorCount, 1);
     });
+
+    test('9. ActorContext.ask: fails fast if target is already stopped', () {
+      final worker = kit.system.spawn<_TestReq>(
+        'StoppedWorker',
+        (ctx) => Behavior((_) => Behavior.stopped()),
+      );
+      kit.system.send(worker, _TestReq('die'));
+      kit.flush();
+      expect(kit.system.activeActorCount, 0);
+
+      Object? error;
+      var doneCount = 0;
+
+      final parent = kit.system.spawn<String>(
+        'Parent',
+        (ctx) => Behavior((msg) {
+          if (msg == 'ask') {
+            ctx.ask<_TestReq, String>(
+              worker,
+              _TestReq('ping'),
+              timeout: const Duration(seconds: 5),
+              onDone: (_) => doneCount++,
+              onError: (err, _) => error = err,
+            );
+          }
+          return Behavior.same();
+        }),
+      );
+
+      kit.system.send(parent, 'ask');
+      kit.flush();
+
+      expect(doneCount, 0);
+      expect(error, isA<StateError>());
+      expect(kit.system.activeActorCount, 1);
+    });
+
+    test(
+        '10. ActorContext.ask: rejects reusing an already bound MessageEnvelope',
+        () {
+      final worker = kit.system.spawn<_TestReq>(
+        'Worker',
+        (ctx) => Behavior((msg) {
+          msg.reply(ctx, 'ok');
+          return Behavior.same();
+        }),
+      );
+
+      final reused = _TestReq('once');
+      Object? caught;
+
+      final parent = kit.system.spawn<String>(
+        'Parent',
+        (ctx) => Behavior((msg) {
+          if (msg == 'run') {
+            ctx.ask<_TestReq, String>(
+              worker,
+              reused,
+              onDone: (_) {},
+              onError: (_, __) {},
+            );
+            try {
+              ctx.ask<_TestReq, String>(
+                worker,
+                reused,
+                onDone: (_) {},
+                onError: (_, __) {},
+              );
+            } catch (e) {
+              caught = e;
+            }
+          }
+          return Behavior.same();
+        }),
+      );
+
+      kit.system.send(parent, 'run');
+      kit.flush();
+
+      expect(caught, isA<StateError>());
+      expect(kit.system.activeActorCount, 2);
+    });
+
+    test(
+        '11. ActorContext.ask: correlates out-of-order concurrent replies without temp actors',
+        () {
+      final saved = <_TestReq>[];
+      final worker = kit.system.spawn<_TestReq>(
+        'DelayedWorker',
+        (ctx) => Behavior((msg) {
+          if (msg.cmd == 'flush_reverse') {
+            for (final req in saved.reversed) {
+              req.reply(ctx, 'reply:${req.cmd}');
+            }
+            saved.clear();
+          } else {
+            saved.add(msg);
+          }
+          return Behavior.same();
+        }),
+      );
+
+      final log = <String>[];
+
+      final parent = kit.system.spawn<String>(
+        'Parent',
+        (ctx) => Behavior((msg) {
+          if (msg == 'start') {
+            for (final name in ['a', 'b', 'c']) {
+              ctx.ask<_TestReq, String>(
+                worker,
+                _TestReq(name),
+                timeout: const Duration(seconds: 5),
+                onDone: log.add,
+                onError: (err, _) {
+                  log.add('err:$err');
+                },
+              );
+            }
+            expect(kit.system.activeActorCount, 2);
+            ctx.send(worker, _TestReq('flush_reverse'));
+          }
+          return Behavior.same();
+        }),
+      );
+
+      kit.system.send(parent, 'start');
+      kit.flush();
+
+      expect(log, ['reply:c', 'reply:b', 'reply:a']);
+      expect(kit.system.activeActorCount, 2);
+    });
+
+    test('12. ActorContext.ask: supports reentrant ask inside onDone', () {
+      final worker = kit.system.spawn<_TestReq>(
+        'Worker',
+        (ctx) => Behavior((msg) {
+          msg.reply(ctx, '${msg.cmd}_done');
+          return Behavior.same();
+        }),
+      );
+
+      final log = <String>[];
+
+      final parent = kit.system.spawn<String>(
+        'Parent',
+        (ctx) => Behavior((msg) {
+          if (msg == 'start') {
+            ctx.ask<_TestReq, String>(
+              worker,
+              _TestReq('step1'),
+              onDone: (res1) {
+                log.add(res1);
+                ctx.ask<_TestReq, String>(
+                  worker,
+                  _TestReq('step2'),
+                  onDone: log.add,
+                  onError: (err, _) {
+                    log.add('err2:$err');
+                  },
+                );
+              },
+              onError: (err, _) {
+                log.add('err1:$err');
+              },
+            );
+          }
+          return Behavior.same();
+        }),
+      );
+
+      kit.system.send(parent, 'start');
+      kit.flush();
+
+      expect(log, ['step1_done', 'step2_done']);
+      expect(kit.system.activeActorCount, 2);
+    });
+
+    test(
+        '13. ActorContext.ask: fails with TimeoutException and swallows late reply without leaking into Behavior',
+        () {
+      _TestReq? capturedReq;
+      final worker = kit.system.spawn<_TestReq>(
+        'SlowWorker',
+        (ctx) => Behavior((msg) {
+          capturedReq = msg;
+          return Behavior.same();
+        }),
+      );
+
+      final unexpectedMessages = <Object?>[];
+      Object? capturedError;
+      var doneCount = 0;
+
+      final parent = kit.system.spawn<Object?>(
+        'Parent',
+        (ctx) => Behavior((msg) {
+          if (msg == 'start') {
+            ctx.ask<_TestReq, String>(
+              worker,
+              _TestReq('slow'),
+              timeout: const Duration(milliseconds: 200),
+              onDone: (_) => doneCount++,
+              onError: (err, _) => capturedError = err,
+            );
+          } else {
+            unexpectedMessages.add(msg);
+          }
+          return Behavior.same();
+        }),
+      );
+
+      kit.system.send(parent, 'start');
+      kit.flush();
+      expect(capturedReq, isNotNull);
+
+      // Срабатывает таймаут
+      kit.advanceTime(const Duration(milliseconds: 200));
+      expect(capturedError, isA<TimeoutException>());
+      expect(doneCount, 0);
+
+      // Запоздалый ответ прилетает в mailbox после таймаута:
+      // tryHandleResponse обязан поглотить его, чтобы он не провалился в Behavior
+      MessageEnvelopeUtils.setResponse(capturedReq!, 'too_late');
+      kit.system.send(parent, capturedReq);
+      kit.flush();
+
+      expect(doneCount, 0);
+      expect(unexpectedMessages, isEmpty);
+      expect(kit.system.activeActorCount, 2);
+    });
+
+    test(
+        '14. ActorContext.ask: fails with StateError if target crashes mid-flight',
+        () {
+      final fragile = kit.system.spawn<_TestReq>(
+        'FragileWorker',
+        (ctx) => Behavior((msg) {
+          if (msg.cmd == 'boom') {
+            throw StateError('Worker crashed');
+          }
+          return Behavior.same();
+        }),
+      );
+
+      Object? capturedError;
+      var doneCount = 0;
+
+      final parent = kit.system.spawn<String>(
+        'Parent',
+        (ctx) => Behavior((msg) {
+          if (msg == 'start') {
+            ctx.ask<_TestReq, String>(
+              fragile,
+              _TestReq('boom'),
+              timeout: const Duration(seconds: 10),
+              onDone: (_) => doneCount++,
+              onError: (err, _) => capturedError = err,
+            );
+          }
+          return Behavior.same();
+        }),
+      );
+
+      kit.system.send(parent, 'start');
+      kit.flush();
+
+      expect(doneCount, 0);
+      expect(capturedError, isA<StateError>());
+      expect(kit.system.activeActorCount, 1);
+    });
+
+    test(
+        '15. ActorContext.ask: fails with StateError on unexpected reply payload type',
+        () {
+      final rogue = kit.system.spawn<_TestReq>(
+        'RogueWorker',
+        (ctx) => Behavior((msg) {
+          final replyTo = MessageEnvelopeUtils.getReplyTo(msg);
+          MessageEnvelopeUtils.setResponse(msg, 42);
+          ctx.system.send(replyTo, msg);
+          return Behavior.same();
+        }),
+      );
+
+      Object? capturedError;
+      var doneCount = 0;
+
+      final parent = kit.system.spawn<String>(
+        'Parent',
+        (ctx) => Behavior((msg) {
+          if (msg == 'start') {
+            ctx.ask<_TestReq, String>(
+              rogue,
+              _TestReq('wrong_type'),
+              onDone: (_) => doneCount++,
+              onError: (err, _) => capturedError = err,
+            );
+          }
+          return Behavior.same();
+        }),
+      );
+
+      kit.system.send(parent, 'start');
+      kit.flush();
+
+      expect(doneCount, 0);
+      expect(
+        capturedError,
+        isA<StateError>().having(
+          (e) => e.message,
+          'message',
+          contains('Expected reply of type String'),
+        ),
+      );
+      expect(kit.system.activeActorCount, 2);
+    });
   });
 }
 

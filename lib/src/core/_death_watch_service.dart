@@ -1,3 +1,5 @@
+import 'package:meta/meta.dart';
+
 import '_internal.dart';
 import 'actor_ref.dart';
 import 'termination.dart';
@@ -7,6 +9,7 @@ import 'termination.dart';
 ///
 /// Automatically cleans up reverse-indexed subscriptions when a watching actor
 /// stops first, preventing memory leaks and dead-letter notifications.
+@internal
 final class DeathWatchService {
   final bool Function(AnyActorRef ref) _isAlive;
 
@@ -36,7 +39,6 @@ final class DeathWatchService {
   void notifyTerminated(AnyActorRef target, TerminationReason reason) {
     final listeners = _watchers.remove(target);
     _purgeOutboundSubscriptions(target);
-
     if (listeners == null || listeners.isEmpty) {
       return;
     }
@@ -44,7 +46,6 @@ final class DeathWatchService {
     for (var i = 0; i < listeners.length; i++) {
       final entry = listeners[i];
       final watcher = entry.watcher;
-
       if (watcher != null) {
         _unlinkWatcherFromTarget(watcher, target);
         if (!_isAlive(watcher)) {
@@ -91,12 +92,15 @@ final class DeathWatchService {
       } catch (error, stackTrace) {
         _onCallbackError?.call(error, stackTrace);
       }
+
       return voidCallback;
     }
 
     final entry = _WatchEntry(watcher, callback);
     _addEntry(target, entry);
-    return () => _removeEntry(target, entry);
+    return () {
+      _removeEntry(target, entry);
+    };
   }
 
   /// Atomically registers [entry] in both [_watchers] and

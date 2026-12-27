@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
 
-import '../actors.dart';
+import '../../../actors.dart';
 import 'remote_transport.dart';
 
 /// Shared in-process virtual network routing connections between

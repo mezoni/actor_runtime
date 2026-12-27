@@ -1,4 +1,7 @@
+import 'package:meta/meta.dart';
+
 import '_actor_cell.dart';
+import '_ask_service.dart';
 import '_death_watch_service.dart';
 import 'actor_context.dart';
 import 'actor_ref.dart';
@@ -8,10 +11,13 @@ import 'termination.dart';
 
 /// Internal service managing active actor cells, parent-child ownership
 /// hierarchies, idle watchdogs, and bottom-up cascade termination.
+@internal
 final class ActorLifecycleService {
   final Scheduler _scheduler;
 
   final DeathWatchService _deathWatch;
+
+  final AskService _askService;
 
   final void Function(String log)? _onLog;
 
@@ -23,9 +29,11 @@ final class ActorLifecycleService {
   ActorLifecycleService({
     required Scheduler scheduler,
     required DeathWatchService deathWatch,
+    required AskService askService,
     void Function(String log)? onLog,
   })  : _scheduler = scheduler,
         _deathWatch = deathWatch,
+        _askService = askService,
         _onLog = onLog;
 
   /// Total number of currently active actors tracked by the runtime.
@@ -208,6 +216,7 @@ final class ActorLifecycleService {
       self: ref,
       scheduler: _scheduler,
       behavior: Behavior.stopped(),
+      askService: _askService,
       onLog: _onLog,
       parent: parent,
       lastEventId: creationEventId,

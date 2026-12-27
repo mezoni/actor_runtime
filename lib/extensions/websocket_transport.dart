@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'remote_transport.dart';
+import '../src/extensions/remote/remote_transport.dart';
 
 /// `dart:io` HTTP/WebSocket implementation of [RemoteTransport] for server and
 /// native Dart VM environments.
