@@ -41,12 +41,6 @@ final class ActorContext<Msg> {
   /// request if [self] stops. Reports a [TimeoutException] to [onError] if
   /// [target] does not reply within [timeout], or a [StateError] if [target]
   /// terminates before replying.
-  ///
-  /// In real-time systems, direct message passing (`send` with an explicit
-  /// `replyTo` reference) is recommended over `ask` for inter-actor
-  /// communication, because `ask` incurs the overhead of spawning, watching,
-  /// and stopping a temporary actor per request rather than handling replies
-  /// directly within the actor's message loop.
   void ask<TargetMsg, Res>(
     ActorRef<TargetMsg> target,
     MessageEnvelope<TargetMsg, Res> request, {
