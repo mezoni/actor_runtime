@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:actor_runtime/actors.dart';
-import 'package:actor_runtime/extensions/abort_controller.dart';
 import 'package:actor_runtime/extensions/task_coordinator.dart';
 
 Future<void> main() async {
@@ -21,50 +20,46 @@ Future<void> main() async {
 Future<void> _runSearchSwitchLatest(ActorSystem system) async {
   print('--- 1. TaskCoordinatorStrategy.switchLatest (Search) ---');
 
-  var attempt = 0;
-
-  Future<List<String>> searchApi(String query, AbortSignal signal) async {
-    final reqId = ++attempt;
-    final delay = reqId == 1
-        ? const Duration(milliseconds: 250) // #1 ("da") is slow
-        : const Duration(milliseconds: 40); // #2 ("dart") & #3 ("da") are fast
-
-    print(
-        '  [API] Request #$reqId ("$query") started (takes ${delay.inMilliseconds}ms)');
-    await Future<void>.delayed(delay);
-
-    if (signal.isAborted) {
-      print(
-          '  [API] Request #$reqId ("$query") finished late, already aborted');
-    } else {
-      print('  [API] Request #$reqId ("$query") completed');
-    }
-    return ['${query}_1', '${query}_2'];
-  }
-
-  final search = system.spawnTaskCoordinator<String, List<String>>(
+  final search =
+      system.spawnTaskCoordinator<(String query, int delayMs), List<String>>(
     'SearchCoordinator',
-    strategy: TaskCoordinatorStrategy.switchLatest(),
+    strategy: const TaskCoordinatorStrategy.switchLatest(),
     debounce: const Duration(milliseconds: 50),
-    task: searchApi,
-    onDone: (results, query) {
+    task: (req, signal) async {
+      final (query, delayMs) = req;
+      print('  [API] Request ("$query") started (takes ${delayMs}ms)');
+      await Future<void>.delayed(Duration(milliseconds: delayMs));
+
+      if (signal.isAborted) {
+        print('  [API] Request ("$query") finished late, already aborted');
+      } else {
+        print('  [API] Request ("$query") completed');
+      }
+      return ['${query}_1', '${query}_2'];
+    },
+    onDone: (results, req) {
+      final (query, _) = req;
       print('  [UI] Screen updated for "$query": $results');
     },
   );
 
-  print('[User] Types "da"');
-  search.trigger('da');
-  await Future<void>.delayed(const Duration(milliseconds: 80));
+  void sendEvent(String text, [int apiDelayMs = 40]) {
+    print('[User] Types "$text"');
+    search.trigger((text, apiDelayMs));
+  }
 
-  print('[User] Types "dart"');
-  search.trigger('dart');
-  await Future<void>.delayed(const Duration(milliseconds: 120));
+  sendEvent('d');
+  await Future<void>.delayed(Duration(milliseconds: 20));
+  // simulate a slow network response
+  sendEvent('dat', 250);
+  await Future<void>.delayed(Duration(milliseconds: 100));
+  sendEvent('dar');
+  await Future<void>.delayed(Duration(milliseconds: 125));
+  sendEvent('dart');
+  await Future<void>.delayed(Duration(milliseconds: 250));
+  sendEvent('da');
 
-  print('[User] Deletes "rt" -> back to "da"');
-  search.trigger('da');
-  await Future<void>.delayed(const Duration(milliseconds: 350));
-
-  await Future<void>.delayed(Duration(milliseconds: 200));
+  await Future<void>.delayed(const Duration(milliseconds: 450));
   search.stop();
 }
 
