@@ -69,5 +69,6 @@ Future<void> main() async {
   final profile = await user2Future;
   print('[Client] Received: $profile');
 
+  await Future<void>.delayed(Duration(milliseconds: 200));
   system.terminateAll();
 }

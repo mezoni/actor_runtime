@@ -10,6 +10,7 @@ Future<void> main() async {
   await _runActorIsolateExample(system);
   await _runWorkerFacadeExample(system);
 
+  await Future<void>.delayed(Duration(milliseconds: 200));
   system.terminateAll();
 }
 

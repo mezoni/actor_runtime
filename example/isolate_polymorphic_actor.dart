@@ -65,6 +65,8 @@ Future<void> main() async {
   } finally {
     heartbeat.cancel();
     system.stop(mathActor);
+
+    await Future<void>.delayed(Duration(milliseconds: 200));
     system.terminateAll();
   }
 }

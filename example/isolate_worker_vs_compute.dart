@@ -12,6 +12,7 @@ Future<void> main() async {
   print('\n--------------------------------------------------\n');
   await _runWorkerFacadeExample(system);
 
+  await Future<void>.delayed(Duration(milliseconds: 200));
   system.terminateAll();
 }
 

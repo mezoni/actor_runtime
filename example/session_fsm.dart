@@ -50,6 +50,8 @@ Future<void> main() async {
   fsm.send(SignIn('user_41', '123')); // Ignored (Behavior.unhandled)
 
   await finished.future;
+
+  await Future<void>.delayed(Duration(milliseconds: 200));
   system.terminateAll();
 }
 

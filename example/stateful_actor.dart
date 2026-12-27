@@ -77,5 +77,7 @@ Future<void> main() async {
 
   headerSub.unsubscribe();
   await badgeStreamSub.cancel();
+
+  await Future<void>.delayed(Duration(milliseconds: 200));
   system.terminateAll();
 }

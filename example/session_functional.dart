@@ -168,5 +168,6 @@ Future<void> main() async {
   // 5. Wait for inactivity timeout -> transitions back to disconnected.
   await Future<void>.delayed(const Duration(milliseconds: 150));
 
+  await Future<void>.delayed(Duration(milliseconds: 200));
   system.terminateAll();
 }

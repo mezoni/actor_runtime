@@ -336,14 +336,14 @@ When a business workflow spans multiple actors or external services (such as res
 
 ### Location-Transparent Remoting & Pluggable Transports (`ActorNode`)
 
-`ActorNode` extends location transparency across processes, isolates, and network hosts over a pluggable **`RemoteTransport`** abstraction (`lib/extensions/remote_transport.dart`). Callers interact with remote actors through a standard typed `ActorRef<Msg>`—using `send`, `ask`, or `askAsync`—without knowing whether the target lives locally or on another machine, and without coupling actor logic to a specific wire protocol:
+`ActorNode` extends location transparency across processes, isolates, and network hosts over a pluggable **`RemoteTransport`** abstraction (`lib/extensions/remote.dart`). Callers interact with remote actors through a standard typed `ActorRef<Msg>`—using `send`, `ask`, or `askAsync`—without knowing whether the target lives locally or on another machine, and without coupling actor logic to a specific wire protocol:
 
-- **Pluggable Transport Architecture (`RemoteTransport` & `RemoteSession`):** `ActorNode` (`lib/extensions/remote_node.dart`) is completely decoupled from `dart:io` sockets. Swap transports with a single parameter:
+- **Pluggable Transport Architecture (`RemoteTransport` & `RemoteSession`):** `ActorNode` (`lib/extensions/remote.dart`) is completely decoupled from `dart:io` sockets. Swap transports with a single parameter:
   - **`WebSocketTransport` (`lib/extensions/websocket_transport.dart`):** Production-ready `dart:io` HTTP/WebSocket transport (`node.listen('127.0.0.1:0')` / `node.remoteRef('ws://...', 'greeter')`) for cross-process and cross-host communication.
   - **`InMemoryTransport` (`lib/extensions/in_memory_transport.dart`):** Pure-Dart virtual transport backed by `InMemoryNetwork` for fast, deterministic multi-node tests (`ActorTestKit`) and Web/Wasm environments without OS port contention.
   - **Custom Transports:** Implement `RemoteTransport` and `RemoteSession` to plug in raw TCP, gRPC streams, or browser WebSockets without changing any actor or routing code.
 - **Expose & Connect (`listen`, `expose`, & `remoteRef`):** Bind an `ActorNode` to any transport endpoint, publish local actors under named string paths (`node.expose('greeter', ref)`), and obtain typed proxy references from any peer (`node.remoteRef(endpoint, 'greeter')`).
-- **Automatic Request-Reply Bridging:** Messages implementing `RequestMessage` automatically wire ephemeral reply bridges bound via `DeathWatch` so `ask` and `askAsync` (including caller-side `timeout` cancellation) work transparently across any transport.
+- **Automatic Request-Reply Bridging:** Messages mixing in `MessageEnvelope` automatically wire ephemeral reply bridges bound via `DeathWatch` (rebinding `replyTo` in place via `MessageEnvelopeUtils.rebindReplyTo` without message cloning) so `ask` and `askAsync` (including caller-side `timeout` cancellation) work transparently across any transport.
 - **Type-Safe JSON Serialization (`JsonCodecRegistry`):** Register `TypeSerializer` adapters once to encode and decode domain messages and replies across nodes (shared with `JsonFileEventJournal` for persistent event logs).
 
 {{example:example/remote.dart}}

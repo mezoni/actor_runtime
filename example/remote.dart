@@ -118,8 +118,12 @@ Future<void> _runScenario({
     print('Remote request timed out: $e');
   }
 
+  await Future<void>.delayed(Duration(milliseconds: 200));
+
   await clientNode.close();
   await serverNode.close();
+
+  await Future<void>.delayed(Duration(milliseconds: 200));
   clientSystem.terminateAll();
   serverSystem.terminateAll();
 }

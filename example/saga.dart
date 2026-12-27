@@ -68,5 +68,6 @@ Future<void> main() async {
       print('Order rolled back because "$failedStep" failed: $error');
   }
 
+  await Future<void>.delayed(Duration(milliseconds: 200));
   system.terminateAll();
 }

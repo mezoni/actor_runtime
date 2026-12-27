@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.7 (2026-12-28)
+
+### Changed
+
+- **Examples (`example/`):** Added short `Future.delayed` pauses prior to `system.terminateAll()` across example scripts. Because actor messaging (`send`) and scheduled timers are asynchronous and non-blocking, calling `system.terminateAll()` immediately in `main()` forcefully tore down the runtime before background mailboxes and async workflows had a chance to execute and produce output.
+
 ## 0.1.6 (2026-12-28)
 
 ## Added

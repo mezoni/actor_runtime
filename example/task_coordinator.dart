@@ -10,6 +10,7 @@ Future<void> main() async {
   await _runPaymentDropMutex(system);
   await _runSequentialEnqueue(system);
 
+  await Future<void>.delayed(Duration(milliseconds: 200));
   system.terminateAll();
 }
 

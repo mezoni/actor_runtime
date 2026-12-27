@@ -139,5 +139,6 @@ Future<void> main() async {
     print('  $entry');
   }
 
+  await Future<void>.delayed(Duration(milliseconds: 200));
   system.terminateAll();
 }

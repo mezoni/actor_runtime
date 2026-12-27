@@ -54,6 +54,7 @@ Future<void> main() async {
     '(${(avgEa / avgAa).toStringAsFixed(2)}x slower than ActorContext.ask)',
   );
 
+  await Future<void>.delayed(Duration(milliseconds: 200));
   system.terminateAll();
 }
 

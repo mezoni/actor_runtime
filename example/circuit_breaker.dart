@@ -53,5 +53,6 @@ Future<void> main() async {
   final receipt = await breaker.executeAsync(chargePayment);
   print('Recovered! Result: $receipt');
 
+  await Future<void>.delayed(Duration(milliseconds: 200));
   system.terminateAll();
 }

@@ -42,6 +42,7 @@ Future<void> main() async {
   print(tracer.toMermaidFlowchart());
   print('');
 
+  await Future<void>.delayed(Duration(milliseconds: 200));
   system.terminateAll();
 }
 
