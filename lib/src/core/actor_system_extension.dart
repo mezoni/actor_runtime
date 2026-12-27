@@ -89,7 +89,7 @@ extension ActorSystemExtension on ActorSystem {
   /// Bridges an external [Future] into this actor's mailbox without blocking
   /// it, preserving the causal activator event ID across the async boundary.
   ///
-  /// **Mapper contract:** [onSuccess] and [onError] execute outside the actor's
+  /// **Mapper contract:** [onDone] and [onError] execute outside the actor's
   /// message-processing context when [future] completes. They must be pure,
   /// non-throwing functions that only wrap the outcome into a [Msg]. Handle all
   /// business logic, state mutations, or error escalations inside the actor's
@@ -97,16 +97,16 @@ extension ActorSystemExtension on ActorSystem {
   void pipeTo<Res, Msg>(
     Future<Res> future, {
     required ActorRef<Msg> target,
-    required Msg Function(Res value) onSuccess,
+    required Msg Function(Res value) onDone,
     required Msg Function(Object error, StackTrace stackTrace) onError,
   }) {
     final capturedActivatorId = currentEvent?.id;
     unawaited(future.then(
       (value) {
         try {
-          send(target, onSuccess(value), activatorEventId: capturedActivatorId);
+          send(target, onDone(value), activatorEventId: capturedActivatorId);
         } catch (e) {
-          log('[PipeError] Exception in onSuccess mapper for $target: $e');
+          log('[PipeError] Exception in onDone mapper for $target: $e');
         }
       },
       onError: (Object err, StackTrace st) {

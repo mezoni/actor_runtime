@@ -234,7 +234,7 @@ void main() {
           if (msg == 'fetch') {
             ctx.pipeToSelf(
               completer.future,
-              onSuccess: (val) => 'ok:$val',
+              onDone: (val) => 'ok:$val',
               onError: (err, _) => 'err:$err',
             );
           } else if (msg.startsWith('ok:')) {

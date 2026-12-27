@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.6 (2026-12-28)
+
+## Added
+
+- **Concurrent Task Coordinator & Example (`lib/extensions/task_coordinator.dart`, `example/task_coordinator.dart`):** Added `TaskCoordinator<Arg, Res>` (`system.spawnTaskCoordinator` / `ctx.spawnTaskCoordinator`) driven by a type-safe `sealed class TaskCoordinatorStrategy` (`TaskCoordinatorStrategy.drop()`, `TaskCoordinatorStrategy.switchLatest()`, and `TaskCoordinatorStrategy.enqueue(bufferCapacity: ..., overflowPolicy: ...)` with `TaskOverflowPolicy`), combining generation-guarded `AbortController` cancellation, optional `Scheduler`-backed debouncing, bounded FIFO queuing with overflow handling, and automatic lifecycle cleanup on actor termination.
+
 ## 0.1.5 (2026-12-27)
 
 ### Changed

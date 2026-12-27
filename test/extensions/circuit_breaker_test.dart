@@ -240,7 +240,7 @@ void main() {
       breaker.execute<String>(
         () async => 'cps_ok',
         timeout: null,
-        onSuccess: (val) => okResult = val,
+        onDone: (val) => okResult = val,
         onError: (err, _) => errResult = err,
       );
       await pumpAsyncStep();

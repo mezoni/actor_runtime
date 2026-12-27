@@ -70,16 +70,16 @@ extension ActorContextExtension<Msg> on ActorContext<Msg> {
   /// Bridges an external [Future] into this actor's mailbox without blocking
   /// it, preserving the causal activator event ID across the async boundary.
   ///
-  /// **Mapper contract:** [onSuccess] and [onError] execute outside the actor's
+  /// **Mapper contract:** [onDone] and [onError] execute outside the actor's
   /// message-processing context when [future] completes. They must be pure,
   /// non-throwing functions that only wrap the outcome into a [Msg]. Handle all
   /// business logic, state mutations, or error escalations inside the actor's
   /// [Behavior] when the resulting message arrives.
   void pipeToSelf<T>(
     Future<T> future, {
-    required Msg Function(T value) onSuccess,
+    required Msg Function(T value) onDone,
     required Msg Function(Object error, StackTrace stackTrace) onError,
   }) {
-    system.pipeTo(future, target: self, onSuccess: onSuccess, onError: onError);
+    system.pipeTo(future, target: self, onDone: onDone, onError: onError);
   }
 }

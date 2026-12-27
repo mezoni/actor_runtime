@@ -263,7 +263,7 @@ final class _SagaMachine<TContext> {
 
     ctx.pipeToSelf<void>(
       future,
-      onSuccess: (_) {
+      onDone: (_) {
         return _StepCompensated(step.name);
       },
       onError: (err, _) {
@@ -299,7 +299,7 @@ final class _SagaMachine<TContext> {
 
     ctx.pipeToSelf<TContext>(
       future,
-      onSuccess: (nextData) {
+      onDone: (nextData) {
         return _StepSucceeded<TContext>(index, nextData);
       },
       onError: (err, st) {

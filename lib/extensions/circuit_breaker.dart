@@ -152,35 +152,56 @@ final class CircuitBreaker {
   }
 
   /// Executes [task] through the circuit breaker in continuation-passing style
-  /// (CPS) without allocating an extra [Completer], invoking [onSuccess] with
+  /// (CPS) without allocating an extra [Completer], invoking [onDone] with
   /// the resolved value or [onError] if the operation fails, times out, or is
   /// rejected while the circuit is open.
   ///
+  /// - When [context] is provided, the reply is correlated directly inside the
+  ///   calling actor's mailbox via [ActorContext.ask] without spawning a
+  ///   temporary responder actor. When omitted, [ActorSystem.ask] is used.
   /// - When the circuit is [CircuitState.open] (or [CircuitState.halfOpen]
   ///   with a trial probe already in flight), [task] is **not** invoked and
   ///   [onError] is called immediately with a [CircuitBreakerOpenException].
   /// - If [timeout] elapses before the circuit breaker responds (defaults to
   ///   `30` seconds; pass `null` to disable), [onError] is invoked with a
   ///   [TimeoutException].
+
   void execute<R>(
     Future<R> Function() task, {
-    required void Function(R value) onSuccess,
+    required void Function(R value) onDone,
     required void Function(Object error, StackTrace stackTrace) onError,
     Duration? timeout = const Duration(seconds: 30),
+    ActorContext<Object?>? context,
   }) {
+    final request = ExecuteProtected<R>(task, timeout: timeout);
+    final askTimeout =
+        timeout == null ? null : timeout + const Duration(milliseconds: 50);
+    void handleDone(CircuitOutcome<R> outcome) {
+      switch (outcome) {
+        case CircuitSuccess(:final value):
+          onDone(value);
+        case CircuitFailure(:final error, :final stackTrace):
+          onError(error, stackTrace);
+      }
+    }
+
+    if (context != null) {
+      context.ask<CircuitBreakerMsg, CircuitOutcome<R>>(
+        ref,
+        request,
+        timeout: askTimeout,
+        onDone: handleDone,
+        onError: onError,
+      );
+
+      return;
+    }
+
     system.ask<CircuitBreakerMsg, CircuitOutcome<R>>(
       ref,
-      ExecuteProtected<R>(task, timeout: timeout),
-      timeout:
-          timeout == null ? null : timeout + const Duration(milliseconds: 50),
-      onDone: (outcome) {
-        switch (outcome) {
-          case CircuitSuccess(:final value):
-            onSuccess(value);
-          case CircuitFailure(:final error, :final stackTrace):
-            onError(error, stackTrace);
-        }
-      },
+      request,
+      timeout: askTimeout,
+      onDone: handleDone,
       onError: onError,
     );
   }
@@ -514,7 +535,7 @@ final class _CircuitBreakerMachine {
 
     ctx.pipeToSelf<R>(
       future,
-      onSuccess: (val) {
+      onDone: (val) {
         return _CallSucceeded<R>(val, msg, wasTrial: isTrial);
       },
       onError: (err, st) {

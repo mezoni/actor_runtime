@@ -55,7 +55,7 @@ Future<void> main() async {
     print('[Client] Query user_1 timed out while DB crashed');
   }
 
-  // 2. Second query arrives DURING backoff -> stashed along with its replyTo!
+  // 2. Second query arrives DURING backoff -> stashed in StashBuffer
   final user2Future = system.askAsync(
     dbWorker,
     QueryUser('user_2'),

@@ -45,6 +45,10 @@ final class AbortSignal {
 
   AbortSignal._();
 
+  Exception? get exception {
+    return _exception;
+  }
+
   /// Whether [AbortController.abort] has been triggered on the owning
   /// controller.
   bool get isAborted {

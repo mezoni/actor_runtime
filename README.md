@@ -13,6 +13,7 @@ Actor model library with typed behaviors and causal event tracking, inspired by 
   - [Examples](#examples)
     - [Request-Reply with `MessageEnvelope` and \`ActorContext.ask\`\`](#request-reply-with-messageenvelope-and-actorcontextask)
     - [Request-Reply Performance Benchmark (`Ping-Pong` vs `ActorContext.ask` vs `system.ask`)](#request-reply-performance-benchmark-ping-pong-vs-actorcontextask-vs-systemask)
+    - [Concurrent Task Coordination (`TaskCoordinator`)](#concurrent-task-coordination-taskcoordinator)
     - [Session Lifecycle: Functional Behavior Style](#session-lifecycle-functional-behavior-style)
     - [Session Lifecycle: Declarative FSM (`FsmBehaviorLogic`)](#session-lifecycle-declarative-fsm-fsmbehaviorlogic)
     - [Reactive State Machine Facade (`Fsm` + `Observable`)](#reactive-state-machine-facade-fsm--observable)
@@ -121,6 +122,7 @@ The core library stays minimal by design, exposing clean hooks and context primi
 - `saga`
 - `stateful`
 - `supervision`
+- `task_coordinator`
 - `throttler`
 - `websocket_transport`
 
@@ -575,30 +577,281 @@ Output:
 Cycles: 5 x 1000 requests
 
 Cycle 1:
-  Ping-Pong:               37.35 ms (37347 ns/op)
-  ActorContext.ask:        45.80 ms (45799 ns/op)
-  system.ask (tempActor):  43.77 ms (43773 ns/op)
+  Ping-Pong:               46.13 ms (46134 ns/op)
+  ActorContext.ask:        21.43 ms (21427 ns/op)
+  system.ask (tempActor):  41.36 ms (41358 ns/op)
 Cycle 2:
-  Ping-Pong:               27.36 ms (27362 ns/op)
-  ActorContext.ask:        17.24 ms (17242 ns/op)
-  system.ask (tempActor):  30.38 ms (30380 ns/op)
+  Ping-Pong:               22.36 ms (22356 ns/op)
+  ActorContext.ask:        14.60 ms (14603 ns/op)
+  system.ask (tempActor):  29.80 ms (29797 ns/op)
 Cycle 3:
-  Ping-Pong:               20.81 ms (20808 ns/op)
-  ActorContext.ask:        10.77 ms (10765 ns/op)
-  system.ask (tempActor):  22.45 ms (22445 ns/op)
+  Ping-Pong:               19.21 ms (19209 ns/op)
+  ActorContext.ask:        10.61 ms (10611 ns/op)
+  system.ask (tempActor):  21.18 ms (21183 ns/op)
 Cycle 4:
-  Ping-Pong:               20.80 ms (20803 ns/op)
-  ActorContext.ask:         8.31 ms ( 8308 ns/op)
-  system.ask (tempActor):  15.45 ms (15446 ns/op)
+  Ping-Pong:               22.36 ms (22356 ns/op)
+  ActorContext.ask:         6.03 ms ( 6033 ns/op)
+  system.ask (tempActor):  14.77 ms (14769 ns/op)
 Cycle 5:
-  Ping-Pong:               20.05 ms (20049 ns/op)
-  ActorContext.ask:         5.90 ms ( 5898 ns/op)
-  system.ask (tempActor):  11.77 ms (11766 ns/op)
+  Ping-Pong:               17.48 ms (17476 ns/op)
+  ActorContext.ask:         5.25 ms ( 5253 ns/op)
+  system.ask (tempActor):  10.57 ms (10573 ns/op)
 
 --- Summary (Average over 5 cycles) ---
-Ping-Pong (send):             25.27 ms (25273 ns/op) (1.00x baseline)
-ActorContext.ask (in-cell):   17.60 ms (17602 ns/op) (0.70x vs ping-pong)
-system.ask (tempActor):       24.76 ms (24762 ns/op) (1.41x slower than ActorContext.ask)
+Ping-Pong (send):             25.51 ms (25506 ns/op) (1.00x baseline)
+ActorContext.ask (in-cell):   11.59 ms (11585 ns/op) (0.45x vs ping-pong)
+system.ask (tempActor):       23.54 ms (23536 ns/op) (2.03x slower than ActorContext.ask)
+```
+
+### Concurrent Task Coordination (`TaskCoordinator`)
+
+This example demonstrates how `TaskCoordinator` eliminates race conditions, stale responses, duplicate executions, and unbounded queue growth across asynchronous workflows without boilerplate message classes or manual boolean locks—backed by single-threaded actor mailbox serialization and strict internal state transitions:
+
+- **Switch Latest & Debounce (`TaskCoordinatorStrategy.switchLatest()`):** Models a live search workflow (`"da"` -> `"dart"` -> `"da"`) where rapid inputs reset a deterministic `Scheduler` debounce window, abort in-flight work via `AbortController`, and advance an internal generation counter so slow, out-of-order responses (`#1 "da"`) are discarded automatically without overwriting newer UI state.
+- **Async Mutex / Double-Submit Guard (`TaskCoordinatorStrategy.drop()`):** Prevents duplicate execution while an asynchronous operation is in flight—ignoring repeated taps (`onDropped`) until the active `Future` settles, regardless of how long the network call takes.
+- **Bounded Sequential Execution (`TaskCoordinatorStrategy.enqueue(...)`):** Buffers concurrent triggers in a bounded FIFO queue governed by an explicit `TaskOverflowPolicy` (`TaskOverflowPolicy.dropNew` in this walkthrough), executing accepted tasks strictly in order while discarding excess bursts (`step-4`) via `onDropped` once `bufferCapacity` is reached.
+
+[example/task_coordinator.dart](https://github.com/mezoni/actor_runtime/blob/main/example/task_coordinator.dart)
+
+```dart
+import 'dart:async';
+
+import 'package:actor_runtime/actors.dart';
+import 'package:actor_runtime/extensions/abort_controller.dart';
+import 'package:actor_runtime/extensions/task_coordinator.dart';
+
+Future<void> main() async {
+  final system = ActorSystem(onLog: print);
+
+  await _runSearchSwitchLatest(system);
+  await _runPaymentDropMutex(system);
+  await _runSequentialEnqueue(system);
+
+  system.terminateAll();
+}
+
+// ============================================================================
+// 1. switchLatest: Debounced search + cancellation of stale responses
+// ============================================================================
+
+Future<void> _runSearchSwitchLatest(ActorSystem system) async {
+  print('--- 1. TaskCoordinatorStrategy.switchLatest (Search) ---');
+
+  var attempt = 0;
+
+  Future<List<String>> searchApi(String query, AbortSignal signal) async {
+    final reqId = ++attempt;
+    final delay = reqId == 1
+        ? const Duration(milliseconds: 250) // #1 ("da") is slow
+        : const Duration(milliseconds: 40); // #2 ("dart") & #3 ("da") are fast
+
+    print(
+        '  [API] Request #$reqId ("$query") started (takes ${delay.inMilliseconds}ms)');
+    await Future<void>.delayed(delay);
+
+    if (signal.isAborted) {
+      print(
+          '  [API] Request #$reqId ("$query") finished late, already aborted');
+    } else {
+      print('  [API] Request #$reqId ("$query") completed');
+    }
+    return ['${query}_1', '${query}_2'];
+  }
+
+  final search = system.spawnTaskCoordinator<String, List<String>>(
+    'SearchCoordinator',
+    strategy: TaskCoordinatorStrategy.switchLatest(),
+    debounce: const Duration(milliseconds: 50),
+    task: searchApi,
+    onDone: (results, query) {
+      print('  [UI] Screen updated for "$query": $results');
+    },
+  );
+
+  print('[User] Types "da"');
+  search.trigger('da');
+  await Future<void>.delayed(const Duration(milliseconds: 80));
+
+  print('[User] Types "dart"');
+  search.trigger('dart');
+  await Future<void>.delayed(const Duration(milliseconds: 120));
+
+  print('[User] Deletes "rt" -> back to "da"');
+  search.trigger('da');
+  await Future<void>.delayed(const Duration(milliseconds: 350));
+
+  search.stop();
+}
+
+// ============================================================================
+// 2. drop: Double-submit protection (async mutex while payment is in flight)
+// ============================================================================
+
+Future<void> _runPaymentDropMutex(ActorSystem system) async {
+  print('\n--- 2. TaskCoordinatorStrategy.drop (Payment Mutex) ---');
+
+  final done = Completer<void>();
+  var gatewayCalls = 0;
+
+  final payment = system.spawnTaskCoordinator<String, String>(
+    'PaymentCoordinator',
+    strategy: TaskCoordinatorStrategy.drop(),
+    task: (orderId, _) async {
+      final callId = ++gatewayCalls;
+      print('  [Gateway] Call #$callId charging $orderId (takes 150ms)...');
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      print('  [Gateway] Call #$callId finished');
+      return 'RECEIPT-$orderId';
+    },
+    onDone: (receipt, orderId) {
+      print(
+          '  [UI] Payment succeeded for $orderId -> $receipt (unlocking button)');
+      if (!done.isCompleted) done.complete();
+    },
+    onDropped: (orderId) {
+      print('  [UI] Tap ignored for $orderId (payment already in progress)');
+    },
+  );
+
+  print('[User] Taps "Pay" (tap #1)');
+  payment.trigger('ORDER-42');
+
+  await Future<void>.delayed(const Duration(milliseconds: 30));
+  print('[User] Taps "Pay" again while loading (tap #2)');
+  payment.trigger('ORDER-42');
+
+  await Future<void>.delayed(const Duration(milliseconds: 30));
+  print('[User] Taps "Pay" third time while loading (tap #3)');
+  payment.trigger('ORDER-42');
+
+  await done.future;
+
+  // Next tap after completion goes through normally
+  final secondDone = Completer<void>();
+  final nextPayment = system.spawnTaskCoordinator<String, String>(
+    'NextPaymentCoordinator',
+    strategy: TaskCoordinatorStrategy.drop(),
+    task: (orderId, _) async {
+      print('  [Gateway] Charging $orderId (takes 40ms)...');
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      return 'RECEIPT-$orderId';
+    },
+    onDone: (receipt, orderId) {
+      print('  [UI] Payment succeeded for $orderId -> $receipt');
+      if (!secondDone.isCompleted) secondDone.complete();
+    },
+  );
+
+  print('[User] Taps "Pay" for new order ORDER-43');
+  nextPayment.trigger('ORDER-43');
+  await secondDone.future;
+
+  payment.stop();
+  nextPayment.stop();
+}
+
+// ============================================================================
+// 3. enqueue: Sequential FIFO execution without dropping any trigger
+// ============================================================================
+
+Future<void> _runSequentialEnqueue(ActorSystem system) async {
+  print(
+      '\n--- 3. TaskCoordinatorStrategy.enqueue (Bounded Queue + dropNew) ---');
+
+  final done = Completer<void>();
+
+  final syncQueue = system.spawnTaskCoordinator<String, String>(
+    'SyncCoordinator',
+    strategy: TaskCoordinatorStrategy.enqueue(
+      bufferCapacity: 2,
+      overflowPolicy: TaskOverflowPolicy.dropNew,
+    ),
+    task: (item, _) async {
+      final delay = item == 'step-1'
+          ? const Duration(milliseconds: 120)
+          : const Duration(milliseconds: 30);
+      print('  [Worker] Started "$item" (takes ${delay.inMilliseconds}ms)');
+      await Future<void>.delayed(delay);
+      print('  [Worker] Finished "$item"');
+      return 'synced($item)';
+    },
+    onDone: (status, item) {
+      print('  [UI] Confirmed "$item" -> $status');
+      if (item == 'step-3' && !done.isCompleted) {
+        done.complete();
+      }
+    },
+    onDropped: (item) {
+      print('  [Queue] Dropped "$item" (buffer capacity 2 exceeded)');
+    },
+  );
+
+  print('[App] Enqueues "step-1", "step-2", "step-3", "step-4" (capacity=2)');
+  syncQueue.trigger('step-1'); // starts immediately
+  syncQueue.trigger('step-2'); // queued [1/2]
+  syncQueue.trigger('step-3'); // queued [2/2]
+  syncQueue.trigger('step-4'); // overflow -> dropped via onDropped
+
+  await done.future;
+  syncQueue.stop();
+}
+
+typedef Item = ({String name, int ms});
+
+Future<void> processItem(Item item) async {
+  print('Start: ${item.name} (${item.ms} ms)');
+  await Future<void>.delayed(Duration(milliseconds: item.ms));
+  print('Done: ${item.name} (${item.ms} ms)');
+}
+```
+
+Output:
+
+```txt
+--- 1. TaskCoordinatorStrategy.switchLatest (Search) ---
+[User] Types "da"
+  [API] Request #1 ("da") started (takes 250ms)
+[User] Types "dart"
+  [API] Request #2 ("dart") started (takes 40ms)
+  [API] Request #2 ("dart") completed
+  [UI] Screen updated for "dart": [dart_1, dart_2]
+[User] Deletes "rt" -> back to "da"
+  [API] Request #3 ("da") started (takes 40ms)
+  [API] Request #3 ("da") completed
+  [API] Request #1 ("da") finished late, already aborted
+  [UI] Screen updated for "da": [da_1, da_2]
+[System] Actor SearchCoordinator<NIL, 0> terminated (ForcefullyStopped(manual)).
+
+--- 2. TaskCoordinatorStrategy.drop (Payment Mutex) ---
+[User] Taps "Pay" (tap #1)
+  [Gateway] Call #1 charging ORDER-42 (takes 150ms)...
+[User] Taps "Pay" again while loading (tap #2)
+  [UI] Tap ignored for ORDER-42 (payment already in progress)
+  [Gateway] Call #1 finished
+[User] Taps "Pay" third time while loading (tap #3)
+  [UI] Payment succeeded for ORDER-42 -> RECEIPT-ORDER-42 (unlocking button)
+[User] Taps "Pay" for new order ORDER-43
+  [Gateway] Call #2 charging ORDER-42 (takes 150ms)...
+  [Gateway] Charging ORDER-43 (takes 40ms)...
+  [Gateway] Call #2 finished
+  [UI] Payment succeeded for ORDER-43 -> RECEIPT-ORDER-43
+[System] Actor PaymentCoordinator<NIL, 1> terminated (ForcefullyStopped(manual)).
+[System] Actor NextPaymentCoordinator<NIL, 2> terminated (ForcefullyStopped(manual)).
+
+--- 3. TaskCoordinatorStrategy.enqueue (Bounded Queue + dropNew) ---
+[App] Enqueues "step-1", "step-2", "step-3", "step-4" (capacity=2)
+[DeadLetter] _TaskSucceeded<String, String> for PaymentCoordinator<NIL, 1> dropped (reason: actor stopped).
+  [Worker] Started "step-1" (takes 120ms)
+  [Queue] Dropped "step-4" (buffer capacity 2 exceeded)
+  [Worker] Finished "step-1"
+  [UI] Confirmed "step-1" -> synced(step-1)
+  [Worker] Started "step-2" (takes 30ms)
+  [Worker] Finished "step-2"
+  [UI] Confirmed "step-2" -> synced(step-2)
+  [Worker] Started "step-3" (takes 30ms)
+  [Worker] Finished "step-3"
+  [UI] Confirmed "step-3" -> synced(step-3)
+[System] Actor SyncCoordinator<NIL, 3> terminated (ForcefullyStopped(manual)).
 ```
 
 ### Session Lifecycle: Functional Behavior Style
@@ -1293,8 +1546,8 @@ Output:
 
 This example executes the same CPU-intensive prime-counting computation (`countPrimes`) inside a dedicated `Isolate` while keeping the main isolate's event loop responsive (`Heartbeat` ticks smoothly), contrasting the two isolation levels:
 
-- **Full Actor Bridge (`spawnInIsolate` + `request`):** Spawns a full `Behavior` inside the isolate. Because an actor inside the isolate cannot route messages directly to arbitrary `ActorRef` addresses belonging to the host `ActorSystem`, `extractReplyTo` and `replaceReplyTo` bind a per-request `ReceivePort` on the host to a local `bridgeRef` inside the isolate.
-- **Event-Driven Worker Facade (`spawnIsolateWorker` + `execute`):** Built directly on top of `spawnInIsolate`, this facade hides `ActorRef`, message envelopes, and `replyTo` wiring behind a reusable worker handle that delivers results or errors via `onDone` and `onError` callbacks.
+- **Full Actor Bridge (`spawnInIsolate` + `ask`):** Spawns a full `Behavior` inside the isolate using a `MessageEnvelope` protocol (`HeavyMathMsg` / `ComputePrimeCount`). Because a worker actor inside the isolate cannot route replies directly to `ActorRef` addresses belonging to the host `ActorSystem`, the isolate bridge uses `MessageEnvelopeUtils.rebindReplyTo` in place to bind a per-request reply bridge on the host to a local proxy `ActorRef` inside the isolate—avoiding message cloning while `msg.reply(ctx, count)` routes results transparently across the isolate boundary.
+- **Event-Driven Worker Facade (`spawnIsolateWorker`):** Built directly on top of `spawnInIsolate`, this facade hides `ActorRef`, message envelopes, and `replyTo` wiring behind a dedicated worker handle (`IsolateWorker`) that executes a pure function (`countPrimes`) with a configured timeout and delivers results or errors via `onDone` and `onError` callbacks.
 - **Immediate Handle & Startup Buffering:** `spawnInIsolate` immediately returns an `ActorRef` and `spawnIsolateWorker` immediately returns an `IsolateWorker` (no `await` required) while the backing `Isolate` boots in the background; any messages sent in the meantime are buffered and flushed once the isolate signals readiness.
 
 [example/isolate_example.dart](https://github.com/mezoni/actor_runtime/blob/main/example/isolate_example.dart)
@@ -1426,14 +1679,75 @@ Output:
 
 ```txt
 --- Full Actor Bridge (spawnInIsolate + ask) ---
+[Main Thread] Heartbeat #1 (UI responsive)
+[Main Thread] Heartbeat #2 (UI responsive)
+[Main Thread] Heartbeat #3 (UI responsive)
+[Main Thread] Heartbeat #4 (UI responsive)
+[Main Thread] Heartbeat #5 (UI responsive)
+[Main Thread] Heartbeat #6 (UI responsive)
+[Main Thread] Heartbeat #7 (UI responsive)
+[Main Thread] Heartbeat #8 (UI responsive)
+[Main Thread] Heartbeat #9 (UI responsive)
 [Main Thread] Heartbeat #10 (UI responsive)
+[Main Thread] Heartbeat #11 (UI responsive)
+[Main Thread] Heartbeat #12 (UI responsive)
+[Main Thread] Heartbeat #13 (UI responsive)
+[Main Thread] Heartbeat #14 (UI responsive)
+[Main Thread] Heartbeat #15 (UI responsive)
+[Main Thread] Heartbeat #16 (UI responsive)
+[Main Thread] Heartbeat #17 (UI responsive)
+[Main Thread] Heartbeat #18 (UI responsive)
+[Main Thread] Heartbeat #19 (UI responsive)
+[Main Thread] Heartbeat #20 (UI responsive)
+[Main Thread] Heartbeat #21 (UI responsive)
+[Main Thread] Heartbeat #22 (UI responsive)
+[Main Thread] Heartbeat #23 (UI responsive)
+[Main Thread] Heartbeat #24 (UI responsive)
+[Main Thread] Heartbeat #25 (UI responsive)
+[Main Thread] Heartbeat #26 (UI responsive)
+[Main Thread] Heartbeat #27 (UI responsive)
 [Main Thread] Heartbeat #28 (UI responsive)
+[Main Thread] Heartbeat #29 (UI responsive)
+[Main Thread] Heartbeat #31 (UI responsive)
+[Main Thread] Heartbeat #32 (UI responsive)
+[Main Thread] Heartbeat #33 (UI responsive)
+[Main Thread] Heartbeat #34 (UI responsive)
+[Main Thread] Heartbeat #35 (UI responsive)
+[Main Thread] Heartbeat #36 (UI responsive)
+[Main Thread] Heartbeat #39 (UI responsive)
 [Main Thread] Actor result: 216816 primes found.
   [System] Actor AskTemp_MathIsolateActor<NIL, 1> terminated (StoppedGracefully).
   [System] Actor MathIsolateActor<NIL, 0> terminated (ForcefullyStopped(manual)).
 
 --- IsolateWorker Facade (spawnIsolateWorker + execute) ---
+[Main Thread] Heartbeat #1 (UI responsive)
+[Main Thread] Heartbeat #2 (UI responsive)
+[Main Thread] Heartbeat #3 (UI responsive)
+[Main Thread] Heartbeat #4 (UI responsive)
+[Main Thread] Heartbeat #5 (UI responsive)
+[Main Thread] Heartbeat #6 (UI responsive)
+[Main Thread] Heartbeat #7 (UI responsive)
+[Main Thread] Heartbeat #8 (UI responsive)
+[Main Thread] Heartbeat #9 (UI responsive)
+[Main Thread] Heartbeat #10 (UI responsive)
+[Main Thread] Heartbeat #11 (UI responsive)
+[Main Thread] Heartbeat #12 (UI responsive)
+[Main Thread] Heartbeat #13 (UI responsive)
+[Main Thread] Heartbeat #14 (UI responsive)
+[Main Thread] Heartbeat #15 (UI responsive)
+[Main Thread] Heartbeat #16 (UI responsive)
+[Main Thread] Heartbeat #17 (UI responsive)
+[Main Thread] Heartbeat #18 (UI responsive)
+[Main Thread] Heartbeat #19 (UI responsive)
+[Main Thread] Heartbeat #20 (UI responsive)
+[Main Thread] Heartbeat #21 (UI responsive)
+[Main Thread] Heartbeat #22 (UI responsive)
+[Main Thread] Heartbeat #23 (UI responsive)
+[Main Thread] Heartbeat #24 (UI responsive)
 [Main Thread] Heartbeat #25 (UI responsive)
+[Main Thread] Heartbeat #26 (UI responsive)
+[Main Thread] Heartbeat #27 (UI responsive)
+[Main Thread] Heartbeat #28 (UI responsive)
 [Main Thread] Worker result: 216816 primes found.
   [System] Actor AskTemp_MathIsolateWorker<NIL, 3> terminated (StoppedGracefully).
   [System] Actor MathIsolateWorker<NIL, 2> terminated (ForcefullyStopped(manual)).
@@ -1443,9 +1757,9 @@ Output:
 
 This example demonstrates a stateful isolate actor (`createHeavyMathActor`) that maintains internal state across messages (a computation cache and request counter) and handles a polymorphic `sealed class` protocol with different response types (`int`, `String`) as well as fire-and-forget commands (`ClearCache`):
 
-- **Typed Isolate Protocol (`IsolateMessage<Msg>` + `castTo()`):** Implementing `IsolateMessage<Msg>` on the protocol lets `spawnInIsolate` automatically extract `replyTo` targets and rebind isolate bridge references via `copyWith(replyTo)` using `replyTo.castTo()`, keeping each request's `replyTo` strictly typed (`ActorRef<int>`, `ActorRef<String>`) with zero manual routing closures.
-- **Compile-Time Exhaustiveness:** Using a `sealed class` protocol ensures the Dart compiler verifies that every message subtype implements `IsolateMessage` and is handled inside the isolate actor's `switch` expression.
-- **Multiple Interaction Styles:** Demonstrates event-driven `system.request` callbacks, `Future`-based `system.askAsync` calls (serving cached results immediately without blocking the host event loop), and fire-and-forget `system.send` commands on the same isolate actor.
+- **Typed Isolate Protocol (`MessageEnvelope<Msg, Res>`):** Implementing `IMessageEnvelope` on the sealed root protocol and mixing in `MessageEnvelope<HeavyMathMsg, Res>` on each command lets `spawnInIsolate` bind and rebind reply targets in place via `MessageEnvelopeUtils.rebindReplyTo` without message cloning or manual `copyWith` boilerplate, while keeping each request's response type strictly typed (`int`, `String`, `void`) via `msg.reply(ctx, ...)`.
+- **Compile-Time Exhaustiveness:** Using a `sealed class` protocol ensures the Dart compiler verifies that every message subtype implements `IMessageEnvelope` and is handled inside the isolate actor's `switch` expression.
+- **Multiple Interaction Styles:** Demonstrates event-driven `system.ask` callbacks, `Future`-based `system.askAsync` calls (serving cached results immediately without blocking the host event loop), and fire-and-forget `system.send` commands (`MessagingContract.noReply`) on the same isolate actor.
 
 [example/isolate_polymorphic_actor.dart](https://github.com/mezoni/actor_runtime/blob/main/example/isolate_polymorphic_actor.dart)
 
@@ -1607,14 +1921,10 @@ Output:
 
 ```txt
 [Main] 1. Sending ComputePrimeCount via system.ask...
-[Main UI Thread] Heartbeat #1 (UI responsive)
-[Main UI Thread] Heartbeat #2 (UI responsive)
-[Main UI Thread] Heartbeat #3 (UI responsive)
 [Main UI Thread] Heartbeat #13 (UI responsive)
 [Main]    -> Computed primes: 216816
   [System] Actor AskTemp_MathIsolateActor<NIL, 1> terminated (StoppedGracefully).
 [Main] 2. Sending same ComputePrimeCount via system.askAsync...
-[Main UI Thread] Heartbeat #14 (UI responsive)
   [System] Actor AskTemp_MathIsolateActor<NIL, 2> terminated (StoppedGracefully).
 [Main]    -> Cached primes: 216816
 [Main] 3. Querying GetCacheSummary via system.askAsync...
@@ -1737,8 +2047,8 @@ Output:
 --- 1. Isolate.run() / compute() (Unstoppable) ---
 [Isolate] step 1/5
 [Isolate] step 2/5
-[Main Thread] Triggering abort at 1015ms...
-[Main Thread] Aborted (AbortException) at 1016ms -> cannot stop Isolate.run()
+[Main Thread] Triggering abort at 1005ms...
+[Main Thread] Aborted (AbortException) at 1008ms -> cannot stop Isolate.run()
 [Isolate] step 3/5
 [Isolate] step 4/5
 [Isolate] step 5/5
@@ -1750,8 +2060,8 @@ Output:
 --- 2. IsolateWorker (Hard Stop via AbortSignal) ---
 [Isolate] step 1/5
 [Isolate] step 2/5
-[Main Thread] Triggering abort at 1217ms...
-[Main Thread] Aborted (AbortException) at 1218ms -> stopping worker
+[Main Thread] Triggering abort at 1006ms...
+[Main Thread] Aborted (AbortException) at 1007ms -> stopping worker
   [System] Actor SteppedIsolateWorker<NIL, 0> terminated (ForcefullyStopped(manual)).
 [Main Thread] Worker failed: Bad state: Target actor SteppedIsolateWorker<NIL, 0> terminated before replying (ForcefullyStopped(manual))
   [System] Actor AskTemp_SteppedIsolateWorker<NIL, 1> terminated (StoppedGracefully).
@@ -2231,7 +2541,7 @@ Call failed: Bad state: Payment gateway 503 (attempt #1)
 [System] Actor AskTemp_PaymentGatewayBreaker<NIL, 2> terminated (StoppedGracefully).
 Call failed: Bad state: Payment gateway 503 (attempt #2)
 [System] Actor AskTemp_PaymentGatewayBreaker<NIL, 3> terminated (StoppedGracefully).
-Fast-failed: CircuitBreakerOpenException(PaymentGatewayBreaker is OPEN; retry after 0:00:00.297806)
+Fast-failed: CircuitBreakerOpenException(PaymentGatewayBreaker is OPEN; retry after 0:00:00.297549)
 [CircuitBreaker] PaymentGatewayBreaker<NIL, 0>: open -> halfOpen
 [StateChange] open -> halfOpen
 [CircuitBreaker] PaymentGatewayBreaker<NIL, 0>: halfOpen -> closed
@@ -2308,14 +2618,14 @@ Output:
 --- Wave 1: Burst of 5 ---
 [+ 21 ms] Dispatched: Wave 1 - Push #1
 [+ 22 ms] Dispatched: Wave 1 - Push #2
-[+123 ms] Dispatched: Wave 1 - Push #3
-[+124 ms] Dispatched: Wave 1 - Push #4
-[+225 ms] Dispatched: Wave 1 - Push #5
+[+122 ms] Dispatched: Wave 1 - Push #3
+[+123 ms] Dispatched: Wave 1 - Push #4
+[+223 ms] Dispatched: Wave 1 - Push #5
 
 --- Wave 2: After idle pause ---
-[+376 ms] Dispatched: Wave 2 - Push #1
-[+476 ms] Dispatched: Wave 2 - Push #2
-[+476 ms] Dispatched: Wave 2 - Push #3
+[+369 ms] Dispatched: Wave 2 - Push #1
+[+471 ms] Dispatched: Wave 2 - Push #2
+[+471 ms] Dispatched: Wave 2 - Push #3
   [System] Actor NotificationGateway<NIL, 0> terminated (ForcefullyStopped(manual)).
   [System] Actor NotificationRateLimiter<NIL, 1> terminated (ForcefullyStopped(manual)).
   [DeadLetter] _TargetStopped for NotificationRateLimiter<NIL, 1> dropped (reason: actor stopped).
@@ -2328,7 +2638,7 @@ In a standard actor (`system.spawn`), an unhandled exception terminates the acto
 `spawnSupervised` solves this by wrapping a child actor behind a transparent supervisor proxy that preserves a **single, stable `ActorRef<Msg>`** across crashes and restarts:
 
 - **`RestartStrategy`:** Immediately respawns the crashed child while keeping the external `ActorRef` valid, optionally enforcing a sliding-window rate limit (`maxRestarts` within `withinTimeRange`) tracked on the deterministic `Scheduler.now` clock.
-- **`BackoffRestartStrategy`:** Delays restarts with exponential backoff and random jitter (`minBackoff`, `maxBackoff`, `randomFactor`), buffering incoming messages (including `ask` requests with their `replyTo` references) in a bounded `StashBuffer` and replaying them in FIFO order once the new child generation starts.
+- **`BackoffRestartStrategy`:** Delays restarts with exponential backoff and random jitter (`minBackoff`, `maxBackoff`, `randomFactor`), buffering incoming messages (including `ask` requests) in a bounded `StashBuffer` and replaying them in FIFO order once the new child generation starts.
 - **`StopStrategy` & `EscalateStrategy`:** Either terminates the supervisor permanently (`StopStrategy`) or rethrows the uncaught child exception so a parent supervisor can restart an entire subtree (`EscalateStrategy`).
 
 [example/supervision.dart](https://github.com/mezoni/actor_runtime/blob/main/example/supervision.dart)
@@ -2391,7 +2701,7 @@ Future<void> main() async {
     print('[Client] Query user_1 timed out while DB crashed');
   }
 
-  // 2. Second query arrives DURING backoff -> stashed along with its replyTo!
+  // 2. Second query arrives DURING backoff -> stashed in StashBuffer
   final user2Future = system.askAsync(
     dbWorker,
     QueryUser('user_2'),
@@ -2420,7 +2730,7 @@ Output:
 [DbWorker #2] Booted (healthy=true)
   [System] Actor AskTemp_DbConnection<NIL, 3> terminated (StoppedGracefully).
 [Client] Received: Profile(user_2) from worker #2
-  [System] Actor DbConnection-2<evt#4, 0> terminated (ForcefullyStopped(parentStopped)).
+  [System] Actor DbConnection-2<evt#5, 0> terminated (ForcefullyStopped(parentStopped)).
   [System] Actor DbConnection<NIL, 0> terminated (ForcefullyStopped(manual)).
 ```
 
@@ -2554,7 +2864,7 @@ Output:
 
 `spawnEventSourced` (and `createEventSourcedBehavior`) enables actors to persist every state transition as an immutable sequence of domain events in an `EventJournal`. When paired with `spawnSupervised`, a crashed actor automatically recovers its exact state on restart by loading the latest `StateSnapshot` and replaying subsequent events:
 
-- **Declarative Command Effects (`Effect`):** Your `commandHandler` stays pure and returns `Effect.persist(event)`, `Effect.persistAll(events)`, `Effect.none()`, or `Effect.stop()` with optional `thenRun` side-effect callbacks (such as replying to `replyTo`).
+- **Declarative Command Effects (`Effect`):** Your `commandHandler` stays pure and returns `Effect.persist(event)`, `Effect.persistAll(events)`, `Effect.none()`, or `Effect.stop()` with optional `thenRun` side-effect callbacks (such as responding to the caller via `cmd.reply(ctx, ...)`).
 - **Automatic Snapshots & Fast Replay:** Configure `snapshotEvery` to checkpoint `StateSnapshot` records automatically, minimizing replay time on startup or after a crash.
 - **Built-In Causal Audit Trail:** Every `PersistedEnvelope` records its monotonic `Scheduler.now` timestamp alongside the triggering `ActorEvent` metadata (`causalEvent`), giving you end-to-end traceability out of the box.
 
@@ -3015,11 +3325,11 @@ Remote request timed out: TimeoutException: Actor remote(greeter@inmem://greeter
 [Client] [DeadLetter] _LocalReplyTerminated for RemoteReplyBridge#_reply_2<NIL, 5> dropped (reason: actor stopped).
 [Server] [System] Actor InboundReplyBridge#_reply_1<NIL, 2> terminated (StoppedGracefully).
 [Client] [System] Actor RemoteReplyBridge#_reply_1<NIL, 3> terminated (StoppedGracefully).
-[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:35505)<NIL, 2> terminated (StoppedGracefully).
-Remote reply: Hello, Alice! (from 127.0.0.1:35505)
-[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:35505)<NIL, 4> terminated (ForcefullyStopped(idleTimeout)).
-Remote request timed out: TimeoutException: Actor remote(greeter@ws://127.0.0.1:35505)<NIL, 1> did not respond within 0:00:00.200000
-[Client] [System] Actor remote(greeter@ws://127.0.0.1:35505)<NIL, 1> terminated (ForcefullyStopped(manual)).
+[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:37455)<NIL, 2> terminated (StoppedGracefully).
+Remote reply: Hello, Alice! (from 127.0.0.1:37455)
+[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:37455)<NIL, 4> terminated (ForcefullyStopped(idleTimeout)).
+Remote request timed out: TimeoutException: Actor remote(greeter@ws://127.0.0.1:37455)<NIL, 1> did not respond within 0:00:00.200000
+[Client] [System] Actor remote(greeter@ws://127.0.0.1:37455)<NIL, 1> terminated (ForcefullyStopped(manual)).
 [Client] [System] Actor RemoteReplyBridge#_reply_2<NIL, 5> terminated (ForcefullyStopped(manual)).
 [Client] [System] Actor ActorNodeCoordinator<NIL, 0> terminated (ForcefullyStopped(manual)).
 [Server] [System] Actor InboundReplyBridge#_reply_2<NIL, 3> terminated (ForcefullyStopped(manual)).

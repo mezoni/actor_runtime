@@ -13,6 +13,7 @@ Actor model library with typed behaviors and causal event tracking, inspired by 
   - [Examples](#examples)
     - [Request-Reply with `MessageEnvelope` and \`ActorContext.ask\`\`](#request-reply-with-messageenvelope-and-actorcontextask)
     - [Request-Reply Performance Benchmark (`Ping-Pong` vs `ActorContext.ask` vs `system.ask`)](#request-reply-performance-benchmark-ping-pong-vs-actorcontextask-vs-systemask)
+    - [Concurrent Task Coordination (`TaskCoordinator`)](#concurrent-task-coordination-taskcoordinator)
     - [Session Lifecycle: Functional Behavior Style](#session-lifecycle-functional-behavior-style)
     - [Session Lifecycle: Declarative FSM (`FsmBehaviorLogic`)](#session-lifecycle-declarative-fsm-fsmbehaviorlogic)
     - [Reactive State Machine Facade (`Fsm` + `Observable`)](#reactive-state-machine-facade-fsm--observable)
@@ -121,6 +122,7 @@ The core library stays minimal by design, exposing clean hooks and context primi
 - `saga`
 - `stateful`
 - `supervision`
+- `task_coordinator`
 - `throttler`
 - `websocket_transport`
 
@@ -145,6 +147,16 @@ This benchmark measures the runtime overhead of three request-reply strategies a
 - **External Boundary Ask (`system.ask`):** Contrasts actor-to-actor correlation against non-actor callers at the system boundary, which spawn a short-lived temporary responder actor per request to bridge external callback execution with the asynchronous actor runtime.
 
 {{example:example/ask_benchmark.dart}}
+
+### Concurrent Task Coordination (`TaskCoordinator`)
+
+This example demonstrates how `TaskCoordinator` eliminates race conditions, stale responses, duplicate executions, and unbounded queue growth across asynchronous workflows without boilerplate message classes or manual boolean locks—backed by single-threaded actor mailbox serialization and strict internal state transitions:
+
+- **Switch Latest & Debounce (`TaskCoordinatorStrategy.switchLatest()`):** Models a live search workflow (`"da"` -> `"dart"` -> `"da"`) where rapid inputs reset a deterministic `Scheduler` debounce window, abort in-flight work via `AbortController`, and advance an internal generation counter so slow, out-of-order responses (`#1 "da"`) are discarded automatically without overwriting newer UI state.
+- **Async Mutex / Double-Submit Guard (`TaskCoordinatorStrategy.drop()`):** Prevents duplicate execution while an asynchronous operation is in flight—ignoring repeated taps (`onDropped`) until the active `Future` settles, regardless of how long the network call takes.
+- **Bounded Sequential Execution (`TaskCoordinatorStrategy.enqueue(...)`):** Buffers concurrent triggers in a bounded FIFO queue governed by an explicit `TaskOverflowPolicy` (`TaskOverflowPolicy.dropNew` in this walkthrough), executing accepted tasks strictly in order while discarding excess bursts (`step-4`) via `onDropped` once `bufferCapacity` is reached.
+
+{{example:example/task_coordinator.dart}}
 
 ### Session Lifecycle: Functional Behavior Style
 
@@ -180,8 +192,8 @@ Going one step further, the `Fsm` facade turns an actor into a standalone, react
 
 This example executes the same CPU-intensive prime-counting computation (`countPrimes`) inside a dedicated `Isolate` while keeping the main isolate's event loop responsive (`Heartbeat` ticks smoothly), contrasting the two isolation levels:
 
-- **Full Actor Bridge (`spawnInIsolate` + `request`):** Spawns a full `Behavior` inside the isolate. Because an actor inside the isolate cannot route messages directly to arbitrary `ActorRef` addresses belonging to the host `ActorSystem`, `extractReplyTo` and `replaceReplyTo` bind a per-request `ReceivePort` on the host to a local `bridgeRef` inside the isolate.
-- **Event-Driven Worker Facade (`spawnIsolateWorker` + `execute`):** Built directly on top of `spawnInIsolate`, this facade hides `ActorRef`, message envelopes, and `replyTo` wiring behind a reusable worker handle that delivers results or errors via `onDone` and `onError` callbacks.
+- **Full Actor Bridge (`spawnInIsolate` + `ask`):** Spawns a full `Behavior` inside the isolate using a `MessageEnvelope` protocol (`HeavyMathMsg` / `ComputePrimeCount`). Because a worker actor inside the isolate cannot route replies directly to `ActorRef` addresses belonging to the host `ActorSystem`, the isolate bridge uses `MessageEnvelopeUtils.rebindReplyTo` in place to bind a per-request reply bridge on the host to a local proxy `ActorRef` inside the isolate—avoiding message cloning while `msg.reply(ctx, count)` routes results transparently across the isolate boundary.
+- **Event-Driven Worker Facade (`spawnIsolateWorker`):** Built directly on top of `spawnInIsolate`, this facade hides `ActorRef`, message envelopes, and `replyTo` wiring behind a dedicated worker handle (`IsolateWorker`) that executes a pure function (`countPrimes`) with a configured timeout and delivers results or errors via `onDone` and `onError` callbacks.
 - **Immediate Handle & Startup Buffering:** `spawnInIsolate` immediately returns an `ActorRef` and `spawnIsolateWorker` immediately returns an `IsolateWorker` (no `await` required) while the backing `Isolate` boots in the background; any messages sent in the meantime are buffered and flushed once the isolate signals readiness.
 
 {{example:example/isolate_example.dart}}
@@ -190,9 +202,9 @@ This example executes the same CPU-intensive prime-counting computation (`countP
 
 This example demonstrates a stateful isolate actor (`createHeavyMathActor`) that maintains internal state across messages (a computation cache and request counter) and handles a polymorphic `sealed class` protocol with different response types (`int`, `String`) as well as fire-and-forget commands (`ClearCache`):
 
-- **Typed Isolate Protocol (`IsolateMessage<Msg>` + `castTo()`):** Implementing `IsolateMessage<Msg>` on the protocol lets `spawnInIsolate` automatically extract `replyTo` targets and rebind isolate bridge references via `copyWith(replyTo)` using `replyTo.castTo()`, keeping each request's `replyTo` strictly typed (`ActorRef<int>`, `ActorRef<String>`) with zero manual routing closures.
-- **Compile-Time Exhaustiveness:** Using a `sealed class` protocol ensures the Dart compiler verifies that every message subtype implements `IsolateMessage` and is handled inside the isolate actor's `switch` expression.
-- **Multiple Interaction Styles:** Demonstrates event-driven `system.request` callbacks, `Future`-based `system.askAsync` calls (serving cached results immediately without blocking the host event loop), and fire-and-forget `system.send` commands on the same isolate actor.
+- **Typed Isolate Protocol (`MessageEnvelope<Msg, Res>`):** Implementing `IMessageEnvelope` on the sealed root protocol and mixing in `MessageEnvelope<HeavyMathMsg, Res>` on each command lets `spawnInIsolate` bind and rebind reply targets in place via `MessageEnvelopeUtils.rebindReplyTo` without message cloning or manual `copyWith` boilerplate, while keeping each request's response type strictly typed (`int`, `String`, `void`) via `msg.reply(ctx, ...)`.
+- **Compile-Time Exhaustiveness:** Using a `sealed class` protocol ensures the Dart compiler verifies that every message subtype implements `IMessageEnvelope` and is handled inside the isolate actor's `switch` expression.
+- **Multiple Interaction Styles:** Demonstrates event-driven `system.ask` callbacks, `Future`-based `system.askAsync` calls (serving cached results immediately without blocking the host event loop), and fire-and-forget `system.send` commands (`MessagingContract.noReply`) on the same isolate actor.
 
 {{example:example/isolate_polymorphic_actor.dart}}
 
@@ -284,7 +296,7 @@ In a standard actor (`system.spawn`), an unhandled exception terminates the acto
 `spawnSupervised` solves this by wrapping a child actor behind a transparent supervisor proxy that preserves a **single, stable `ActorRef<Msg>`** across crashes and restarts:
 
 - **`RestartStrategy`:** Immediately respawns the crashed child while keeping the external `ActorRef` valid, optionally enforcing a sliding-window rate limit (`maxRestarts` within `withinTimeRange`) tracked on the deterministic `Scheduler.now` clock.
-- **`BackoffRestartStrategy`:** Delays restarts with exponential backoff and random jitter (`minBackoff`, `maxBackoff`, `randomFactor`), buffering incoming messages (including `ask` requests with their `replyTo` references) in a bounded `StashBuffer` and replaying them in FIFO order once the new child generation starts.
+- **`BackoffRestartStrategy`:** Delays restarts with exponential backoff and random jitter (`minBackoff`, `maxBackoff`, `randomFactor`), buffering incoming messages (including `ask` requests) in a bounded `StashBuffer` and replaying them in FIFO order once the new child generation starts.
 - **`StopStrategy` & `EscalateStrategy`:** Either terminates the supervisor permanently (`StopStrategy`) or rethrows the uncaught child exception so a parent supervisor can restart an entire subtree (`EscalateStrategy`).
 
 {{example:example/supervision.dart}}
@@ -307,7 +319,7 @@ When a single actor becomes a bottleneck—or when you want to partition state b
 
 `spawnEventSourced` (and `createEventSourcedBehavior`) enables actors to persist every state transition as an immutable sequence of domain events in an `EventJournal`. When paired with `spawnSupervised`, a crashed actor automatically recovers its exact state on restart by loading the latest `StateSnapshot` and replaying subsequent events:
 
-- **Declarative Command Effects (`Effect`):** Your `commandHandler` stays pure and returns `Effect.persist(event)`, `Effect.persistAll(events)`, `Effect.none()`, or `Effect.stop()` with optional `thenRun` side-effect callbacks (such as replying to `replyTo`).
+- **Declarative Command Effects (`Effect`):** Your `commandHandler` stays pure and returns `Effect.persist(event)`, `Effect.persistAll(events)`, `Effect.none()`, or `Effect.stop()` with optional `thenRun` side-effect callbacks (such as responding to the caller via `cmd.reply(ctx, ...)`).
 - **Automatic Snapshots & Fast Replay:** Configure `snapshotEvery` to checkpoint `StateSnapshot` records automatically, minimizing replay time on startup or after a crash.
 - **Built-In Causal Audit Trail:** Every `PersistedEnvelope` records its monotonic `Scheduler.now` timestamp alongside the triggering `ActorEvent` metadata (`causalEvent`), giving you end-to-end traceability out of the box.
 
