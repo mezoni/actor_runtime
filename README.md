@@ -16,7 +16,7 @@ Actor model library with typed behaviors and causal event tracking, inspired by 
     - [Concurrent Task Coordination (`TaskCoordinator`)](#concurrent-task-coordination-taskcoordinator)
     - [Session Lifecycle: Functional Behavior Style](#session-lifecycle-functional-behavior-style)
     - [Session Lifecycle: Declarative FSM (`FsmBehaviorLogic`)](#session-lifecycle-declarative-fsm-fsmbehaviorlogic)
-    - [Reactive State Machine Facade (`Fsm` + `Observable`)](#reactive-state-machine-facade-fsm--observable)
+    - [Reactive State \& Selectors (`spawnStateful` \& `selectState`)](#reactive-state--selectors-spawnstateful--selectstate)
     - [Offloading CPU-Bound Work to Isolates (`spawnInIsolate` vs `IsolateWorker`)](#offloading-cpu-bound-work-to-isolates-spawninisolate-vs-isolateworker)
     - [Polymorphic Stateful Isolate Actors (`IsolateMessage<Msg>` + `askAsync` / `request`)](#polymorphic-stateful-isolate-actors-isolatemessagemsg--askasync--request)
     - [Hard Cancellation \& Managed Lifecycle (`IsolateWorker` vs `compute()`)](#hard-cancellation--managed-lifecycle-isolateworker-vs-compute)
@@ -29,7 +29,6 @@ Actor model library with typed behaviors and causal event tracking, inspired by 
     - [Event Sourcing \& Persistence (`spawnEventSourced`)](#event-sourcing--persistence-spawneventsourced)
     - [Distributed Workflows \& Sagas (`runSaga` \& `startSaga`)](#distributed-workflows--sagas-runsaga--startsaga)
     - [Location-Transparent Remoting \& Pluggable Transports (`ActorNode`)](#location-transparent-remoting--pluggable-transports-actornode)
-    - [Reactive State \& Selectors (`spawnStateful` \& `selectState`)](#reactive-state--selectors-spawnstateful--selectstate)
 
 ## Installation
 
@@ -577,30 +576,30 @@ Output:
 Cycles: 5 x 1000 requests
 
 Cycle 1:
-  Ping-Pong:               39.10 ms (39099 ns/op)
-  ActorContext.ask:        22.87 ms (22871 ns/op)
-  system.ask (tempActor):  40.28 ms (40284 ns/op)
+  Ping-Pong:               39.85 ms (39850 ns/op)
+  ActorContext.ask:        35.71 ms (35708 ns/op)
+  system.ask (tempActor):  51.10 ms (51100 ns/op)
 Cycle 2:
-  Ping-Pong:               19.82 ms (19822 ns/op)
-  ActorContext.ask:        15.10 ms (15098 ns/op)
-  system.ask (tempActor):  31.55 ms (31555 ns/op)
+  Ping-Pong:               42.44 ms (42439 ns/op)
+  ActorContext.ask:        17.11 ms (17115 ns/op)
+  system.ask (tempActor):  37.30 ms (37303 ns/op)
 Cycle 3:
-  Ping-Pong:               18.26 ms (18263 ns/op)
-  ActorContext.ask:         9.48 ms ( 9478 ns/op)
-  system.ask (tempActor):  24.22 ms (24217 ns/op)
+  Ping-Pong:               21.65 ms (21651 ns/op)
+  ActorContext.ask:        13.93 ms (13931 ns/op)
+  system.ask (tempActor):  26.31 ms (26309 ns/op)
 Cycle 4:
-  Ping-Pong:               12.17 ms (12173 ns/op)
-  ActorContext.ask:         7.06 ms ( 7059 ns/op)
-  system.ask (tempActor):  15.47 ms (15472 ns/op)
+  Ping-Pong:               19.61 ms (19611 ns/op)
+  ActorContext.ask:         6.63 ms ( 6627 ns/op)
+  system.ask (tempActor):  13.18 ms (13182 ns/op)
 Cycle 5:
-  Ping-Pong:               16.10 ms (16103 ns/op)
-  ActorContext.ask:         5.79 ms ( 5792 ns/op)
-  system.ask (tempActor):  10.58 ms (10579 ns/op)
+  Ping-Pong:               18.53 ms (18534 ns/op)
+  ActorContext.ask:         6.03 ms ( 6025 ns/op)
+  system.ask (tempActor):  11.49 ms (11486 ns/op)
 
 --- Summary (Average over 5 cycles) ---
-Ping-Pong (send):             21.09 ms (21092 ns/op) (1.00x baseline)
-ActorContext.ask (in-cell):   12.06 ms (12059 ns/op) (0.57x vs ping-pong)
-system.ask (tempActor):       24.42 ms (24421 ns/op) (2.03x slower than ActorContext.ask)
+Ping-Pong (send):             28.42 ms (28417 ns/op) (1.00x baseline)
+ActorContext.ask (in-cell):   15.88 ms (15881 ns/op) (0.56x vs ping-pong)
+system.ask (tempActor):       27.88 ms (27876 ns/op) (1.76x slower than ActorContext.ask)
 ```
 
 ### Concurrent Task Coordination (`TaskCoordinator`)
@@ -1081,244 +1080,6 @@ import 'package:actor_runtime/extensions/abort_controller.dart';
 import 'package:actor_runtime/extensions/fsm.dart';
 import 'package:actor_runtime/extensions/fsm_behavior_logic.dart';
 
-/// Demonstrates authoring an actor with [FsmBehaviorLogic] materialized via
-/// [FsmBehaviorLogic.toBehavior] for state-scoped lifecycle hooks and `invoke`.
-Future<void> main() async {
-  final system = ActorSystem(onLog: print);
-  final fsm = Fsm.spawn<SessionMsg, SessionData, SessionState>(
-    system,
-    'session_sm',
-    SessionStateMachine.new,
-  );
-
-  final finished = Completer<void>();
-  var step = 0;
-
-  fsm.state.listen((state) {
-    print(
-      '[Client] State: $state | userId: ${fsm.data.userId} | error: ${fsm.data.error}',
-    );
-
-    switch (state) {
-      case SessionState.connected:
-        fsm.send(Disconnect());
-
-      case SessionState.disconnected:
-        step++;
-        if (step == 1) {
-          // Next step after disconnect: test SignUp timeout (600ms > 500ms)
-          _connectionTime = const Duration(milliseconds: 600);
-          fsm.send(SignUp('new_user_99', 'secret'));
-        } else {
-          if (!finished.isCompleted) {
-            finished.complete();
-          }
-        }
-
-      default:
-        break;
-    }
-  });
-
-  // Start outside the listener while the machine is idle in `disconnected`
-  _connectionTime = const Duration(milliseconds: 100);
-  fsm.send(SignIn('user_41', '123'));
-  fsm.send(SignIn('user_41', '123')); // Ignored (Behavior.unhandled)
-
-  await finished.future;
-  system.terminateAll();
-}
-
-Duration _connectionTime = Duration(milliseconds: 500);
-
-Future<String> _fetch(String url, AbortSignal signal, String data) {
-  final c = Completer<String>();
-  final t = Timer(_connectionTime, () {
-    if (!c.isCompleted) {
-      c.complete(data);
-    }
-  });
-
-  signal.listen((e) {
-    t.cancel();
-    if (!c.isCompleted) {
-      c.completeError(e);
-    }
-  });
-
-  return c.future;
-}
-
-final class Cancel extends SessionMsg {}
-
-final class Disconnect extends SessionMsg {}
-
-class SessionData {
-  String? _error;
-  String? _userId;
-
-  String? get error => _error;
-  String? get userId => _userId;
-}
-
-sealed class SessionMsg {}
-
-enum SessionState { connected, disconnected, signingIn, signingUp }
-
-final class SessionStateMachine
-    extends FsmBehaviorLogic<SessionMsg, SessionData, SessionState> {
-  final SessionData _data = SessionData();
-
-  SessionStateMachine(ActorContext<SessionMsg> ctx)
-      : super(context: ctx, initialState: SessionState.disconnected);
-
-  @override
-  SessionData get data => _data;
-
-  String get _currentOperation =>
-      state.value == SessionState.signingIn ? 'signing in' : 'signing up';
-
-  bool get _isAuthenticating =>
-      state.value == SessionState.signingIn ||
-      state.value == SessionState.signingUp;
-
-  @override
-  void onStop() {
-    context.system.log('[SessionFSM] FSM stopped.');
-  }
-
-  @override
-  Behavior<SessionMsg> process(SessionMsg message) {
-    switch (message) {
-      case SignIn():
-        if (state.value != SessionState.disconnected) {
-          return Behavior.unhandled();
-        }
-        _startAuth(
-          targetState: SessionState.signingIn,
-          endpoint: 'sign-in',
-          userName: message.name,
-        );
-
-      case SignUp():
-        if (state.value != SessionState.disconnected) {
-          return Behavior.unhandled();
-        }
-        _startAuth(
-          targetState: SessionState.signingUp,
-          endpoint: 'sign-up',
-          userName: message.name,
-        );
-
-      case Cancel():
-        if (!_isAuthenticating) {
-          return Behavior.unhandled();
-        }
-        _data._error = 'Canceled while $_currentOperation.';
-        switchState(SessionState.disconnected);
-
-      case Disconnect():
-        if (state.value != SessionState.connected) {
-          return Behavior.unhandled();
-        }
-        _data._userId = null;
-        _data._error = null;
-        switchState(SessionState.disconnected);
-
-      case _AuthSucceeded():
-        if (!_isAuthenticating) {
-          return Behavior.unhandled();
-        }
-        _data._userId = message.userId;
-        _data._error = null;
-        switchState(SessionState.connected);
-
-      case _AuthFailed():
-        if (!_isAuthenticating) {
-          return Behavior.unhandled();
-        }
-        _data._error = 'Error while $_currentOperation: ${message.reason}';
-        switchState(SessionState.disconnected);
-    }
-
-    return Behavior.same();
-  }
-
-  void _startAuth({
-    required SessionState targetState,
-    required String endpoint,
-    required String userName,
-  }) {
-    switchState(
-      targetState,
-      entry: () => _data._error = null,
-      action: () {
-        invoke(
-          (signal) => _fetch(endpoint, signal, userName),
-          timeout: const Duration(milliseconds: 500),
-          onDone: (userId) => sendToSelf(_AuthSucceeded(userId)),
-          onError: (error, _) => sendToSelf(_AuthFailed(error.toString())),
-          onTimeout: () => sendToSelf(_AuthFailed('Request timed out')),
-        );
-      },
-    );
-  }
-}
-
-final class SignIn extends SessionMsg {
-  final String name;
-  final String password;
-  SignIn(this.name, this.password);
-}
-
-final class SignUp extends SessionMsg {
-  final String name;
-  final String password;
-  SignUp(this.name, this.password);
-}
-
-final class _AuthFailed extends SessionMsg {
-  final String reason;
-  _AuthFailed(this.reason);
-}
-
-final class _AuthSucceeded extends SessionMsg {
-  final String userId;
-  _AuthSucceeded(this.userId);
-}
-```
-
-Output:
-
-```txt
-[Client] State: SessionState.signingIn | userId: null | error: null
-[Unhandled] SignIn was not handled by session_sm<NIL, 0> in its current state.
-[Client] State: SessionState.connected | userId: user_41 | error: null
-[Client] State: SessionState.disconnected | userId: null | error: null
-[Client] State: SessionState.signingUp | userId: null | error: null
-[Client] State: SessionState.disconnected | userId: null | error: Error while signing up: Request timed out
-[System] Actor session_sm<NIL, 0> terminated (ForcefullyStopped(manual)).
-[SessionFSM] FSM stopped.
-```
-
-### Reactive State Machine Facade (`Fsm` + `Observable`)
-
-Going one step further, the `Fsm` facade turns an actor into a standalone, reactive state machine (`Fsm.spawn`) ideal for UI layers and application controllers—no `replyTo` boilerplate or intermediate client actors required:
-
-- **High-Level `Fsm` Facade:** Instead of dealing with raw `ActorRef` addresses, callers interact with a dedicated `Fsm` handle exposing `fsm.send(...)`, `fsm.stop()`, and direct synchronous access to `fsm.state` and `fsm.data`.
-- **Reactive `Observable` Model:** Both the machine's current state (`fsm.state`) and fine-grained fields inside `SessionData` (`userId`, `commandCount`, `lastError`) are `Observable` values that notify UI listeners synchronously upon transitions.
-- **State-Bound Async Tasks (`invoke`):** Executes async work inside a state and maps its result (`onDone`) or failure (`onError`) to self-sent messages; if the state changes or the machine stops, `signal` is triggered and neither `onDone` nor `onError` will execute.
-
-[example/session_reactive_fsm.dart](https://github.com/mezoni/actor_runtime/blob/main/example/session_reactive_fsm.dart)
-
-```dart
-import 'dart:async';
-
-import 'package:actor_runtime/actors.dart';
-import 'package:actor_runtime/extensions/abort_controller.dart';
-import 'package:actor_runtime/extensions/fsm.dart';
-import 'package:actor_runtime/extensions/fsm_behavior_logic.dart';
-
 /// Demonstrates authoring an actor with [FsmBehaviorLogic] for state-scoped
 /// lifecycle hooks, `invoke`, cancellation, and timeouts.
 Future<void> main() async {
@@ -1545,12 +1306,116 @@ Output:
 [SessionFSM] FSM stopped.
 ```
 
+### Reactive State & Selectors (`spawnStateful` & `selectState`)
+
+`spawnStateful` brings Bloc / StateNotifier-style state management into the actor model without coupling your actor's core loop to Dart `Stream`s. An actor holds an immutable `State`, transitions synchronously on each incoming `Cmd`, and pushes updates only when state actually changes:
+
+- **Zero-Allocation Push Observers (`subscribeState` & `ActorObserver`):** Attach lightweight callbacks with optional initial snapshot replay (`replayCurrent: true`) and automatic change deduplication (`emitOnlyOnChange: true`).
+- **Fine-Grained Slice Selectors (`selectState` & `toSelectedStream`):** Subscribe to a derived slice of state (such as `state.name` or `state.unreadNotifications`) so observers and UI widgets rebuild only when their specific slice changes.
+- **Lazy Dart `Stream` Bridges (`toStateStream`):** Expose actor state or selected slices as standard lazy `Stream`s that subscribe on `listen` and unsubscribe cleanly on `cancel`.
+
+[example/stateful_actor.dart](https://github.com/mezoni/actor_runtime/blob/main/example/stateful_actor.dart)
+
+```dart
+import 'dart:async';
+
+import 'package:actor_runtime/actors.dart';
+import 'package:actor_runtime/extensions/stateful.dart';
+
+final class ProfileState {
+  final String name;
+  final int unreadNotifications;
+
+  const ProfileState({
+    required this.name,
+    required this.unreadNotifications,
+  });
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is ProfileState &&
+          name == other.name &&
+          unreadNotifications == other.unreadNotifications);
+
+  @override
+  int get hashCode => Object.hash(name, unreadNotifications);
+}
+
+sealed class ProfileCmd {}
+
+final class RenameUser extends ProfileCmd {
+  final String newName;
+  RenameUser(this.newName);
+}
+
+final class IncrementBadge extends ProfileCmd {}
+
+Future<void> main() async {
+  final system = ActorSystem();
+
+  final profileActor = system.spawnStateful<ProfileCmd, ProfileState>(
+    'UserProfile',
+    initialState: const ProfileState(name: 'Alice', unreadNotifications: 0),
+    onCommand: (ctx, state, cmd) {
+      return switch (cmd) {
+        RenameUser(:final newName) => ProfileState(
+            name: newName,
+            unreadNotifications: state.unreadNotifications,
+          ),
+        IncrementBadge() => ProfileState(
+            name: state.name,
+            unreadNotifications: state.unreadNotifications + 1,
+          ),
+      };
+    },
+  );
+
+  // Header widget cares ONLY about `name` — badge updates will NOT trigger it!
+  final headerSub = profileActor.selectState<ProfileState, String>(
+    system,
+    selector: (s) => s.name,
+    observer: ActorObserver(
+      onData: (name) => print('[Header UI] Rebuilt with name: $name'),
+    ),
+  );
+
+  // Badge widget cares ONLY about `unreadNotifications`
+  final badgeStreamSub = profileActor
+      .toSelectedStream<ProfileState, int>(
+        system,
+        selector: (s) => s.unreadNotifications,
+      )
+      .listen((count) => print('[Badge UI] Rebuilt with count: $count'));
+
+  system.send(profileActor, IncrementBadge()); // Triggers ONLY Badge UI
+  system.send(profileActor, IncrementBadge()); // Triggers ONLY Badge UI
+  system.send(profileActor, RenameUser('Bob')); // Triggers ONLY Header UI
+
+  await Future<void>.delayed(const Duration(milliseconds: 200));
+
+  headerSub.unsubscribe();
+  await badgeStreamSub.cancel();
+  system.terminateAll();
+}
+```
+
+Output:
+
+```txt
+[Header UI] Rebuilt with name: Alice
+[Badge UI] Rebuilt with count: 0
+[Badge UI] Rebuilt with count: 1
+[Badge UI] Rebuilt with count: 2
+[Header UI] Rebuilt with name: Bob
+```
+
 ### Offloading CPU-Bound Work to Isolates (`spawnInIsolate` vs `IsolateWorker`)
 
 This example executes the same CPU-intensive prime-counting computation (`countPrimes`) inside a dedicated `Isolate` while keeping the main isolate's event loop responsive (`Heartbeat` ticks smoothly), contrasting the two isolation levels:
 
 - **Full Actor Bridge (`spawnInIsolate` + `ask`):** Spawns a full `Behavior` inside the isolate using a `MessageEnvelope` protocol (`HeavyMathMsg` / `ComputePrimeCount`). Because a worker actor inside the isolate cannot route replies directly to `ActorRef` addresses belonging to the host `ActorSystem`, the isolate bridge uses `MessageEnvelopeUtils.rebindReplyTo` in place to bind a per-request reply bridge on the host to a local proxy `ActorRef` inside the isolate—avoiding message cloning while `msg.reply(ctx, count)` routes results transparently across the isolate boundary.
-- **Event-Driven Worker Facade (`spawnIsolateWorker`):** Built directly on top of `spawnInIsolate`, this facade hides `ActorRef`, message envelopes, and `replyTo` wiring behind a dedicated worker handle (`IsolateWorker`) that executes a pure function (`countPrimes`) with a configured timeout and delivers results or errors via `onDone` and `onError` callbacks.
+- **Event-Driven Worker Facade (`spawnIsolateWorker`):** Built directly on top of `spawnInIsolate`, this facade hides `ActorRef` addresses and custom `MessageEnvelope` protocols behind a dedicated worker handle (`IsolateWorker`) that executes a pure function (`countPrimes`) with a configured timeout and delivers results or errors via `onDone` and `onError` callbacks.
 - **Immediate Handle & Startup Buffering:** `spawnInIsolate` immediately returns an `ActorRef` and `spawnIsolateWorker` immediately returns an `IsolateWorker` (no `await` required) while the backing `Isolate` boots in the background; any messages sent in the meantime are buffered and flushed once the isolate signals readiness.
 
 [example/isolate_example.dart](https://github.com/mezoni/actor_runtime/blob/main/example/isolate_example.dart)
@@ -1682,13 +1547,66 @@ Output:
 
 ```txt
 --- Full Actor Bridge (spawnInIsolate + ask) ---
+[Main Thread] Heartbeat #1 (UI responsive)
+[Main Thread] Heartbeat #2 (UI responsive)
+[Main Thread] Heartbeat #3 (UI responsive)
+[Main Thread] Heartbeat #4 (UI responsive)
+[Main Thread] Heartbeat #5 (UI responsive)
+[Main Thread] Heartbeat #6 (UI responsive)
+[Main Thread] Heartbeat #7 (UI responsive)
+[Main Thread] Heartbeat #8 (UI responsive)
+[Main Thread] Heartbeat #9 (UI responsive)
+[Main Thread] Heartbeat #10 (UI responsive)
+[Main Thread] Heartbeat #11 (UI responsive)
+[Main Thread] Heartbeat #12 (UI responsive)
+[Main Thread] Heartbeat #13 (UI responsive)
+[Main Thread] Heartbeat #14 (UI responsive)
+[Main Thread] Heartbeat #15 (UI responsive)
+[Main Thread] Heartbeat #16 (UI responsive)
+[Main Thread] Heartbeat #17 (UI responsive)
+[Main Thread] Heartbeat #18 (UI responsive)
+[Main Thread] Heartbeat #19 (UI responsive)
+[Main Thread] Heartbeat #20 (UI responsive)
+[Main Thread] Heartbeat #21 (UI responsive)
+[Main Thread] Heartbeat #22 (UI responsive)
+[Main Thread] Heartbeat #23 (UI responsive)
+[Main Thread] Heartbeat #24 (UI responsive)
+[Main Thread] Heartbeat #25 (UI responsive)
 [Main Thread] Heartbeat #26 (UI responsive)
+[Main Thread] Heartbeat #27 (UI responsive)
+[Main Thread] Heartbeat #28 (UI responsive)
 [Main Thread] Actor result: 216816 primes found.
   [System] Actor AskTemp_MathIsolateActor<NIL, 1> terminated (StoppedGracefully).
   [System] Actor MathIsolateActor<NIL, 0> terminated (ForcefullyStopped(manual)).
 
 --- IsolateWorker Facade (spawnIsolateWorker + execute) ---
+[Main Thread] Heartbeat #1 (UI responsive)
+[Main Thread] Heartbeat #2 (UI responsive)
+[Main Thread] Heartbeat #3 (UI responsive)
+[Main Thread] Heartbeat #4 (UI responsive)
+[Main Thread] Heartbeat #5 (UI responsive)
+[Main Thread] Heartbeat #6 (UI responsive)
+[Main Thread] Heartbeat #7 (UI responsive)
+[Main Thread] Heartbeat #8 (UI responsive)
+[Main Thread] Heartbeat #9 (UI responsive)
+[Main Thread] Heartbeat #10 (UI responsive)
+[Main Thread] Heartbeat #11 (UI responsive)
+[Main Thread] Heartbeat #12 (UI responsive)
+[Main Thread] Heartbeat #13 (UI responsive)
+[Main Thread] Heartbeat #14 (UI responsive)
+[Main Thread] Heartbeat #15 (UI responsive)
+[Main Thread] Heartbeat #16 (UI responsive)
+[Main Thread] Heartbeat #17 (UI responsive)
+[Main Thread] Heartbeat #18 (UI responsive)
+[Main Thread] Heartbeat #19 (UI responsive)
+[Main Thread] Heartbeat #20 (UI responsive)
+[Main Thread] Heartbeat #21 (UI responsive)
+[Main Thread] Heartbeat #22 (UI responsive)
+[Main Thread] Heartbeat #23 (UI responsive)
+[Main Thread] Heartbeat #24 (UI responsive)
 [Main Thread] Heartbeat #25 (UI responsive)
+[Main Thread] Heartbeat #26 (UI responsive)
+[Main Thread] Heartbeat #27 (UI responsive)
 [Main Thread] Worker result: 216816 primes found.
   [System] Actor AskTemp_MathIsolateWorker<NIL, 3> terminated (StoppedGracefully).
   [System] Actor MathIsolateWorker<NIL, 2> terminated (ForcefullyStopped(manual)).
@@ -1777,11 +1695,10 @@ Future<void> main() async {
 }
 
 /// Stateful actor running on a dedicated isolate.
-Behavior<HeavyMathMsg> createHeavyMathActor(
-  ActorContext<HeavyMathMsg> ctx, {
-  Map<int, int> cache = const <int, int>{},
-  int requestCount = 0,
-}) {
+Behavior<HeavyMathMsg> createHeavyMathActor(ActorContext<HeavyMathMsg> ctx) {
+  final cache = <int, int>{};
+  var requestCount = 0;
+
   bool isPrime(int n) {
     if (n < 2) {
       return false;
@@ -1799,15 +1716,11 @@ Behavior<HeavyMathMsg> createHeavyMathActor(
   return Behavior<HeavyMathMsg>((msg) {
     switch (msg) {
       case ComputePrimeCount(:final maxNumber):
-        final nextRequests = requestCount + 1;
+        requestCount++;
         final cached = cache[maxNumber];
         if (cached != null) {
           msg.reply(ctx, cached);
-          return createHeavyMathActor(
-            ctx,
-            cache: cache,
-            requestCount: nextRequests,
-          );
+          return Behavior.same();
         }
 
         var count = 0;
@@ -1815,12 +1728,9 @@ Behavior<HeavyMathMsg> createHeavyMathActor(
           if (isPrime(i)) count++;
         }
 
+        cache[maxNumber] = count;
         msg.reply(ctx, count);
-        return createHeavyMathActor(
-          ctx,
-          cache: <int, int>{...cache, maxNumber: count},
-          requestCount: nextRequests,
-        );
+        return Behavior.same();
 
       case GetCacheSummary():
         final summary =
@@ -1829,12 +1739,10 @@ Behavior<HeavyMathMsg> createHeavyMathActor(
         return Behavior.same();
 
       case ClearCache():
+        cache.clear();
+        requestCount = 0;
         ctx.system.log('[MathIsolateActor] Cache cleared.');
-        return createHeavyMathActor(
-          ctx,
-          cache: const <int, int>{},
-          requestCount: 0,
-        );
+        return Behavior.same();
     }
   });
 }
@@ -1862,6 +1770,7 @@ Output:
 
 ```txt
 [Main] 1. Sending ComputePrimeCount via system.ask...
+[Main UI Thread] Heartbeat #1 (UI responsive)
 [Main UI Thread] Heartbeat #13 (UI responsive)
 [Main]    -> Computed primes: 216816
   [System] Actor AskTemp_MathIsolateActor<NIL, 1> terminated (StoppedGracefully).
@@ -1988,12 +1897,12 @@ Output:
 --- 1. Isolate.run() / compute() (Unstoppable) ---
 [Isolate] step 1/5
 [Isolate] step 2/5
+[Main Thread] Triggering abort at 1005ms...
+[Main Thread] Aborted (AbortException) at 1008ms -> cannot stop Isolate.run()
 [Isolate] step 3/5
 [Isolate] step 4/5
 [Isolate] step 5/5
 [Isolate] Done
-[Main Thread] Triggering abort at 2027ms...
-[Main Thread] Aborted (AbortException) at 2030ms -> cannot stop Isolate.run()
 [Main Thread] Result: Completed 5 steps
 
 --------------------------------------------------
@@ -2001,9 +1910,8 @@ Output:
 --- 2. IsolateWorker (Hard Stop via AbortSignal) ---
 [Isolate] step 1/5
 [Isolate] step 2/5
-[Isolate] step 3/5
-[Main Thread] Triggering abort at 1276ms...
-[Main Thread] Aborted (AbortException) at 1278ms -> stopping worker
+[Main Thread] Triggering abort at 1003ms...
+[Main Thread] Aborted (AbortException) at 1004ms -> stopping worker
   [System] Actor SteppedIsolateWorker<NIL, 0> terminated (ForcefullyStopped(manual)).
 [Main Thread] Worker failed: Bad state: Target actor SteppedIsolateWorker<NIL, 0> terminated before replying (ForcefullyStopped(manual))
   [System] Actor AskTemp_SteppedIsolateWorker<NIL, 1> terminated (StoppedGracefully).
@@ -2483,7 +2391,7 @@ Call failed: Bad state: Payment gateway 503 (attempt #1)
 [System] Actor AskTemp_PaymentGatewayBreaker<NIL, 2> terminated (StoppedGracefully).
 Call failed: Bad state: Payment gateway 503 (attempt #2)
 [System] Actor AskTemp_PaymentGatewayBreaker<NIL, 3> terminated (StoppedGracefully).
-Fast-failed: CircuitBreakerOpenException(PaymentGatewayBreaker is OPEN; retry after 0:00:00.297477)
+Fast-failed: CircuitBreakerOpenException(PaymentGatewayBreaker is OPEN; retry after 0:00:00.297481)
 [CircuitBreaker] PaymentGatewayBreaker<NIL, 0>: open -> halfOpen
 [StateChange] open -> halfOpen
 [CircuitBreaker] PaymentGatewayBreaker<NIL, 0>: halfOpen -> closed
@@ -2558,14 +2466,14 @@ Output:
 
 ```txt
 --- Wave 1: Burst of 5 ---
-[+ 27 ms] Dispatched: Wave 1 - Push #1
-[+ 31 ms] Dispatched: Wave 1 - Push #2
-[+192 ms] Dispatched: Wave 1 - Push #3
-[+192 ms] Dispatched: Wave 1 - Push #4
-[+294 ms] Dispatched: Wave 1 - Push #5
+[+ 21 ms] Dispatched: Wave 1 - Push #1
+[+ 22 ms] Dispatched: Wave 1 - Push #2
+[+170 ms] Dispatched: Wave 1 - Push #3
+[+170 ms] Dispatched: Wave 1 - Push #4
+[+271 ms] Dispatched: Wave 1 - Push #5
 
 --- Wave 2: After idle pause ---
-[+373 ms] Dispatched: Wave 2 - Push #1
+[+372 ms] Dispatched: Wave 2 - Push #1
 [+474 ms] Dispatched: Wave 2 - Push #2
 [+474 ms] Dispatched: Wave 2 - Push #3
   [System] Actor NotificationGateway<NIL, 0> terminated (ForcefullyStopped(manual)).
@@ -2672,7 +2580,7 @@ Output:
 [DbWorker #2] Booted (healthy=true)
   [System] Actor AskTemp_DbConnection<NIL, 3> terminated (StoppedGracefully).
 [Client] Received: Profile(user_2) from worker #2
-  [System] Actor DbConnection-2<evt#5, 0> terminated (ForcefullyStopped(parentStopped)).
+  [System] Actor DbConnection-2<evt#4, 0> terminated (ForcefullyStopped(parentStopped)).
   [System] Actor DbConnection<NIL, 0> terminated (ForcefullyStopped(manual)).
 ```
 
@@ -3267,119 +3175,15 @@ Remote request timed out: TimeoutException: Actor remote(greeter@inmem://greeter
 [Client] [DeadLetter] _LocalReplyTerminated for RemoteReplyBridge#_reply_2<NIL, 5> dropped (reason: actor stopped).
 [Server] [System] Actor InboundReplyBridge#_reply_1<NIL, 2> terminated (StoppedGracefully).
 [Client] [System] Actor RemoteReplyBridge#_reply_1<NIL, 3> terminated (StoppedGracefully).
-[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:41555)<NIL, 2> terminated (StoppedGracefully).
-Remote reply: Hello, Alice! (from 127.0.0.1:41555)
-[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:41555)<NIL, 4> terminated (ForcefullyStopped(idleTimeout)).
-Remote request timed out: TimeoutException: Actor remote(greeter@ws://127.0.0.1:41555)<NIL, 1> did not respond within 0:00:00.200000
-[Client] [System] Actor remote(greeter@ws://127.0.0.1:41555)<NIL, 1> terminated (ForcefullyStopped(manual)).
+[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:45633)<NIL, 2> terminated (StoppedGracefully).
+Remote reply: Hello, Alice! (from 127.0.0.1:45633)
+[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:45633)<NIL, 4> terminated (ForcefullyStopped(idleTimeout)).
+Remote request timed out: TimeoutException: Actor remote(greeter@ws://127.0.0.1:45633)<NIL, 1> did not respond within 0:00:00.200000
+[Client] [System] Actor remote(greeter@ws://127.0.0.1:45633)<NIL, 1> terminated (ForcefullyStopped(manual)).
 [Client] [System] Actor RemoteReplyBridge#_reply_2<NIL, 5> terminated (ForcefullyStopped(manual)).
 [Client] [System] Actor ActorNodeCoordinator<NIL, 0> terminated (ForcefullyStopped(manual)).
 [Server] [System] Actor InboundReplyBridge#_reply_2<NIL, 3> terminated (ForcefullyStopped(manual)).
 [Server] [System] Actor ActorNodeCoordinator<NIL, 0> terminated (ForcefullyStopped(manual)).
 [Client] [DeadLetter] _LocalReplyTerminated for RemoteReplyBridge#_reply_2<NIL, 5> dropped (reason: actor stopped).
 [Server] [System] Actor Greeter<NIL, 1> terminated (ForcefullyStopped(manual)).
-```
-
-### Reactive State & Selectors (`spawnStateful` & `selectState`)
-
-`spawnStateful` brings Bloc / StateNotifier-style state management into the actor model without coupling your actor's core loop to Dart `Stream`s. An actor holds an immutable `State`, transitions synchronously on each incoming `Cmd`, and pushes updates only when state actually changes:
-
-- **Zero-Allocation Push Observers (`subscribeState` & `ActorObserver`):** Attach lightweight callbacks with optional initial snapshot replay (`replayCurrent: true`) and automatic change deduplication (`emitOnlyOnChange: true`).
-- **Fine-Grained Slice Selectors (`selectState` & `toSelectedStream`):** Subscribe to a derived slice of state (such as `state.name` or `state.unreadNotifications`) so observers and UI widgets rebuild only when their specific slice changes.
-- **Lazy Dart `Stream` Bridges (`toStateStream`):** Expose actor state or selected slices as standard lazy `Stream`s that subscribe on `listen` and unsubscribe cleanly on `cancel`.
-
-[example/stateful_actor.dart](https://github.com/mezoni/actor_runtime/blob/main/example/stateful_actor.dart)
-
-```dart
-import 'dart:async';
-
-import 'package:actor_runtime/actors.dart';
-import 'package:actor_runtime/extensions/stateful.dart';
-
-final class ProfileState {
-  final String name;
-  final int unreadNotifications;
-
-  const ProfileState({
-    required this.name,
-    required this.unreadNotifications,
-  });
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      (other is ProfileState &&
-          name == other.name &&
-          unreadNotifications == other.unreadNotifications);
-
-  @override
-  int get hashCode => Object.hash(name, unreadNotifications);
-}
-
-sealed class ProfileCmd {}
-
-final class RenameUser extends ProfileCmd {
-  final String newName;
-  RenameUser(this.newName);
-}
-
-final class IncrementBadge extends ProfileCmd {}
-
-Future<void> main() async {
-  final system = ActorSystem();
-
-  final profileActor = system.spawnStateful<ProfileCmd, ProfileState>(
-    'UserProfile',
-    initialState: const ProfileState(name: 'Alice', unreadNotifications: 0),
-    onCommand: (ctx, state, cmd) {
-      return switch (cmd) {
-        RenameUser(:final newName) => ProfileState(
-            name: newName,
-            unreadNotifications: state.unreadNotifications,
-          ),
-        IncrementBadge() => ProfileState(
-            name: state.name,
-            unreadNotifications: state.unreadNotifications + 1,
-          ),
-      };
-    },
-  );
-
-  // Header widget cares ONLY about `name` — badge updates will NOT trigger it!
-  final headerSub = profileActor.selectState<ProfileState, String>(
-    system,
-    selector: (s) => s.name,
-    observer: ActorObserver(
-      onData: (name) => print('[Header UI] Rebuilt with name: $name'),
-    ),
-  );
-
-  // Badge widget cares ONLY about `unreadNotifications`
-  final badgeStreamSub = profileActor
-      .toSelectedStream<ProfileState, int>(
-        system,
-        selector: (s) => s.unreadNotifications,
-      )
-      .listen((count) => print('[Badge UI] Rebuilt with count: $count'));
-
-  system.send(profileActor, IncrementBadge()); // Triggers ONLY Badge UI
-  system.send(profileActor, IncrementBadge()); // Triggers ONLY Badge UI
-  system.send(profileActor, RenameUser('Bob')); // Triggers ONLY Header UI
-
-  await Future<void>.delayed(const Duration(milliseconds: 200));
-
-  headerSub.unsubscribe();
-  await badgeStreamSub.cancel();
-  system.terminateAll();
-}
-```
-
-Output:
-
-```txt
-[Header UI] Rebuilt with name: Alice
-[Badge UI] Rebuilt with count: 0
-[Badge UI] Rebuilt with count: 1
-[Badge UI] Rebuilt with count: 2
-[Header UI] Rebuilt with name: Bob
 ```

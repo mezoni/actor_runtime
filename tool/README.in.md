@@ -16,7 +16,7 @@ Actor model library with typed behaviors and causal event tracking, inspired by 
     - [Concurrent Task Coordination (`TaskCoordinator`)](#concurrent-task-coordination-taskcoordinator)
     - [Session Lifecycle: Functional Behavior Style](#session-lifecycle-functional-behavior-style)
     - [Session Lifecycle: Declarative FSM (`FsmBehaviorLogic`)](#session-lifecycle-declarative-fsm-fsmbehaviorlogic)
-    - [Reactive State Machine Facade (`Fsm` + `Observable`)](#reactive-state-machine-facade-fsm--observable)
+    - [Reactive State \& Selectors (`spawnStateful` \& `selectState`)](#reactive-state--selectors-spawnstateful--selectstate)
     - [Offloading CPU-Bound Work to Isolates (`spawnInIsolate` vs `IsolateWorker`)](#offloading-cpu-bound-work-to-isolates-spawninisolate-vs-isolateworker)
     - [Polymorphic Stateful Isolate Actors (`IsolateMessage<Msg>` + `askAsync` / `request`)](#polymorphic-stateful-isolate-actors-isolatemessagemsg--askasync--request)
     - [Hard Cancellation \& Managed Lifecycle (`IsolateWorker` vs `compute()`)](#hard-cancellation--managed-lifecycle-isolateworker-vs-compute)
@@ -29,7 +29,6 @@ Actor model library with typed behaviors and causal event tracking, inspired by 
     - [Event Sourcing \& Persistence (`spawnEventSourced`)](#event-sourcing--persistence-spawneventsourced)
     - [Distributed Workflows \& Sagas (`runSaga` \& `startSaga`)](#distributed-workflows--sagas-runsaga--startsaga)
     - [Location-Transparent Remoting \& Pluggable Transports (`ActorNode`)](#location-transparent-remoting--pluggable-transports-actornode)
-    - [Reactive State \& Selectors (`spawnStateful` \& `selectState`)](#reactive-state--selectors-spawnstateful--selectstate)
 
 ## Installation
 
@@ -178,22 +177,22 @@ This example implements the exact same session workflow using `FsmBehaviorLogic`
 
 {{example:example/session_fsm.dart}}
 
-### Reactive State Machine Facade (`Fsm` + `Observable`)
+### Reactive State & Selectors (`spawnStateful` & `selectState`)
 
-Going one step further, the `Fsm` facade turns an actor into a standalone, reactive state machine (`Fsm.spawn`) ideal for UI layers and application controllers—no `replyTo` boilerplate or intermediate client actors required:
+`spawnStateful` brings Bloc / StateNotifier-style state management into the actor model without coupling your actor's core loop to Dart `Stream`s. An actor holds an immutable `State`, transitions synchronously on each incoming `Cmd`, and pushes updates only when state actually changes:
 
-- **High-Level `Fsm` Facade:** Instead of dealing with raw `ActorRef` addresses, callers interact with a dedicated `Fsm` handle exposing `fsm.send(...)`, `fsm.stop()`, and direct synchronous access to `fsm.state` and `fsm.data`.
-- **Reactive `Observable` Model:** Both the machine's current state (`fsm.state`) and fine-grained fields inside `SessionData` (`userId`, `commandCount`, `lastError`) are `Observable` values that notify UI listeners synchronously upon transitions.
-- **State-Bound Async Tasks (`invoke`):** Executes async work inside a state and maps its result (`onDone`) or failure (`onError`) to self-sent messages; if the state changes or the machine stops, `signal` is triggered and neither `onDone` nor `onError` will execute.
+- **Zero-Allocation Push Observers (`subscribeState` & `ActorObserver`):** Attach lightweight callbacks with optional initial snapshot replay (`replayCurrent: true`) and automatic change deduplication (`emitOnlyOnChange: true`).
+- **Fine-Grained Slice Selectors (`selectState` & `toSelectedStream`):** Subscribe to a derived slice of state (such as `state.name` or `state.unreadNotifications`) so observers and UI widgets rebuild only when their specific slice changes.
+- **Lazy Dart `Stream` Bridges (`toStateStream`):** Expose actor state or selected slices as standard lazy `Stream`s that subscribe on `listen` and unsubscribe cleanly on `cancel`.
 
-{{example:example/session_reactive_fsm.dart}}
+{{example:example/stateful_actor.dart}}
 
 ### Offloading CPU-Bound Work to Isolates (`spawnInIsolate` vs `IsolateWorker`)
 
 This example executes the same CPU-intensive prime-counting computation (`countPrimes`) inside a dedicated `Isolate` while keeping the main isolate's event loop responsive (`Heartbeat` ticks smoothly), contrasting the two isolation levels:
 
 - **Full Actor Bridge (`spawnInIsolate` + `ask`):** Spawns a full `Behavior` inside the isolate using a `MessageEnvelope` protocol (`HeavyMathMsg` / `ComputePrimeCount`). Because a worker actor inside the isolate cannot route replies directly to `ActorRef` addresses belonging to the host `ActorSystem`, the isolate bridge uses `MessageEnvelopeUtils.rebindReplyTo` in place to bind a per-request reply bridge on the host to a local proxy `ActorRef` inside the isolate—avoiding message cloning while `msg.reply(ctx, count)` routes results transparently across the isolate boundary.
-- **Event-Driven Worker Facade (`spawnIsolateWorker`):** Built directly on top of `spawnInIsolate`, this facade hides `ActorRef`, message envelopes, and `replyTo` wiring behind a dedicated worker handle (`IsolateWorker`) that executes a pure function (`countPrimes`) with a configured timeout and delivers results or errors via `onDone` and `onError` callbacks.
+- **Event-Driven Worker Facade (`spawnIsolateWorker`):** Built directly on top of `spawnInIsolate`, this facade hides `ActorRef` addresses and custom `MessageEnvelope` protocols behind a dedicated worker handle (`IsolateWorker`) that executes a pure function (`countPrimes`) with a configured timeout and delivers results or errors via `onDone` and `onError` callbacks.
 - **Immediate Handle & Startup Buffering:** `spawnInIsolate` immediately returns an `ActorRef` and `spawnIsolateWorker` immediately returns an `IsolateWorker` (no `await` required) while the backing `Isolate` boots in the background; any messages sent in the meantime are buffered and flushed once the isolate signals readiness.
 
 {{example:example/isolate_example.dart}}
@@ -348,13 +347,3 @@ When a business workflow spans multiple actors or external services (such as res
 - **Type-Safe JSON Serialization (`JsonCodecRegistry`):** Register `TypeSerializer` adapters once to encode and decode domain messages and replies across nodes (shared with `JsonFileEventJournal` for persistent event logs).
 
 {{example:example/remote.dart}}
-
-### Reactive State & Selectors (`spawnStateful` & `selectState`)
-
-`spawnStateful` brings Bloc / StateNotifier-style state management into the actor model without coupling your actor's core loop to Dart `Stream`s. An actor holds an immutable `State`, transitions synchronously on each incoming `Cmd`, and pushes updates only when state actually changes:
-
-- **Zero-Allocation Push Observers (`subscribeState` & `ActorObserver`):** Attach lightweight callbacks with optional initial snapshot replay (`replayCurrent: true`) and automatic change deduplication (`emitOnlyOnChange: true`).
-- **Fine-Grained Slice Selectors (`selectState` & `toSelectedStream`):** Subscribe to a derived slice of state (such as `state.name` or `state.unreadNotifications`) so observers and UI widgets rebuild only when their specific slice changes.
-- **Lazy Dart `Stream` Bridges (`toStateStream`):** Expose actor state or selected slices as standard lazy `Stream`s that subscribe on `listen` and unsubscribe cleanly on `cancel`.
-
-{{example:example/stateful_actor.dart}}

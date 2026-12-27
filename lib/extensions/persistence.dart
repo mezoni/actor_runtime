@@ -3,7 +3,7 @@ import '../actors.dart';
 /// Creates an Event-Sourced [Behavior] backed by [journal] for a persistent
 /// entity identified by [persistenceId].
 ///
-/// Before processing any commands of type [C], the behavior performs state
+/// Before processing any commands of type [Cmd], the behavior performs state
 /// recovery synchronously inside [ctx]:
 /// 1. Loads the latest [StateSnapshot] for [persistenceId] from [journal],
 ///    falling back to [emptyState] at sequence number `0` if none exists.
@@ -11,25 +11,25 @@ import '../actors.dart';
 ///    sequentially into the state via [eventHandler].
 /// 3. Invokes [onRecoveryCompleted] (if provided) with the reconstructed state.
 ///
-/// For each subsequent command [C], [commandHandler] evaluates the current
+/// For each subsequent command [Cmd], [commandHandler] evaluates the current
 /// state and returns an [Effect] describing the resulting transition:
-/// - Appends any emitted events [E] to [journal] with monotonically
+/// - Appends any emitted events [Event] to [journal] with monotonically
 ///   increasing sequence numbers before applying them to state via
 ///   [eventHandler].
 /// - Automatically persists a new [StateSnapshot] whenever [snapshotEvery]
 ///   events have been processed since the last snapshot (if configured).
 /// - Executes any post-persist side effects attached to the [Effect] once
 ///   persistence succeeds.
-/// - Invokes [onStop] (if provided) when the actor terminates.
-Behavior<C> createEventSourcedBehavior<C, E, S>(
-  ActorContext<C> ctx, {
+/// - Invokes [onStop] (if provided) when the actor terminates
+Behavior<Cmd> createEventSourcedBehavior<Cmd, Event, State>(
+  ActorContext<Cmd> ctx, {
   required String persistenceId,
   required EventJournal journal,
-  required S emptyState,
-  required CommandHandler<C, E, S> commandHandler,
-  required EventHandler<S, E> eventHandler,
+  required State emptyState,
+  required CommandHandler<Cmd, Event, State> commandHandler,
+  required EventHandler<State, Event> eventHandler,
   int? snapshotEvery,
-  void Function(S recoveredState)? onRecoveryCompleted,
+  void Function(State recoveredState)? onRecoveryCompleted,
   void Function()? onStop,
 }) {
   if (persistenceId.trim().isEmpty) {
@@ -48,7 +48,7 @@ Behavior<C> createEventSourcedBehavior<C, E, S>(
     );
   }
 
-  final machine = _EventSourcedMachine<C, E, S>(
+  final machine = _EventSourcedMachine<Cmd, Event, State>(
     ctx,
     persistenceId: persistenceId,
     journal: journal,
@@ -59,7 +59,7 @@ Behavior<C> createEventSourcedBehavior<C, E, S>(
   );
 
   machine.recover(onRecoveryCompleted);
-  return Behavior<C>(
+  return Behavior<Cmd>(
     machine.handleCommand,
     onStop: onStop,
   );
@@ -72,10 +72,10 @@ Behavior<C> createEventSourcedBehavior<C, E, S>(
 /// Receives the actor's [ctx] so commands can inspect actor metadata, send
 /// replies, or schedule messages, while keeping state mutations strictly
 /// confined to persisted events folded by [EventHandler].
-typedef CommandHandler<C, E, S> = Effect<E, S> Function(
-  ActorContext<C> ctx,
-  S state,
-  C command,
+typedef CommandHandler<Cmd, Event, State> = Effect<Event, State> Function(
+  ActorContext<Cmd> ctx,
+  State state,
+  Cmd command,
 );
 
 /// Pure, deterministic domain reducer that folds a single persisted [event]
@@ -84,7 +84,7 @@ typedef CommandHandler<C, E, S> = Effect<E, S> Function(
 /// Must be free of side effects (no I/O, timers, or message sending), as it
 /// is invoked both during live command processing and during state recovery
 /// replay from an [EventJournal].
-typedef EventHandler<S, E> = S Function(S state, E event);
+typedef EventHandler<State, Event> = State Function(State state, Event event);
 
 /// Declarative effect returned by an event-sourced [CommandHandler] describing
 /// how a command modifies persisted history, actor state, and lifecycle.
@@ -93,7 +93,7 @@ typedef EventHandler<S, E> = S Function(S state, E event);
 /// express state transitions declaratively while guaranteeing that events are
 /// durably written to the [EventJournal] before state updates or post-persist
 /// side effects ([thenRun]) execute.
-sealed class Effect<E, S> {
+sealed class Effect<Event, State> {
   /// Base constructor for [Effect] subtypes.
   const Effect();
 
@@ -111,31 +111,33 @@ sealed class Effect<E, S> {
   /// Appends a single [event] to the [EventJournal], folds it into state via
   /// [EventHandler], and optionally executes [thenRun] with the resulting
   /// `newState` once persistence succeeds.
-  static Effect<E, S> persist<E, S>(
-    E event, {
-    void Function(S newState)? thenRun,
+  static Effect<Event, State> persist<Event, State>(
+    Event event, {
+    void Function(State newState)? thenRun,
   }) {
-    return _PersistEffect<E, S>([event], thenRun: thenRun, stopAfter: false);
+    return _PersistEffect<Event, State>([event],
+        thenRun: thenRun, stopAfter: false);
   }
 
   /// Atomically appends multiple [events] in order to the [EventJournal],
   /// folds each event sequentially into state via [EventHandler], and
   /// optionally executes [thenRun] with the final `newState` once persistence
   /// succeeds.
-  static Effect<E, S> persistAll<E, S>(
-    List<E> events, {
-    void Function(S newState)? thenRun,
+  static Effect<Event, State> persistAll<Event, State>(
+    List<Event> events, {
+    void Function(State newState)? thenRun,
   }) {
-    return _PersistEffect<E, S>(events, thenRun: thenRun, stopAfter: false);
+    return _PersistEffect<Event, State>(events,
+        thenRun: thenRun, stopAfter: false);
   }
 
   /// Stops the actor gracefully without appending any new events to the
   /// journal, optionally executing [thenRun] with `currentState` right before
   /// termination.
-  static Effect<E, S> stop<E, S>({
-    void Function(S currentState)? thenRun,
+  static Effect<Event, State> stop<Event, State>({
+    void Function(State currentState)? thenRun,
   }) {
-    return _NoneEffect<E, S>(thenRun: thenRun, stopAfter: true);
+    return _NoneEffect<Event, State>(thenRun: thenRun, stopAfter: true);
   }
 }
 
@@ -150,28 +152,29 @@ abstract interface class EventJournal {
   ///
   /// Each [PersistedEnvelope] carries a monotonically increasing
   /// `sequenceNr` used to preserve strict causal ordering during recovery.
-  void appendAll<E>(String persistenceId, List<PersistedEnvelope<E>> envelopes);
+  void appendAll<Event>(
+      String persistenceId, List<PersistedEnvelope<Event>> envelopes);
 
   /// Loads the most recent [StateSnapshot] saved for [persistenceId], or
   /// returns `null` if no snapshot exists yet.
   ///
   /// When present, recovery can start from `snapshot.sequenceNr + 1` rather
   /// than replaying the entire event history from sequence `1`.
-  StateSnapshot<S>? loadLatestSnapshot<S>(String persistenceId);
+  StateSnapshot<State>? loadLatestSnapshot<State>(String persistenceId);
 
   /// Reads all persisted events for [persistenceId] with a sequence number
   /// greater than or equal to [fromSequenceNr] (inclusive), ordered by
   /// ascending sequence number.
   ///
   /// Returns an empty list if no events match the given range.
-  List<PersistedEnvelope<E>> readEvents<E>(
+  List<PersistedEnvelope<Event>> readEvents<Event>(
     String persistenceId, {
     int fromSequenceNr = 1,
   });
 
   /// Persists a point-in-time state [snapshot] for `snapshot.persistenceId`
   /// to accelerate future actor recovery.
-  void saveSnapshot<S>(StateSnapshot<S> snapshot);
+  void saveSnapshot<State>(StateSnapshot<State> snapshot);
 }
 
 /// In-memory [EventJournal] implementation storing events and snapshots in
@@ -187,9 +190,9 @@ class InMemoryEventJournal implements EventJournal {
   final Map<String, StateSnapshot<Object?>> _snapshots = {};
 
   @override
-  void appendAll<E>(
+  void appendAll<Event>(
     String persistenceId,
-    List<PersistedEnvelope<E>> envelopes,
+    List<PersistedEnvelope<Event>> envelopes,
   ) {
     if (envelopes.isEmpty) {
       return;
@@ -203,28 +206,28 @@ class InMemoryEventJournal implements EventJournal {
   ///
   /// Primarily intended for test assertions, debugging, and audit inspection.
   /// Returns an empty list if no events have been appended for [persistenceId].
-  List<PersistedEnvelope<E>> inspect<E>(String persistenceId) {
+  List<PersistedEnvelope<Event>> inspect<Event>(String persistenceId) {
     final list = _events[persistenceId] ?? const [];
-    return List.unmodifiable(list.cast<PersistedEnvelope<E>>());
+    return List.unmodifiable(list.cast<PersistedEnvelope<Event>>());
   }
 
   @override
-  StateSnapshot<S>? loadLatestSnapshot<S>(String persistenceId) {
+  StateSnapshot<State>? loadLatestSnapshot<State>(String persistenceId) {
     final snap = _snapshots[persistenceId];
     if (snap == null) {
       return null;
     }
 
-    return StateSnapshot<S>(
+    return StateSnapshot<State>(
       persistenceId: snap.persistenceId,
       sequenceNr: snap.sequenceNr,
-      state: snap.state as S,
+      state: snap.state as State,
       timestamp: snap.timestamp,
     );
   }
 
   @override
-  List<PersistedEnvelope<E>> readEvents<E>(
+  List<PersistedEnvelope<Event>> readEvents<Event>(
     String persistenceId, {
     int fromSequenceNr = 1,
   }) {
@@ -236,12 +239,12 @@ class InMemoryEventJournal implements EventJournal {
     return List.unmodifiable(
       list
           .where((e) => e.sequenceNr >= fromSequenceNr)
-          .cast<PersistedEnvelope<E>>(),
+          .cast<PersistedEnvelope<Event>>(),
     );
   }
 
   @override
-  void saveSnapshot<S>(StateSnapshot<S> snapshot) {
+  void saveSnapshot<State>(StateSnapshot<State> snapshot) {
     _snapshots[snapshot.persistenceId] = snapshot;
   }
 }
@@ -249,7 +252,7 @@ class InMemoryEventJournal implements EventJournal {
 /// Immutable envelope wrapping a persisted domain [event] along with its
 /// entity identifier, sequence number, monotonic timestamp, and optional
 /// causal trace metadata (`<T, M, A, P>`).
-final class PersistedEnvelope<E> {
+final class PersistedEnvelope<Event> {
   /// Identifier of the persistent entity stream this event belongs to.
   final String persistenceId;
 
@@ -258,7 +261,7 @@ final class PersistedEnvelope<E> {
   final int sequenceNr;
 
   /// Domain event payload recorded in the journal.
-  final E event;
+  final Event event;
 
   /// Monotonic elapsed timestamp recorded when [event] was persisted.
   final Duration timestamp;
@@ -288,7 +291,7 @@ final class PersistedEnvelope<E> {
 /// every historical event from sequence `1`, recovery loads the latest
 /// [StateSnapshot] and replays only events with sequence numbers strictly
 /// greater than [sequenceNr].
-final class StateSnapshot<S> {
+final class StateSnapshot<State> {
   /// Identifier of the persistent entity stream this snapshot belongs to.
   final String persistenceId;
 
@@ -298,7 +301,7 @@ final class StateSnapshot<S> {
   final int sequenceNr;
 
   /// Captured domain state value at [sequenceNr].
-  final S state;
+  final State state;
 
   /// Monotonic elapsed timestamp recorded when this snapshot was created.
   final Duration timestamp;
@@ -311,14 +314,14 @@ final class StateSnapshot<S> {
   });
 }
 
-final class _EventSourcedMachine<C, E, S> {
-  final ActorContext<C> ctx;
+final class _EventSourcedMachine<Cmd, Event, State> {
+  final ActorContext<Cmd> ctx;
   final String persistenceId;
   final EventJournal journal;
-  final CommandHandler<C, E, S> commandHandler;
-  final EventHandler<S, E> eventHandler;
+  final CommandHandler<Cmd, Event, State> commandHandler;
+  final EventHandler<State, Event> eventHandler;
   final int? snapshotEvery;
-  S _state;
+  State _state;
   int _sequenceNr = 0;
   int _lastSnapshotSeqNr = 0;
 
@@ -326,13 +329,13 @@ final class _EventSourcedMachine<C, E, S> {
     this.ctx, {
     required this.persistenceId,
     required this.journal,
-    required S emptyState,
+    required State emptyState,
     required this.commandHandler,
     required this.eventHandler,
     required this.snapshotEvery,
   }) : _state = emptyState;
 
-  Behavior<C> handleCommand(C command) {
+  Behavior<Cmd> handleCommand(Cmd command) {
     final effect = commandHandler(ctx, _state, command);
 
     switch (effect) {
@@ -350,15 +353,15 @@ final class _EventSourcedMachine<C, E, S> {
     }
   }
 
-  void recover(void Function(S recoveredState)? onRecoveryCompleted) {
-    final snapshot = journal.loadLatestSnapshot<S>(persistenceId);
+  void recover(void Function(State recoveredState)? onRecoveryCompleted) {
+    final snapshot = journal.loadLatestSnapshot<State>(persistenceId);
     if (snapshot != null) {
       _state = snapshot.state;
       _sequenceNr = snapshot.sequenceNr;
       _lastSnapshotSeqNr = snapshot.sequenceNr;
     }
 
-    final replayed = journal.readEvents<E>(
+    final replayed = journal.readEvents<Event>(
       persistenceId,
       fromSequenceNr: _sequenceNr + 1,
     );
@@ -372,15 +375,15 @@ final class _EventSourcedMachine<C, E, S> {
     onRecoveryCompleted?.call(_state);
   }
 
-  void _persistEvents(List<E> events) {
+  void _persistEvents(List<Event> events) {
     final now = ctx.system.now;
     final causal = ctx.currentEvent;
-    final envelopes = <PersistedEnvelope<E>>[];
+    final envelopes = <PersistedEnvelope<Event>>[];
     for (var i = 0; i < events.length; i++) {
       final event = events[i];
       _sequenceNr++;
       envelopes.add(
-        PersistedEnvelope<E>(
+        PersistedEnvelope<Event>(
           persistenceId: persistenceId,
           sequenceNr: _sequenceNr,
           event: event,
@@ -392,12 +395,12 @@ final class _EventSourcedMachine<C, E, S> {
       _state = eventHandler(_state, event);
     }
 
-    journal.appendAll<E>(persistenceId, envelopes);
+    journal.appendAll<Event>(persistenceId, envelopes);
     final interval = snapshotEvery;
     if (interval != null && (_sequenceNr - _lastSnapshotSeqNr) >= interval) {
       _lastSnapshotSeqNr = _sequenceNr;
       journal.saveSnapshot(
-        StateSnapshot<S>(
+        StateSnapshot<State>(
           persistenceId: persistenceId,
           sequenceNr: _sequenceNr,
           state: _state,
@@ -408,8 +411,8 @@ final class _EventSourcedMachine<C, E, S> {
   }
 }
 
-final class _NoneEffect<E, S> extends Effect<E, S> {
-  final void Function(S currentState)? thenRun;
+final class _NoneEffect<Event, State> extends Effect<Event, State> {
+  final void Function(State currentState)? thenRun;
   final bool stopAfter;
 
   _NoneEffect({
@@ -418,9 +421,9 @@ final class _NoneEffect<E, S> extends Effect<E, S> {
   });
 }
 
-final class _PersistEffect<E, S> extends Effect<E, S> {
-  final List<E> events;
-  final void Function(S newState)? thenRun;
+final class _PersistEffect<Event, State> extends Effect<Event, State> {
+  final List<Event> events;
+  final void Function(State newState)? thenRun;
   final bool stopAfter;
 
   _PersistEffect(
@@ -452,21 +455,21 @@ extension EventSourcedContextExtension<ParentMsg> on ActorContext<ParentMsg> {
   /// - [onStop]: optional cleanup callback invoked when the child actor stops.
   ///
   /// Returns a typed [ActorRef<C>] for sending commands to the spawned entity.
-  ActorRef<C> spawnEventSourced<C, E, S>(
+  ActorRef<Cmd> spawnEventSourced<Cmd, Event, State>(
     String name, {
     required String persistenceId,
     required EventJournal journal,
-    required S emptyState,
-    required CommandHandler<C, E, S> commandHandler,
-    required EventHandler<S, E> eventHandler,
+    required State emptyState,
+    required CommandHandler<Cmd, Event, State> commandHandler,
+    required EventHandler<State, Event> eventHandler,
     int? snapshotEvery,
-    void Function(S recoveredState)? onRecoveryCompleted,
+    void Function(State recoveredState)? onRecoveryCompleted,
     void Function()? onStop,
   }) {
-    return spawn<C>(
+    return spawn<Cmd>(
       name,
       (ctx) {
-        return createEventSourcedBehavior<C, E, S>(
+        return createEventSourcedBehavior<Cmd, Event, State>(
           ctx,
           persistenceId: persistenceId,
           journal: journal,
@@ -506,21 +509,21 @@ extension EventSourcedSystemExtension on ActorSystem {
   /// - [onStop]: optional cleanup callback invoked when the actor terminates.
   ///
   /// Returns a typed [ActorRef<C>] for sending commands to the actor.
-  ActorRef<C> spawnEventSourced<C, E, S>(
+  ActorRef<Cmd> spawnEventSourced<Cmd, Event, State>(
     String name, {
     required String persistenceId,
     required EventJournal journal,
-    required S emptyState,
-    required CommandHandler<C, E, S> commandHandler,
-    required EventHandler<S, E> eventHandler,
+    required State emptyState,
+    required CommandHandler<Cmd, Event, State> commandHandler,
+    required EventHandler<State, Event> eventHandler,
     int? snapshotEvery,
-    void Function(S recoveredState)? onRecoveryCompleted,
+    void Function(State recoveredState)? onRecoveryCompleted,
     void Function()? onStop,
   }) {
-    return spawn<C>(
+    return spawn<Cmd>(
       name,
       (ctx) {
-        return createEventSourcedBehavior<C, E, S>(
+        return createEventSourcedBehavior<Cmd, Event, State>(
           ctx,
           persistenceId: persistenceId,
           journal: journal,

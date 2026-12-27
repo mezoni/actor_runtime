@@ -5,8 +5,8 @@ import 'package:actor_runtime/extensions/abort_controller.dart';
 import 'package:actor_runtime/extensions/fsm.dart';
 import 'package:actor_runtime/extensions/fsm_behavior_logic.dart';
 
-/// Demonstrates authoring an actor with [FsmBehaviorLogic] materialized via
-/// [FsmBehaviorLogic.toBehavior] for state-scoped lifecycle hooks and `invoke`.
+/// Demonstrates authoring an actor with [FsmBehaviorLogic] for state-scoped
+/// lifecycle hooks, `invoke`, cancellation, and timeouts.
 Future<void> main() async {
   final system = ActorSystem(onLog: print);
   final fsm = Fsm.spawn<SessionMsg, SessionData, SessionState>(
@@ -53,29 +53,25 @@ Future<void> main() async {
   system.terminateAll();
 }
 
-Duration _connectionTime = Duration(milliseconds: 500);
+Duration _connectionTime = const Duration(milliseconds: 500);
 
-Future<String> _fetch(String url, AbortSignal signal, String data) {
-  final c = Completer<String>();
-  final t = Timer(_connectionTime, () {
-    if (!c.isCompleted) {
-      c.complete(data);
+Future<String> _fetch(String url, AbortSignal signal, String userId) {
+  final completer = Completer<String>();
+  final timer = Timer(_connectionTime, () {
+    if (!completer.isCompleted) {
+      completer.complete(userId);
     }
   });
 
-  signal.listen((e) {
-    t.cancel();
-    if (!c.isCompleted) {
-      c.completeError(e);
+  signal.listen((reason) {
+    timer.cancel();
+    if (!completer.isCompleted) {
+      completer.completeError(reason, StackTrace.current);
     }
   });
 
-  return c.future;
+  return completer.future;
 }
-
-final class Cancel extends SessionMsg {}
-
-final class Disconnect extends SessionMsg {}
 
 class SessionData {
   String? _error;
@@ -86,6 +82,32 @@ class SessionData {
 }
 
 sealed class SessionMsg {}
+
+final class Cancel extends SessionMsg {}
+
+final class Disconnect extends SessionMsg {}
+
+final class SignIn extends SessionMsg {
+  final String name;
+  final String password;
+  SignIn(this.name, this.password);
+}
+
+final class SignUp extends SessionMsg {
+  final String name;
+  final String password;
+  SignUp(this.name, this.password);
+}
+
+final class _AuthFailed extends SessionMsg {
+  final String reason;
+  _AuthFailed(this.reason);
+}
+
+final class _AuthSucceeded extends SessionMsg {
+  final String userId;
+  _AuthSucceeded(this.userId);
+}
 
 enum SessionState { connected, disconnected, signingIn, signingUp }
 
@@ -99,12 +121,12 @@ final class SessionStateMachine
   @override
   SessionData get data => _data;
 
-  String get _currentOperation =>
-      state.value == SessionState.signingIn ? 'signing in' : 'signing up';
-
   bool get _isAuthenticating =>
       state.value == SessionState.signingIn ||
       state.value == SessionState.signingUp;
+
+  String get _currentOperation =>
+      state.value == SessionState.signingIn ? 'signing in' : 'signing up';
 
   @override
   void onStop() {
@@ -118,6 +140,7 @@ final class SessionStateMachine
         if (state.value != SessionState.disconnected) {
           return Behavior.unhandled();
         }
+
         _startAuth(
           targetState: SessionState.signingIn,
           endpoint: 'sign-in',
@@ -128,6 +151,7 @@ final class SessionStateMachine
         if (state.value != SessionState.disconnected) {
           return Behavior.unhandled();
         }
+
         _startAuth(
           targetState: SessionState.signingUp,
           endpoint: 'sign-up',
@@ -138,6 +162,7 @@ final class SessionStateMachine
         if (!_isAuthenticating) {
           return Behavior.unhandled();
         }
+
         _data._error = 'Canceled while $_currentOperation.';
         switchState(SessionState.disconnected);
 
@@ -145,6 +170,7 @@ final class SessionStateMachine
         if (state.value != SessionState.connected) {
           return Behavior.unhandled();
         }
+
         _data._userId = null;
         _data._error = null;
         switchState(SessionState.disconnected);
@@ -153,6 +179,7 @@ final class SessionStateMachine
         if (!_isAuthenticating) {
           return Behavior.unhandled();
         }
+
         _data._userId = message.userId;
         _data._error = null;
         switchState(SessionState.connected);
@@ -161,6 +188,7 @@ final class SessionStateMachine
         if (!_isAuthenticating) {
           return Behavior.unhandled();
         }
+
         _data._error = 'Error while $_currentOperation: ${message.reason}';
         switchState(SessionState.disconnected);
     }
@@ -187,26 +215,4 @@ final class SessionStateMachine
       },
     );
   }
-}
-
-final class SignIn extends SessionMsg {
-  final String name;
-  final String password;
-  SignIn(this.name, this.password);
-}
-
-final class SignUp extends SessionMsg {
-  final String name;
-  final String password;
-  SignUp(this.name, this.password);
-}
-
-final class _AuthFailed extends SessionMsg {
-  final String reason;
-  _AuthFailed(this.reason);
-}
-
-final class _AuthSucceeded extends SessionMsg {
-  final String userId;
-  _AuthSucceeded(this.userId);
 }

@@ -70,11 +70,10 @@ Future<void> main() async {
 }
 
 /// Stateful actor running on a dedicated isolate.
-Behavior<HeavyMathMsg> createHeavyMathActor(
-  ActorContext<HeavyMathMsg> ctx, {
-  Map<int, int> cache = const <int, int>{},
-  int requestCount = 0,
-}) {
+Behavior<HeavyMathMsg> createHeavyMathActor(ActorContext<HeavyMathMsg> ctx) {
+  final cache = <int, int>{};
+  var requestCount = 0;
+
   bool isPrime(int n) {
     if (n < 2) {
       return false;
@@ -92,15 +91,11 @@ Behavior<HeavyMathMsg> createHeavyMathActor(
   return Behavior<HeavyMathMsg>((msg) {
     switch (msg) {
       case ComputePrimeCount(:final maxNumber):
-        final nextRequests = requestCount + 1;
+        requestCount++;
         final cached = cache[maxNumber];
         if (cached != null) {
           msg.reply(ctx, cached);
-          return createHeavyMathActor(
-            ctx,
-            cache: cache,
-            requestCount: nextRequests,
-          );
+          return Behavior.same();
         }
 
         var count = 0;
@@ -108,12 +103,9 @@ Behavior<HeavyMathMsg> createHeavyMathActor(
           if (isPrime(i)) count++;
         }
 
+        cache[maxNumber] = count;
         msg.reply(ctx, count);
-        return createHeavyMathActor(
-          ctx,
-          cache: <int, int>{...cache, maxNumber: count},
-          requestCount: nextRequests,
-        );
+        return Behavior.same();
 
       case GetCacheSummary():
         final summary =
@@ -122,12 +114,10 @@ Behavior<HeavyMathMsg> createHeavyMathActor(
         return Behavior.same();
 
       case ClearCache():
+        cache.clear();
+        requestCount = 0;
         ctx.system.log('[MathIsolateActor] Cache cleared.');
-        return createHeavyMathActor(
-          ctx,
-          cache: const <int, int>{},
-          requestCount: 0,
-        );
+        return Behavior.same();
     }
   });
 }
