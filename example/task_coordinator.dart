@@ -132,7 +132,7 @@ Future<void> _runPaymentDropMutex(ActorSystem system) async {
 }
 
 // ============================================================================
-// 3. enqueue: Sequential FIFO execution without dropping any trigger
+// 3. enqueue: Bounded FIFO sequential execution with overflow handling
 // ============================================================================
 
 Future<void> _runSequentialEnqueue(ActorSystem system) async {

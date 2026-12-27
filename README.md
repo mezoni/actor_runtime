@@ -577,30 +577,30 @@ Output:
 Cycles: 5 x 1000 requests
 
 Cycle 1:
-  Ping-Pong:               42.45 ms (42451 ns/op)
-  ActorContext.ask:        23.00 ms (22995 ns/op)
-  system.ask (tempActor):  40.61 ms (40614 ns/op)
+  Ping-Pong:               39.10 ms (39099 ns/op)
+  ActorContext.ask:        22.87 ms (22871 ns/op)
+  system.ask (tempActor):  40.28 ms (40284 ns/op)
 Cycle 2:
-  Ping-Pong:               22.12 ms (22119 ns/op)
-  ActorContext.ask:        13.35 ms (13348 ns/op)
-  system.ask (tempActor):  34.47 ms (34473 ns/op)
+  Ping-Pong:               19.82 ms (19822 ns/op)
+  ActorContext.ask:        15.10 ms (15098 ns/op)
+  system.ask (tempActor):  31.55 ms (31555 ns/op)
 Cycle 3:
-  Ping-Pong:               18.79 ms (18788 ns/op)
-  ActorContext.ask:        11.34 ms (11340 ns/op)
-  system.ask (tempActor):  24.00 ms (24002 ns/op)
+  Ping-Pong:               18.26 ms (18263 ns/op)
+  ActorContext.ask:         9.48 ms ( 9478 ns/op)
+  system.ask (tempActor):  24.22 ms (24217 ns/op)
 Cycle 4:
-  Ping-Pong:               17.68 ms (17676 ns/op)
-  ActorContext.ask:         6.21 ms ( 6209 ns/op)
-  system.ask (tempActor):  12.44 ms (12442 ns/op)
+  Ping-Pong:               12.17 ms (12173 ns/op)
+  ActorContext.ask:         7.06 ms ( 7059 ns/op)
+  system.ask (tempActor):  15.47 ms (15472 ns/op)
 Cycle 5:
-  Ping-Pong:               18.10 ms (18096 ns/op)
-  ActorContext.ask:         5.27 ms ( 5268 ns/op)
-  system.ask (tempActor):   9.79 ms ( 9787 ns/op)
+  Ping-Pong:               16.10 ms (16103 ns/op)
+  ActorContext.ask:         5.79 ms ( 5792 ns/op)
+  system.ask (tempActor):  10.58 ms (10579 ns/op)
 
 --- Summary (Average over 5 cycles) ---
-Ping-Pong (send):             23.83 ms (23826 ns/op) (1.00x baseline)
-ActorContext.ask (in-cell):   11.83 ms (11832 ns/op) (0.50x vs ping-pong)
-system.ask (tempActor):       24.26 ms (24263 ns/op) (2.05x slower than ActorContext.ask)
+Ping-Pong (send):             21.09 ms (21092 ns/op) (1.00x baseline)
+ActorContext.ask (in-cell):   12.06 ms (12059 ns/op) (0.57x vs ping-pong)
+system.ask (tempActor):       24.42 ms (24421 ns/op) (2.03x slower than ActorContext.ask)
 ```
 
 ### Concurrent Task Coordination (`TaskCoordinator`)
@@ -748,7 +748,7 @@ Future<void> _runPaymentDropMutex(ActorSystem system) async {
 }
 
 // ============================================================================
-// 3. enqueue: Sequential FIFO execution without dropping any trigger
+// 3. enqueue: Bounded FIFO sequential execution with overflow handling
 // ============================================================================
 
 Future<void> _runSequentialEnqueue(ActorSystem system) async {
@@ -811,8 +811,6 @@ Output:
 --- 1. TaskCoordinatorStrategy.switchLatest (Search) ---
 [User] Types "d"
 [User] Types "dat"
-  [API] Request ("d") started (takes 40ms)
-  [API] Request ("d") finished late, already aborted
   [API] Request ("dat") started (takes 250ms)
 [User] Types "dar"
   [API] Request ("dar") started (takes 40ms)
@@ -1684,26 +1682,13 @@ Output:
 
 ```txt
 --- Full Actor Bridge (spawnInIsolate + ask) ---
-[Main Thread] Heartbeat #1 (UI responsive)
-[Main Thread] Heartbeat #2 (UI responsive)
-[Main Thread] Heartbeat #3 (UI responsive)
-[Main Thread] Heartbeat #4 (UI responsive)
-[Main Thread] Heartbeat #5 (UI responsive)
-[Main Thread] Heartbeat #6 (UI responsive)
-[Main Thread] Heartbeat #7 (UI responsive)
-[Main Thread] Heartbeat #28 (UI responsive)
+[Main Thread] Heartbeat #26 (UI responsive)
 [Main Thread] Actor result: 216816 primes found.
   [System] Actor AskTemp_MathIsolateActor<NIL, 1> terminated (StoppedGracefully).
   [System] Actor MathIsolateActor<NIL, 0> terminated (ForcefullyStopped(manual)).
 
 --- IsolateWorker Facade (spawnIsolateWorker + execute) ---
-[Main Thread] Heartbeat #1 (UI responsive)
-[Main Thread] Heartbeat #24 (UI responsive)
 [Main Thread] Heartbeat #25 (UI responsive)
-[Main Thread] Heartbeat #26 (UI responsive)
-[Main Thread] Heartbeat #27 (UI responsive)
-[Main Thread] Heartbeat #28 (UI responsive)
-[Main Thread] Heartbeat #29 (UI responsive)
 [Main Thread] Worker result: 216816 primes found.
   [System] Actor AskTemp_MathIsolateWorker<NIL, 3> terminated (StoppedGracefully).
   [System] Actor MathIsolateWorker<NIL, 2> terminated (ForcefullyStopped(manual)).
@@ -1877,16 +1862,10 @@ Output:
 
 ```txt
 [Main] 1. Sending ComputePrimeCount via system.ask...
-[Main UI Thread] Heartbeat #1 (UI responsive)
-[Main UI Thread] Heartbeat #2 (UI responsive)
-[Main UI Thread] Heartbeat #10 (UI responsive)
-[Main UI Thread] Heartbeat #11 (UI responsive)
-[Main UI Thread] Heartbeat #12 (UI responsive)
 [Main UI Thread] Heartbeat #13 (UI responsive)
 [Main]    -> Computed primes: 216816
   [System] Actor AskTemp_MathIsolateActor<NIL, 1> terminated (StoppedGracefully).
 [Main] 2. Sending same ComputePrimeCount via system.askAsync...
-[Main UI Thread] Heartbeat #14 (UI responsive)
   [System] Actor AskTemp_MathIsolateActor<NIL, 2> terminated (StoppedGracefully).
 [Main]    -> Cached primes: 216816
 [Main] 3. Querying GetCacheSummary via system.askAsync...
@@ -2010,11 +1989,11 @@ Output:
 [Isolate] step 1/5
 [Isolate] step 2/5
 [Isolate] step 3/5
-[Main Thread] Triggering abort at 1226ms...
-[Main Thread] Aborted (AbortException) at 1229ms -> cannot stop Isolate.run()
 [Isolate] step 4/5
 [Isolate] step 5/5
 [Isolate] Done
+[Main Thread] Triggering abort at 2027ms...
+[Main Thread] Aborted (AbortException) at 2030ms -> cannot stop Isolate.run()
 [Main Thread] Result: Completed 5 steps
 
 --------------------------------------------------
@@ -2022,8 +2001,9 @@ Output:
 --- 2. IsolateWorker (Hard Stop via AbortSignal) ---
 [Isolate] step 1/5
 [Isolate] step 2/5
-[Main Thread] Triggering abort at 1010ms...
-[Main Thread] Aborted (AbortException) at 1011ms -> stopping worker
+[Isolate] step 3/5
+[Main Thread] Triggering abort at 1276ms...
+[Main Thread] Aborted (AbortException) at 1278ms -> stopping worker
   [System] Actor SteppedIsolateWorker<NIL, 0> terminated (ForcefullyStopped(manual)).
 [Main Thread] Worker failed: Bad state: Target actor SteppedIsolateWorker<NIL, 0> terminated before replying (ForcefullyStopped(manual))
   [System] Actor AskTemp_SteppedIsolateWorker<NIL, 1> terminated (StoppedGracefully).
@@ -2503,7 +2483,7 @@ Call failed: Bad state: Payment gateway 503 (attempt #1)
 [System] Actor AskTemp_PaymentGatewayBreaker<NIL, 2> terminated (StoppedGracefully).
 Call failed: Bad state: Payment gateway 503 (attempt #2)
 [System] Actor AskTemp_PaymentGatewayBreaker<NIL, 3> terminated (StoppedGracefully).
-Fast-failed: CircuitBreakerOpenException(PaymentGatewayBreaker is OPEN; retry after 0:00:00.294627)
+Fast-failed: CircuitBreakerOpenException(PaymentGatewayBreaker is OPEN; retry after 0:00:00.297477)
 [CircuitBreaker] PaymentGatewayBreaker<NIL, 0>: open -> halfOpen
 [StateChange] open -> halfOpen
 [CircuitBreaker] PaymentGatewayBreaker<NIL, 0>: halfOpen -> closed
@@ -2578,16 +2558,16 @@ Output:
 
 ```txt
 --- Wave 1: Burst of 5 ---
-[+ 20 ms] Dispatched: Wave 1 - Push #1
-[+ 20 ms] Dispatched: Wave 1 - Push #2
-[+122 ms] Dispatched: Wave 1 - Push #3
-[+123 ms] Dispatched: Wave 1 - Push #4
-[+224 ms] Dispatched: Wave 1 - Push #5
+[+ 27 ms] Dispatched: Wave 1 - Push #1
+[+ 31 ms] Dispatched: Wave 1 - Push #2
+[+192 ms] Dispatched: Wave 1 - Push #3
+[+192 ms] Dispatched: Wave 1 - Push #4
+[+294 ms] Dispatched: Wave 1 - Push #5
 
 --- Wave 2: After idle pause ---
-[+372 ms] Dispatched: Wave 2 - Push #1
-[+473 ms] Dispatched: Wave 2 - Push #2
-[+473 ms] Dispatched: Wave 2 - Push #3
+[+373 ms] Dispatched: Wave 2 - Push #1
+[+474 ms] Dispatched: Wave 2 - Push #2
+[+474 ms] Dispatched: Wave 2 - Push #3
   [System] Actor NotificationGateway<NIL, 0> terminated (ForcefullyStopped(manual)).
   [System] Actor NotificationRateLimiter<NIL, 1> terminated (ForcefullyStopped(manual)).
   [DeadLetter] _TargetStopped for NotificationRateLimiter<NIL, 1> dropped (reason: actor stopped).
@@ -3287,11 +3267,11 @@ Remote request timed out: TimeoutException: Actor remote(greeter@inmem://greeter
 [Client] [DeadLetter] _LocalReplyTerminated for RemoteReplyBridge#_reply_2<NIL, 5> dropped (reason: actor stopped).
 [Server] [System] Actor InboundReplyBridge#_reply_1<NIL, 2> terminated (StoppedGracefully).
 [Client] [System] Actor RemoteReplyBridge#_reply_1<NIL, 3> terminated (StoppedGracefully).
-[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:35169)<NIL, 2> terminated (StoppedGracefully).
-Remote reply: Hello, Alice! (from 127.0.0.1:35169)
-[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:35169)<NIL, 4> terminated (ForcefullyStopped(idleTimeout)).
-Remote request timed out: TimeoutException: Actor remote(greeter@ws://127.0.0.1:35169)<NIL, 1> did not respond within 0:00:00.200000
-[Client] [System] Actor remote(greeter@ws://127.0.0.1:35169)<NIL, 1> terminated (ForcefullyStopped(manual)).
+[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:41555)<NIL, 2> terminated (StoppedGracefully).
+Remote reply: Hello, Alice! (from 127.0.0.1:41555)
+[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:41555)<NIL, 4> terminated (ForcefullyStopped(idleTimeout)).
+Remote request timed out: TimeoutException: Actor remote(greeter@ws://127.0.0.1:41555)<NIL, 1> did not respond within 0:00:00.200000
+[Client] [System] Actor remote(greeter@ws://127.0.0.1:41555)<NIL, 1> terminated (ForcefullyStopped(manual)).
 [Client] [System] Actor RemoteReplyBridge#_reply_2<NIL, 5> terminated (ForcefullyStopped(manual)).
 [Client] [System] Actor ActorNodeCoordinator<NIL, 0> terminated (ForcefullyStopped(manual)).
 [Server] [System] Actor InboundReplyBridge#_reply_2<NIL, 3> terminated (ForcefullyStopped(manual)).
