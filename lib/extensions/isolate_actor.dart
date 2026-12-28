@@ -72,10 +72,10 @@ final class _IsolateProxySession<Msg extends IMessageEnvelope> {
   ActorRef<Msg> start() {
     _rawProxyRef = system.spawn<Object?>(
       name,
-      (_) => Behavior<Object?>(
-        _onProxyMessage,
-        onStop: _terminateLocal,
-      ),
+      (ctx) {
+        ctx.onStop(_terminateLocal);
+        return Behavior<Object?>(_onProxyMessage);
+      },
     );
 
     _mainPort.listen(_onMainPortEvent);

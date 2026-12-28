@@ -13,7 +13,7 @@ import 'scheduler.dart';
 final class EventDispatcherService {
   final Scheduler _scheduler;
 
-  final ActorLifecycleService _lifecycle;
+  final ActorLifecycleService _lifecycleService;
 
   final void Function(String log)? _onLog;
 
@@ -32,7 +32,7 @@ final class EventDispatcherService {
     void Function(String log)? onLog,
     void Function(ActorEvent event)? onEvent,
   })  : _scheduler = scheduler,
-        _lifecycle = lifecycle,
+        _lifecycleService = lifecycle,
         _onLog = onLog,
         _onEvent = onEvent;
 
@@ -53,7 +53,7 @@ final class EventDispatcherService {
     Msg message, {
     int? activatorEventId,
   }) {
-    final cell = _lifecycle.cellOf(target);
+    final cell = _lifecycleService.cellOf(target);
     if (cell == null) {
       _onLog?.call(
         '[DeadLetter] ${message.runtimeType} for $target dropped (reason: actor stopped).',
@@ -62,7 +62,7 @@ final class EventDispatcherService {
       return;
     }
 
-    _lifecycle.armIdleWatchdog(target, cell);
+    _lifecycleService.armIdleWatchdog(target, cell);
     final event = ActorEvent(
       id: ++_eventCounter,
       target: target,
@@ -90,8 +90,7 @@ final class EventDispatcherService {
     try {
       cell.processMessage(
         message,
-        isAlive: () => _lifecycle.isAlive(target),
-        onTerminate: (reason) => _lifecycle.terminate(target, reason),
+        onTerminate: (reason) => _lifecycleService.terminate(target, reason),
       );
     } finally {
       _currentEvent = previousActiveEvent;
@@ -116,7 +115,7 @@ final class EventDispatcherService {
     Duration delay, {
     int? activatorEventId,
   }) {
-    final cell = _lifecycle.cellOf(target);
+    final cell = _lifecycleService.cellOf(target);
     if (cell == null) {
       _onLog?.call(
         '[DeadLetter] Scheduled ${message.runtimeType} for $target dropped (reason: actor stopped).',
@@ -161,7 +160,7 @@ final class EventDispatcherService {
       return;
     }
 
-    if (!_lifecycle.isAlive(target)) {
+    if (!_lifecycleService.isAlive(target)) {
       _onLog?.call(
         '[DeadLetter] ${message.runtimeType} for $target dropped (reason: actor stopped).',
       );

@@ -1,18 +1,33 @@
 # Changelog
 
-## 0.1.7 (2026-12-28)
+## 0.1.8
+
+### Added
+
+- **Cancellable Async Invocation Helper & Example (`lib/extensions/invoke.dart`, `example/invoke.dart`):** Extracted standalone `Invoke<Arg, Res>` providing cooperative cancellation via `AbortSignal`, optional diagnostic `name`, deterministic `Scheduler`-backed timeouts (`timeout` / `onTimeout` with `TimeoutException`), automatic listener and timer cleanup upon completion, and a runnable example (`example/invoke.dart`).
+- **Functional Behavior State Tracker (`lib/extensions/behavior_state.dart`):** Added lightweight `BehaviorState<State>` providing explicit state-scoped `onExit` cleanup callbacks, synchronous transition listeners (`listen`), and deterministic `dispose()` cleanup for functional `Behavior` actors.
+- **Unit Test Suites (`test/extensions/behavior_state_test.dart` & `test/extensions/invoke_test.dart`):** Added unit tests covering state transitions, idempotent and re-entrant listener removal, disposal locking, parent signal cancellation, `TimeoutException` handling, and timer cleanup.
+
+### Changed
+
+- **Context-Scoped Termination Hooks (`ActorContext.onStop`):** Moved `onStop` registration out of the `Behavior` constructor and onto `ActorContext.onStop(callback)` (returning a disposer function and throwing `StateError` if the actor is already stopped), ensuring every registered cleanup hook executes during shutdown while collecting any thrown exceptions into `[CleanupError]` logs.
+- **Removed `onExit` Lifecycle Hook from Core:** Removed `onExit` from `Behavior`, `ActorContext`, and `ActorCell` to eliminate ambiguity between behavior construction and state transition boundaries in favor of explicit `BehaviorState` and `AbortController` cleanup.
+- **Simplified `FsmBehaviorLogic` Internals (`lib/extensions/fsm.dart`):** Replaced manual timer and controller tracking lists with `Invoke` and a lazy state-scoped `AbortController`, and guarded `toBehavior()` against duplicate materialization (`StateError`).
+- **Updated Lifecycle Tests & Functional Session Example (`test/` & `example/session_functional.dart`):** Migrated core lifecycle tests and `example/session_functional.dart` to `ActorContext.onStop` and `BehaviorState`.
+
+## 0.1.7
 
 ### Changed
 
 - **Examples (`example/`):** Added short `Future.delayed` pauses prior to `system.terminateAll()` across example scripts. Because actor messaging (`send`) and scheduled timers are asynchronous and non-blocking, calling `system.terminateAll()` immediately in `main()` forcefully tore down the runtime before background mailboxes and async workflows had a chance to execute and produce output.
 
-## 0.1.6 (2026-12-28)
+## 0.1.6
 
 ## Added
 
 - **Concurrent Task Coordinator & Example (`lib/extensions/task_coordinator.dart`, `example/task_coordinator.dart`):** Added `TaskCoordinator<Arg, Res>` (`system.spawnTaskCoordinator` / `ctx.spawnTaskCoordinator`) driven by a type-safe `sealed class TaskCoordinatorStrategy` (`TaskCoordinatorStrategy.drop()`, `TaskCoordinatorStrategy.switchLatest()`, and `TaskCoordinatorStrategy.enqueue(bufferCapacity: ..., overflowPolicy: ...)` with `TaskOverflowPolicy`), combining generation-guarded `AbortController` cancellation, optional `Scheduler`-backed debouncing, bounded FIFO queuing with overflow handling, and automatic lifecycle cleanup on actor termination.
 
-## 0.1.5 (2026-12-27)
+## 0.1.5
 
 ### Changed
 
@@ -20,7 +35,7 @@
 - **Enhanced Request-Reply Envelope Contract (`MessageEnvelope` & `MessageEnvelopeUtils`):** Superseded the legacy `RequestMessage` / `NoReplyRequest` approach with the unified `MessageEnvelope<Msg, Res>` mixin and `MessageEnvelopeUtils` runtime bridge (`MessagingContract.unbound`, `noReply`, `withReply`), encapsulating reply routing (`replyTo`), correlation IDs, and response payloads directly within the envelope across local, isolate, and remote boundaries.
 - **Expanded Ask & Request Test Suite (`test/ask_test.dart`):** Added lifecycle and concurrency test coverage (`ActorContext.ask` out-of-order correlation, reentrant asks, target/parent termination, timeouts, and late-reply interception) alongside existing `system.ask` / `askAsync` checks.
 
-## 0.1.4 (2026-12-25)
+## 0.1.4
 
 ### Added
 
@@ -61,7 +76,7 @@
 - **Silent Hang in `ActorNode.remoteRef` Reply Bridges:** Removed the duplicate `replyTimeout` timer from `RemoteReplyBridge` and bound its lifecycle directly to the local `replyTo` actor via `DeathWatch` (`ctx.watch`). Previously, if the bridge expired before `askAsync` timed out (or during debugger pauses), it stopped silently without notifying the caller, causing `askAsync` to hang indefinitely instead of throwing a `TimeoutException`.
 - **Clarified Dead-Letter Log Format:** Updated dead-letter log output to include an explicit `reason:` prefix (`dropped (reason: actor stopped)`) for better readability and log parsing.
 
-## 0.1.3 (2026-12-24)
+## 0.1.3
 
 ### Added
 
@@ -74,7 +89,7 @@
 - **Enforced `RequestMessage<Msg>` Across Ask APIs:** Constrained `askInternal`, `ActorSystemExtension.ask`, `ActorSystemExtension.askAsync`, `ActorSystemExtension.request`, and `ActorContext.ask` to require `Msg extends RequestMessage<Msg>`, adding runtime response type validation (`msg is Res`) with descriptive `StateError` reporting.
 - **Migrated Isolate Bridge to `RequestMessage<Msg>`:** Replaced the isolate-specific `IsolateMessage<Msg>` interface with the unified `RequestMessage<Msg>` contract across `spawnInIsolate`, `spawnIsolateWorker`, and examples.
 
-## 0.1.2 (2026-12-24)
+## 0.1.2
 
 ### Added
 
@@ -90,7 +105,7 @@
 
 - **Strict FIFO Message Ordering in `spawnInIsolate`:** Unified message dispatching into a single scheduled drain loop (`enqueue` -> `scheduler.schedule(Duration.zero, flush)` -> `flush`) so messages buffered during isolate startup never race with or overtake subsequent messages.
 
-## 0.1.1 (2026-12-23)
+## 0.1.1
 
 ### Added
 

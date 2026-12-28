@@ -214,9 +214,11 @@ final class ActorLifecycleService {
     final ctx = createContext(ref);
     final cell = ActorCell(
       self: ref,
+      context: ctx,
       scheduler: _scheduler,
       behavior: Behavior.stopped(),
       askService: _askService,
+      lifecycleService: this,
       onLog: _onLog,
       parent: parent,
       lastEventId: creationEventId,

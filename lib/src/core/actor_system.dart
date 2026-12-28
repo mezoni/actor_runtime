@@ -94,15 +94,15 @@ final class ActorSystem {
   /// intermediary to receive the reply without blocking the caller. Reports a
   /// [TimeoutException] to [onError] if [target] does not reply within
   /// [timeout], or a [StateError] if [target] terminates before replying.
-  void ask<TargetMsg, Res>(
-    ActorRef<TargetMsg> target,
-    MessageEnvelope<TargetMsg, Res> request, {
+  void ask<Msg, Res>(
+    ActorRef<Msg> target,
+    MessageEnvelope<Msg, Res> request, {
     required void Function(Res response) onDone,
     required void Function(Object error, StackTrace stackTrace) onError,
     Duration? timeout,
     AnyActorRef? parent,
   }) {
-    _askService.ask<TargetMsg, Res>(
+    _askService.ask<Msg, Res>(
       target,
       request,
       timeout: timeout,
@@ -116,6 +116,11 @@ final class ActorSystem {
   /// [parent] (or an empty set if [parent] has stopped or has no children).
   Set<AnyActorRef> childrenOf(AnyActorRef parent) {
     return _lifecycle.childrenOf(parent);
+  }
+
+  /// Whether [ref] is currently registered and active in the runtime.
+  bool isAlive(AnyActorRef ref) {
+    return _lifecycle.isAlive(ref);
   }
 
   /// Emits a diagnostic [msg] to the configured [onLog] sink, if any.

@@ -48,40 +48,115 @@ void main() {
       );
     });
 
-    test('Behavior.exit invokes onExit at most once', () {
-      var exitCount = 0;
-      final behavior = Behavior<int>(
-        (_) => Behavior.same(),
-        onExit: () => exitCount++,
+    test('ctx.onStop throws StateError when actor is already stopped',
+        () async {
+      final system = ActorSystem();
+      late ActorContext<int> capturedCtx;
+
+      final actor = system.spawn<int>('stopped_ctx_test', (ctx) {
+        capturedCtx = ctx;
+        return Behavior((_) => Behavior.same());
+      });
+
+      system.stop(actor);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(
+        () => capturedCtx.onStop(() {}),
+        throwsStateError,
       );
-
-      Behavior.exit(behavior);
-      Behavior.exit(behavior);
-
-      expect(exitCount, 1);
+      system.terminateAll();
     });
 
-    test('Behavior.stop invokes onStop at most once', () {
+    test(
+        'ctx.onStop invokes callback once and disposers remain safe after stop',
+        () async {
+      final system = ActorSystem();
       var stopCount = 0;
-      final behavior = Behavior<int>(
-        (_) => Behavior.same(),
-        onStop: () => stopCount++,
-      );
+      var removedCount = 0;
+      late void Function() removeStop;
 
-      Behavior.stop(behavior);
-      Behavior.stop(behavior);
+      final actor = system.spawn<int>('stop_once_test', (ctx) {
+        removeStop = ctx.onStop(() => stopCount++);
+        final removeEarly = ctx.onStop(() => removedCount++);
+        removeEarly();
+        removeEarly(); // Idempotent removal
+        return Behavior((_) => Behavior.same());
+      });
+
+      system.stop(actor);
+      system.stop(actor);
+      await Future<void>.delayed(Duration.zero);
 
       expect(stopCount, 1);
+      expect(removedCount, 0);
+      expect(() => removeStop(), returnsNormally);
+      system.terminateAll();
     });
 
-    test('Behavior.exit and Behavior.stop are safe on directives without hooks',
-        () {
-      final directive = Behavior.stopped();
+    test('ctx.onStop throws StateError when actor is already stopped',
+        () async {
+      final system = ActorSystem();
+      late ActorContext<int> capturedCtx;
 
-      expect(() {
-        Behavior.exit(directive);
-        Behavior.stop(directive);
-      }, returnsNormally);
+      final actor = system.spawn<int>('stopped_ctx_test', (ctx) {
+        capturedCtx = ctx;
+        return Behavior((_) => Behavior.same());
+      });
+
+      system.stop(actor);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(
+        () => capturedCtx.onStop(() {}),
+        throwsStateError,
+      );
+      system.terminateAll();
+    });
+
+    test(
+        'ctx.onStop listeners run in order on stop and support re-entrant removal',
+        () async {
+      final system = ActorSystem();
+      final events = <String>[];
+
+      final actor = system.spawn<int>('stop_order_test', (ctx) {
+        late final void Function() removeSecondStop;
+        ctx.onStop(() {
+          events.add('onStop1');
+          removeSecondStop();
+        });
+        removeSecondStop = ctx.onStop(() => events.add('onStop2'));
+
+        return Behavior((_) => Behavior.same());
+      });
+
+      system.stop(actor);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(events, ['onStop1']);
+      system.terminateAll();
+    });
+
+    test(
+        'ctx.onStop invokes callback once and disposers remain safe after stop',
+        () async {
+      final system = ActorSystem();
+      var stopCount = 0;
+      late void Function() removeStop;
+
+      final actor = system.spawn<int>('stop_once_test', (ctx) {
+        removeStop = ctx.onStop(() => stopCount++);
+        return Behavior((_) => Behavior.same());
+      });
+
+      system.stop(actor);
+      system.stop(actor);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(stopCount, 1);
+      expect(() => removeStop(), returnsNormally);
+      system.terminateAll();
     });
   });
 }

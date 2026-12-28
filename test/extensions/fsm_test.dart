@@ -85,7 +85,6 @@ void main() {
         'loading:entry',
         'loading:action',
         'loading:onDone',
-        'loading:invokeAborted',
         'loading:exit',
         'ready:entry',
       ]);
@@ -113,7 +112,6 @@ void main() {
         'loading:entry',
         'loading:action',
         'loading:onError',
-        'loading:invokeAborted',
         'loading:exit',
         'failed:entry',
       ]);
@@ -380,7 +378,6 @@ void main() {
         'loading:entry',
         'loading:action',
         'loading:onDone',
-        'loading:invokeAborted',
         'loading:exit',
         'ready:entry',
       ]);
@@ -489,7 +486,6 @@ void main() {
         'slow:aborted',
         'slow:onTimeout',
         'fast:onDone',
-        'fast:aborted',
         'loading:exit',
         'ready:entry',
       ]);

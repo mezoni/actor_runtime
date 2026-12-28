@@ -14,7 +14,8 @@ Actor model library with typed behaviors and causal event tracking, inspired by 
     - [Request-Reply with `MessageEnvelope` and \`ActorContext.ask\`\`](#request-reply-with-messageenvelope-and-actorcontextask)
     - [Request-Reply Performance Benchmark (`Ping-Pong` vs `ActorContext.ask` vs `system.ask`)](#request-reply-performance-benchmark-ping-pong-vs-actorcontextask-vs-systemask)
     - [Concurrent Task Coordination (`TaskCoordinator`)](#concurrent-task-coordination-taskcoordinator)
-    - [Session Lifecycle: Functional Behavior Style](#session-lifecycle-functional-behavior-style)
+    - [Cancellable Async Invocations with `Invoke` and `AbortController`](#cancellable-async-invocations-with-invoke-and-abortcontroller)
+    - [Multi-Phase Functional Actor with `BehaviorState` and `ActorContext.onStop`](#multi-phase-functional-actor-with-behaviorstate-and-actorcontextonstop)
     - [Session Lifecycle: Declarative FSM (`FsmBehaviorLogic`)](#session-lifecycle-declarative-fsm-fsmbehaviorlogic)
     - [Reactive State \& Selectors (`spawnStateful` \& `selectState`)](#reactive-state--selectors-spawnstateful--selectstate)
     - [Offloading CPU-Bound Work to Isolates (`spawnInIsolate` vs `IsolateWorker`)](#offloading-cpu-bound-work-to-isolates-spawninisolate-vs-isolateworker)
@@ -100,7 +101,6 @@ The core library stays minimal by design, exposing clean hooks and context primi
 
 **Included extensions:**
 
-- `abort_controller`
 - `actor_test_kit`
 - `causal_formatters`
 - `causal_tracer`
@@ -113,7 +113,6 @@ The core library stays minimal by design, exposing clean hooks and context primi
 - `isolate_actor`
 - `isolate_worker`
 - `json_file_journal`
-- `observable`
 - `persistence`
 - `remote_node`
 - `remote_transport`
@@ -124,6 +123,13 @@ The core library stays minimal by design, exposing clean hooks and context primi
 - `task_coordinator`
 - `throttler`
 - `websocket_transport`
+
+**Primitives & utilities:**
+
+- `abort_controller`
+- `behavior_state`
+- `invoke`
+- `observable`
 
 ## Examples
 
@@ -157,13 +163,23 @@ This example demonstrates how `TaskCoordinator` eliminates race conditions, stal
 
 {{example:example/task_coordinator.dart}}
 
-### Session Lifecycle: Functional Behavior Style
+### Cancellable Async Invocations with `Invoke` and `AbortController`
 
-This example models a multi-phase client session (`disconnected` -> `connecting` -> `authenticated`) using core functional `Behavior` functions (see the next example for the same workflow implemented declaratively with `FsmBehaviorLogic`):
+This example demonstrates running cancellable asynchronous operations inside a functional actor (`loader`) without blocking its mailbox or leaking in-flight tasks when deadlines expire or the actor stops:
 
-- **Behavior-per-Phase:** Each session phase is represented by a dedicated `Behavior` factory (`disconnectedState`, `connectingState`, `authenticatedState`) that handles only the messages valid for that phase and returns `Behavior.unhandled()` for others.
-- **Ephemeral Child Workers:** During authentication, the actor spawns a short-lived `auth_worker` child actor that validates the token, replies to `ctx.self`, and stops (`Behavior.stopped()`).
-- **Lifecycle Hooks (`onExit` & `onStop`):** Entering `authenticatedState` schedules a self-addressed `_InactivityTimeout` timer (`ctx.scheduleSelf`), which is automatically canceled in `onExit` whenever the behavior is replaced, while `onStop` handles final cleanup on termination.
+- **Cooperative Cancellation & Actor Lifecycle (`AbortController` & `ctx.onStop`):** A single `AbortController` is created during actor setup and wired to `ctx.onStop(actorAbort.abort)`. Every `Invoke` receives `actorAbort.signal`, ensuring all in-flight asynchronous operations are immediately aborted if the actor terminates before completion.
+- **Per-Invocation Deadlines & Outcome Piping (`Invoke`):** Rather than manually managing `Timer` instances, tracking abort flags, or guarding against late completions, each `LoadProfile` command delegates execution to `Invoke<String, String>` backed by `ctx.scheduler.schedule`. `Invoke` propagates an inner `AbortSignal` into `_fetch` and pipes the outcome back to the actor's mailbox via `ctx.send(ctx.self, ...)` across `onDone`, `onError`, and `onTimeout` (aborting the inner signal with a `TimeoutException` when `timeout` expires).
+- **Single-Outcome Guarantee:** Once an invocation completes, fails, times out, or is aborted by its parent signal, all remaining timers and signal listeners are cleaned up automatically and any late completion is suppressed.
+
+{{example:example/invoke.dart}}
+
+### Multi-Phase Functional Actor with `BehaviorState` and `ActorContext.onStop`
+
+This example demonstrates modeling a multi-phase connection lifecycle (`disconnected` -> `connecting` -> `authenticated`) using pure state functions, an actor-scoped termination hook, and an external state tracker without heavy FSM boilerplate:
+
+- **Explicit State Functions & Sealed Protocols:** Messages are modeled as a `sealed` class hierarchy (`SessionMsg`), while each phase (`disconnectedState`, `connectingState`, `authenticatedState`) is a standalone function returning a `Behavior<SessionMsg>` so invalid commands for the current phase naturally resolve to `Behavior.unhandled()`.
+- **State-Scoped Cleanup (`BehaviorState`):** Rather than coupling exit hooks to core `Behavior` transitions, a lightweight `BehaviorState<SessionPhase>` tracks the active phase and executes state-scoped `onExit` cleanup callbacks (such as cancelling the inactivity timer when leaving `authenticatedState`).
+- **Actor-Scoped Termination & Child Workers (`ctx.onStop` & `ctx.spawn`):** During setup (`createSessionBehavior`), `fsm.dispose` is bound once to `ctx.onStop(...)` so active state resources are cleaned up if the actor stops abruptly, while authentication runs inside an ephemeral child worker (`auth_worker`).
 
 {{example:example/session_functional.dart}}
 

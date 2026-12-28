@@ -42,33 +42,12 @@ final class Behavior<Msg> {
   /// directive such as [Behavior.same] or [Behavior.stopped]).
   final BehaviorKind kind;
 
-  /// Optional hook invoked whenever the actor transitions out of this behavior
-  /// instance into a new behavior instance (including re-entering the same state
-  /// function with updated parameters) or when the actor stops.
-  ///
-  /// Not invoked when returning [Behavior.same], [Behavior.ignored], or
-  /// [Behavior.unhandled].
-  final void Function()? onExit;
-
-  /// Optional cleanup hook invoked once when the actor permanently terminates,
-  /// guaranteed to run *after* all child actors spawned via
-  /// [ActorContext.spawn] have been stopped.
-  final void Function()? onStop;
-
-  bool _isExitCalled = false;
-
-  bool _isStopCalled = false;
-
-  /// Creates an active [Behavior] driven by the message-handling function [fn],
-  /// with optional [onExit] state-transition and [onStop] termination hooks.
-  Behavior(Behavior<Msg> Function(Msg message) fn, {this.onExit, this.onStop})
+  /// Creates an active [Behavior] driven by the message-handling function [fn].
+  Behavior(Behavior<Msg> Function(Msg message) fn)
       : _fn = fn,
         kind = BehaviorKind.active;
 
-  Behavior._internal(this.kind)
-      : _fn = _voidAction,
-        onExit = null,
-        onStop = null;
+  Behavior._internal(this.kind) : _fn = _voidAction;
 
   /// Whether this behavior is a terminal directive ([Behavior.stopped]).
   bool get isStopped => kind == BehaviorKind.stopped;
@@ -87,33 +66,11 @@ final class Behavior<Msg> {
     return _fn(message as Msg);
   }
 
-  /// Invokes [behavior]'s [onExit] cleanup hook at most once.
-  static void exit(AnyBehavior behavior) {
-    final onExit = behavior.onExit;
-    if (onExit == null || behavior._isExitCalled) {
-      return;
-    }
-
-    behavior._isExitCalled = true;
-    onExit();
-  }
-
   /// Intentionally ignores the message without changing behavior or logging a warning.
   static Behavior<Never> ignored() => _ignoredInstance;
 
-  /// Keeps the current behavior unchanged without triggering [onExit].
+  /// Keeps the current behavior unchanged without triggering exit hooks.
   static Behavior<Never> same() => _sameInstance;
-
-  /// Invokes [behavior]'s [onStop] cleanup hook at most once.
-  static void stop(AnyBehavior behavior) {
-    final onStop = behavior.onStop;
-    if (onStop == null || behavior._isStopCalled) {
-      return;
-    }
-
-    behavior._isStopCalled = true;
-    onStop();
-  }
 
   /// Creates a terminal behavior indicating that the actor has stopped.
   static Behavior<Never> stopped() => _stoppedInstance;
@@ -129,7 +86,7 @@ enum BehaviorKind {
   /// Active behavior with a message handler function.
   active,
 
-  /// Keeps the current behavior unchanged without triggering `onExit`.
+  /// Keeps the current behavior unchanged without triggering exit hooks.
   same,
 
   /// Intentionally ignores the message without logging a warning.

@@ -58,11 +58,12 @@ Behavior<Cmd> createEventSourcedBehavior<Cmd, Event, State>(
     snapshotEvery: snapshotEvery,
   );
 
+  if (onStop != null) {
+    ctx.onStop(onStop);
+  }
+
   machine.recover(onRecoveryCompleted);
-  return Behavior<Cmd>(
-    machine.handleCommand,
-    onStop: onStop,
-  );
+  return Behavior<Cmd>(machine.handleCommand);
 }
 
 /// Function signature evaluating an incoming [command] against the current
@@ -79,7 +80,7 @@ typedef CommandHandler<Cmd, Event, State> = Effect<Event, State> Function(
 );
 
 /// Pure, deterministic domain reducer that folds a single persisted [event]
-/// into the current [state] to produce the next state [S].
+/// into the current [state] to produce the next state [State].
 ///
 /// Must be free of side effects (no I/O, timers, or message sending), as it
 /// is invoked both during live command processing and during state recovery
@@ -435,19 +436,19 @@ final class _PersistEffect<Event, State> extends Effect<Event, State> {
 
 /// Convenience extension on [ActorContext] for spawning supervised child
 /// event-sourced actors from inside a parent actor's [Behavior].
-extension EventSourcedContextExtension<ParentMsg> on ActorContext<ParentMsg> {
+extension EventSourcedContextExtension<Msg> on ActorContext<Msg> {
   /// Spawns a child event-sourced actor named [name] owned by this actor
   /// (`self`) and backed by [journal] under [persistenceId].
   ///
   /// Upon startup, the actor automatically recovers its state before
-  /// processing incoming commands of type [C]:
+  /// processing incoming commands of type [Cmd]:
   /// 1. Loads the latest [StateSnapshot] from [journal] (falling back to
   ///    [emptyState] with sequence number `0` if none exists).
   /// 2. Replays all persisted events after the snapshot through [eventHandler]
-  ///    to reconstruct the latest state [S].
+  ///    to reconstruct the latest state [State].
   /// 3. Invokes [onRecoveryCompleted] (if provided) with the recovered state.
   ///
-  /// For each subsequent command [C], [commandHandler] produces an [Effect]
+  /// For each subsequent command [Cmd], [commandHandler] produces an [Effect]
   /// describing events to append to [journal] before updating state via
   /// [eventHandler] and executing side effects:
   /// - [snapshotEvery]: optional event interval at which a [StateSnapshot] is
@@ -494,14 +495,14 @@ extension EventSourcedSystemExtension on ActorSystem {
   /// Because it is spawned directly on this [ActorSystem], the actor runs as a
   /// top-level entity governed by the system's root supervision strategy. Upon
   /// startup, it automatically recovers its state before accepting commands of
-  /// type [C]:
+  /// type [Cmd]:
   /// 1. Loads the latest [StateSnapshot] from [journal] (or starts from
   ///    [emptyState] at sequence number `0` if none exists).
   /// 2. Replays all subsequent persisted events from [journal] through
-  ///    [eventHandler] to rebuild the current state [S].
+  ///    [eventHandler] to rebuild the current state [State].
   /// 3. Invokes [onRecoveryCompleted] (if provided) with the recovered state.
   ///
-  /// Each incoming command [C] is evaluated by [commandHandler] to produce an
+  /// Each incoming command [Cmd] is evaluated by [commandHandler] to produce an
   /// [Effect] specifying which events to append to [journal], how to fold them
   /// into state via [eventHandler], and which side effects to run:
   /// - [snapshotEvery]: optional event interval at which a [StateSnapshot] is

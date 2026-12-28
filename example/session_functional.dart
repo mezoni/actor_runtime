@@ -1,8 +1,9 @@
 import 'dart:async';
 
 import 'package:actor_runtime/actors.dart';
+import 'package:actor_runtime/extensions/behavior_state.dart';
 
-// 1. Sealed message protocol.
+// 1. Sealed message protocol & logical phase marker.
 sealed class SessionMsg {}
 
 final class Connect extends SessionMsg {
@@ -30,116 +31,151 @@ final class _InactivityTimeout extends SessionMsg {}
 
 final class Disconnect extends SessionMsg {}
 
-// 2. Functional states.
+enum SessionPhase { disconnected, connecting, authenticated }
+
+// 2. Functional states & setup.
+
+/// Entry setup function: initializes [BehaviorState], binds disposal to
+/// [ActorContext.onStop], and returns the initial behavior.
+Behavior<SessionMsg> createSessionBehavior(ActorContext<SessionMsg> ctx) {
+  final fsm = BehaviorState(
+    SessionPhase.disconnected,
+    onExit: () => ctx.system.log('[Session] Leaving disconnected state.'),
+  );
+
+  ctx.onStop(() {
+    final lastPhase = fsm.state;
+    fsm.dispose();
+    ctx.system.log('[Session] Closed in phase: ${lastPhase.name}.');
+  });
+
+  return disconnectedState(ctx, fsm);
+}
 
 /// State 1: Disconnected — only accepts [Connect] or [Disconnect].
-Behavior<SessionMsg> disconnectedState(ActorContext<SessionMsg> ctx) {
-  return Behavior(
-    (msg) {
-      switch (msg) {
-        case Connect(:final token):
-          ctx.system.log('[Session] Connecting with token "$token"...');
+Behavior<SessionMsg> disconnectedState(
+  ActorContext<SessionMsg> ctx,
+  BehaviorState<SessionPhase> fsm,
+) {
+  return Behavior((msg) {
+    switch (msg) {
+      case Connect(:final token):
+        ctx.system.log('[Session] Connecting with token "$token"...');
 
-          final authWorker = ctx.spawn<String>('auth_worker', (workerCtx) {
-            return Behavior((t) {
-              if (t == 'secret_token') {
-                ctx.send(ctx.self, _AuthSucceeded('user_42'));
-              } else {
-                ctx.send(ctx.self, _AuthFailed('invalid token'));
-              }
-              return Behavior.stopped();
-            });
+        final authWorker = ctx.spawn<String>('auth_worker', (workerCtx) {
+          return Behavior((t) {
+            if (t == 'secret_token') {
+              ctx.send(ctx.self, _AuthSucceeded('user_42'));
+            } else {
+              ctx.send(ctx.self, _AuthFailed('invalid token'));
+            }
+            return Behavior.stopped();
           });
+        });
 
-          ctx.send(authWorker, token);
-          return connectingState(ctx);
+        ctx.send(authWorker, token);
+        fsm.switchState(
+          SessionPhase.connecting,
+          onExit: () => ctx.system.log('[Session] Leaving connecting state.'),
+        );
+        return connectingState(ctx, fsm);
 
-        case Disconnect():
-          return Behavior.stopped();
+      case Disconnect():
+        return Behavior.stopped();
 
-        default:
-          return Behavior.unhandled();
-      }
-    },
-    onStop: () => ctx.system.log('[Session] Closed from disconnected state.'),
-  );
+      default:
+        return Behavior.unhandled();
+    }
+  });
 }
 
 /// State 2: Connecting — waits for [_AuthSucceeded] or [_AuthFailed].
-Behavior<SessionMsg> connectingState(ActorContext<SessionMsg> ctx) {
-  return Behavior(
-    (msg) {
-      switch (msg) {
-        case _AuthSucceeded(:final userId):
-          ctx.system.log('[Session] Authenticated as $userId.');
-          return authenticatedState(ctx, userId: userId, commandCount: 0);
+Behavior<SessionMsg> connectingState(
+  ActorContext<SessionMsg> ctx,
+  BehaviorState<SessionPhase> fsm,
+) {
+  return Behavior((msg) {
+    switch (msg) {
+      case _AuthSucceeded(:final userId):
+        ctx.system.log('[Session] Authenticated as $userId.');
+        return authenticatedState(ctx, fsm, userId: userId);
 
-        case _AuthFailed(:final reason):
-          ctx.system.log(
-              '[Session] Auth failed ($reason). Returning to disconnected.');
-          return disconnectedState(ctx);
+      case _AuthFailed(:final reason):
+        ctx.system
+            .log('[Session] Auth failed ($reason). Returning to disconnected.');
+        fsm.switchState(
+          SessionPhase.disconnected,
+          onExit: () => ctx.system.log('[Session] Leaving disconnected state.'),
+        );
+        return disconnectedState(ctx, fsm);
 
-        case Disconnect():
-          return Behavior.stopped();
+      case Disconnect():
+        return Behavior.stopped();
 
-        default:
-          return Behavior.unhandled();
-      }
-    },
-    onStop: () => ctx.system.log('[Session] Socket closed during connection.'),
-  );
+      default:
+        return Behavior.unhandled();
+    }
+  });
 }
 
 /// State 3: Authenticated — handles commands and manages an inactivity timer.
 Behavior<SessionMsg> authenticatedState(
-  ActorContext<SessionMsg> ctx, {
+  ActorContext<SessionMsg> ctx,
+  BehaviorState<SessionPhase> fsm, {
   required String userId,
-  required int commandCount,
 }) {
-  final idleTimer = ctx.scheduleSelf(
-    _InactivityTimeout(),
-    const Duration(milliseconds: 120),
-  );
+  var commandCount = 0;
 
-  return Behavior(
-    (msg) {
-      switch (msg) {
-        case SendCommand(:final payload, :final replyTo):
-          final nextCount = commandCount + 1;
-          ctx.send(replyTo, 'ACK[$userId #$nextCount]: $payload');
-          return authenticatedState(
-            ctx,
-            userId: userId,
-            commandCount: nextCount,
-          );
+  Timer startIdleTimer() => ctx.scheduleSelf(
+        _InactivityTimeout(),
+        const Duration(milliseconds: 120),
+      );
 
-        case _InactivityTimeout():
-          ctx.system.log('[Session] Idle timeout for $userId. Disconnecting.');
-          return disconnectedState(ctx);
+  var idleTimer = startIdleTimer();
 
-        case Disconnect():
-          return Behavior.stopped();
-
-        default:
-          return Behavior.unhandled();
-      }
-    },
+  fsm.switchState(
+    SessionPhase.authenticated,
     onExit: () {
       idleTimer.cancel();
       ctx.system.log('[Session] Cancelled idle timer for $userId.');
     },
-    onStop: () => ctx.system.log('[Session] Socket closed for $userId.'),
   );
+
+  return Behavior((msg) {
+    switch (msg) {
+      case SendCommand(:final payload, :final replyTo):
+        commandCount++;
+        ctx.send(replyTo, 'ACK[$userId #$commandCount]: $payload');
+        idleTimer.cancel();
+        idleTimer = startIdleTimer();
+        return Behavior.same();
+
+      case _InactivityTimeout():
+        ctx.system.log('[Session] Idle timeout for $userId. Disconnecting.');
+        fsm.switchState(
+          SessionPhase.disconnected,
+          onExit: () => ctx.system.log('[Session] Leaving disconnected state.'),
+        );
+        return disconnectedState(ctx, fsm);
+
+      case Disconnect():
+        return Behavior.stopped();
+
+      default:
+        return Behavior.unhandled();
+    }
+  });
 }
 
 /// Demonstrates a multi-phase functional actor using state functions, child
-/// workers, lifecycle hooks (`onExit`, `onStop`), and self-scheduled timers.
+/// workers, [BehaviorState] exit hooks, [ActorContext.onStop], and self-scheduled
+/// timers.
 Future<void> main() async {
   final system = ActorSystem(onLog: print);
 
   final session = system.spawn<SessionMsg>(
     'session',
-    disconnectedState,
+    createSessionBehavior,
   );
 
   final client = system.spawn<String>('client', (_) {
@@ -168,6 +204,6 @@ Future<void> main() async {
   // 5. Wait for inactivity timeout -> transitions back to disconnected.
   await Future<void>.delayed(const Duration(milliseconds: 150));
 
-  await Future<void>.delayed(Duration(milliseconds: 200));
+  await Future<void>.delayed(const Duration(milliseconds: 200));
   system.terminateAll();
 }

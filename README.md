@@ -14,7 +14,8 @@ Actor model library with typed behaviors and causal event tracking, inspired by 
     - [Request-Reply with `MessageEnvelope` and \`ActorContext.ask\`\`](#request-reply-with-messageenvelope-and-actorcontextask)
     - [Request-Reply Performance Benchmark (`Ping-Pong` vs `ActorContext.ask` vs `system.ask`)](#request-reply-performance-benchmark-ping-pong-vs-actorcontextask-vs-systemask)
     - [Concurrent Task Coordination (`TaskCoordinator`)](#concurrent-task-coordination-taskcoordinator)
-    - [Session Lifecycle: Functional Behavior Style](#session-lifecycle-functional-behavior-style)
+    - [Cancellable Async Invocations with `Invoke` and `AbortController`](#cancellable-async-invocations-with-invoke-and-abortcontroller)
+    - [Multi-Phase Functional Actor with `BehaviorState` and `ActorContext.onStop`](#multi-phase-functional-actor-with-behaviorstate-and-actorcontextonstop)
     - [Session Lifecycle: Declarative FSM (`FsmBehaviorLogic`)](#session-lifecycle-declarative-fsm-fsmbehaviorlogic)
     - [Reactive State \& Selectors (`spawnStateful` \& `selectState`)](#reactive-state--selectors-spawnstateful--selectstate)
     - [Offloading CPU-Bound Work to Isolates (`spawnInIsolate` vs `IsolateWorker`)](#offloading-cpu-bound-work-to-isolates-spawninisolate-vs-isolateworker)
@@ -100,7 +101,6 @@ The core library stays minimal by design, exposing clean hooks and context primi
 
 **Included extensions:**
 
-- `abort_controller`
 - `actor_test_kit`
 - `causal_formatters`
 - `causal_tracer`
@@ -113,7 +113,6 @@ The core library stays minimal by design, exposing clean hooks and context primi
 - `isolate_actor`
 - `isolate_worker`
 - `json_file_journal`
-- `observable`
 - `persistence`
 - `remote_node`
 - `remote_transport`
@@ -124,6 +123,13 @@ The core library stays minimal by design, exposing clean hooks and context primi
 - `task_coordinator`
 - `throttler`
 - `websocket_transport`
+
+**Primitives & utilities:**
+
+- `abort_controller`
+- `behavior_state`
+- `invoke`
+- `observable`
 
 ## Examples
 
@@ -577,30 +583,30 @@ Output:
 Cycles: 5 x 1000 requests
 
 Cycle 1:
-  Ping-Pong:               36.41 ms (36405 ns/op)
-  ActorContext.ask:        19.47 ms (19466 ns/op)
-  system.ask (tempActor): 136.34 ms (136342 ns/op)
+  Ping-Pong:               48.46 ms (48461 ns/op)
+  ActorContext.ask:        21.05 ms (21047 ns/op)
+  system.ask (tempActor):  35.10 ms (35096 ns/op)
 Cycle 2:
-  Ping-Pong:               19.61 ms (19615 ns/op)
-  ActorContext.ask:        46.59 ms (46593 ns/op)
-  system.ask (tempActor):  34.77 ms (34765 ns/op)
+  Ping-Pong:               19.80 ms (19797 ns/op)
+  ActorContext.ask:        17.99 ms (17987 ns/op)
+  system.ask (tempActor):  54.18 ms (54183 ns/op)
 Cycle 3:
-  Ping-Pong:               17.62 ms (17617 ns/op)
-  ActorContext.ask:        12.13 ms (12129 ns/op)
-  system.ask (tempActor):  21.08 ms (21078 ns/op)
+  Ping-Pong:               30.58 ms (30578 ns/op)
+  ActorContext.ask:        23.03 ms (23033 ns/op)
+  system.ask (tempActor):  60.22 ms (60223 ns/op)
 Cycle 4:
-  Ping-Pong:               17.32 ms (17318 ns/op)
-  ActorContext.ask:         6.81 ms ( 6806 ns/op)
-  system.ask (tempActor):  13.77 ms (13773 ns/op)
+  Ping-Pong:               19.27 ms (19270 ns/op)
+  ActorContext.ask:        19.98 ms (19982 ns/op)
+  system.ask (tempActor):  34.04 ms (34039 ns/op)
 Cycle 5:
-  Ping-Pong:               20.65 ms (20647 ns/op)
-  ActorContext.ask:         6.70 ms ( 6703 ns/op)
-  system.ask (tempActor):  11.91 ms (11908 ns/op)
+  Ping-Pong:               22.91 ms (22914 ns/op)
+  ActorContext.ask:         9.01 ms ( 9010 ns/op)
+  system.ask (tempActor):  15.97 ms (15972 ns/op)
 
 --- Summary (Average over 5 cycles) ---
-Ping-Pong (send):             22.32 ms (22320 ns/op) (1.00x baseline)
-ActorContext.ask (in-cell):   18.34 ms (18339 ns/op) (0.82x vs ping-pong)
-system.ask (tempActor):       43.57 ms (43573 ns/op) (2.38x slower than ActorContext.ask)
+Ping-Pong (send):             28.20 ms (28204 ns/op) (1.00x baseline)
+ActorContext.ask (in-cell):   18.21 ms (18211 ns/op) (0.65x vs ping-pong)
+system.ask (tempActor):       39.90 ms (39902 ns/op) (2.19x slower than ActorContext.ask)
 ```
 
 ### Concurrent Task Coordination (`TaskCoordinator`)
@@ -819,9 +825,9 @@ Output:
   [UI] Screen updated for "dar": [dar_1, dar_2]
 [User] Types "dart"
   [API] Request ("dart") started (takes 40ms)
-  [API] Request ("dat") finished late, already aborted
   [API] Request ("dart") completed
   [UI] Screen updated for "dart": [dart_1, dart_2]
+  [API] Request ("dat") finished late, already aborted
 [User] Types "da"
   [API] Request ("da") started (takes 40ms)
   [API] Request ("da") completed
@@ -858,13 +864,213 @@ Output:
 [System] Actor SyncCoordinator<NIL, 3> terminated (ForcefullyStopped(manual)).
 ```
 
-### Session Lifecycle: Functional Behavior Style
+### Cancellable Async Invocations with `Invoke` and `AbortController`
 
-This example models a multi-phase client session (`disconnected` -> `connecting` -> `authenticated`) using core functional `Behavior` functions (see the next example for the same workflow implemented declaratively with `FsmBehaviorLogic`):
+This example demonstrates running cancellable asynchronous operations inside a functional actor (`loader`) without blocking its mailbox or leaking in-flight tasks when deadlines expire or the actor stops:
 
-- **Behavior-per-Phase:** Each session phase is represented by a dedicated `Behavior` factory (`disconnectedState`, `connectingState`, `authenticatedState`) that handles only the messages valid for that phase and returns `Behavior.unhandled()` for others.
-- **Ephemeral Child Workers:** During authentication, the actor spawns a short-lived `auth_worker` child actor that validates the token, replies to `ctx.self`, and stops (`Behavior.stopped()`).
-- **Lifecycle Hooks (`onExit` & `onStop`):** Entering `authenticatedState` schedules a self-addressed `_InactivityTimeout` timer (`ctx.scheduleSelf`), which is automatically canceled in `onExit` whenever the behavior is replaced, while `onStop` handles final cleanup on termination.
+- **Cooperative Cancellation & Actor Lifecycle (`AbortController` & `ctx.onStop`):** A single `AbortController` is created during actor setup and wired to `ctx.onStop(actorAbort.abort)`. Every `Invoke` receives `actorAbort.signal`, ensuring all in-flight asynchronous operations are immediately aborted if the actor terminates before completion.
+- **Per-Invocation Deadlines & Outcome Piping (`Invoke`):** Rather than manually managing `Timer` instances, tracking abort flags, or guarding against late completions, each `LoadProfile` command delegates execution to `Invoke<String, String>` backed by `ctx.scheduler.schedule`. `Invoke` propagates an inner `AbortSignal` into `_fetch` and pipes the outcome back to the actor's mailbox via `ctx.send(ctx.self, ...)` across `onDone`, `onError`, and `onTimeout` (aborting the inner signal with a `TimeoutException` when `timeout` expires).
+- **Single-Outcome Guarantee:** Once an invocation completes, fails, times out, or is aborted by its parent signal, all remaining timers and signal listeners are cleaned up automatically and any late completion is suppressed.
+
+[example/invoke.dart](https://github.com/mezoni/actor_runtime/blob/main/example/invoke.dart)
+
+```dart
+import 'dart:async';
+
+import 'package:actor_runtime/actors.dart';
+import 'package:actor_runtime/extensions/abort_controller.dart';
+import 'package:actor_runtime/extensions/invoke.dart';
+
+// 1. Sealed message protocol.
+sealed class ProfileMsg {}
+
+final class LoadProfile extends ProfileMsg {
+  final String userId;
+  final Duration latency;
+  final Duration? timeout;
+  final bool throwError;
+
+  LoadProfile(
+    this.userId, {
+    required this.latency,
+    this.timeout,
+    this.throwError = false,
+  });
+}
+
+final class _ProfileLoaded extends ProfileMsg {
+  final String data;
+  _ProfileLoaded(this.data);
+}
+
+final class _ProfileTimedOut extends ProfileMsg {
+  final String userId;
+  _ProfileTimedOut(this.userId);
+}
+
+final class _ProfileFailed extends ProfileMsg {
+  final Object error;
+  _ProfileFailed(this.error);
+}
+
+// 2. Simulated async network call supporting AbortSignal and simulated errors.
+Future<String> _fetch(
+  String url,
+  AbortSignal signal,
+  String userId, {
+  required Duration latency,
+  bool throwError = false,
+}) {
+  final completer = Completer<String>();
+  final timer = Timer(latency, () {
+    if (completer.isCompleted) {
+      return;
+    }
+    if (throwError) {
+      completer.completeError(
+        StateError('HTTP 500 while fetching "$userId" from $url'),
+        StackTrace.current,
+      );
+    } else {
+      completer.complete('Profile($userId) from $url');
+    }
+  });
+
+  signal.listen((reason) {
+    timer.cancel();
+    print('[_fetch] Aborted request for "$userId" -> $reason');
+    if (!completer.isCompleted) {
+      completer.completeError(reason, StackTrace.current);
+    }
+  });
+
+  return completer.future;
+}
+
+// 3. Actor behavior using Invoke + AbortController + ctx.onStop.
+Behavior<ProfileMsg> profileLoaderBehavior(ActorContext<ProfileMsg> ctx) {
+  final actorAbort = AbortController();
+  ctx.onStop(actorAbort.abort);
+
+  return Behavior((msg) {
+    switch (msg) {
+      case LoadProfile(
+          :final userId,
+          :final latency,
+          :final timeout,
+          :final throwError,
+        ):
+        ctx.system.log('[Loader] Starting fetch for "$userId"...');
+
+        Invoke<String, String>(
+          name: 'fetch:$userId',
+          arg: userId,
+          signal: actorAbort.signal,
+          timeout: timeout,
+          schedule: ctx.scheduler.schedule,
+          fn: (signal, id) => _fetch(
+            'https://example.com',
+            signal,
+            id,
+            latency: latency,
+            throwError: throwError,
+          ),
+          onDone: (data) => ctx.send(ctx.self, _ProfileLoaded(data)),
+          onTimeout: () => ctx.send(ctx.self, _ProfileTimedOut(userId)),
+          onError: (err, _) => ctx.send(ctx.self, _ProfileFailed(err)),
+        );
+        return Behavior.same();
+
+      case _ProfileLoaded(:final data):
+        ctx.system.log('[Loader] Success -> $data');
+        return Behavior.same();
+
+      case _ProfileTimedOut(:final userId):
+        ctx.system.log('[Loader] Timeout for "$userId"');
+        return Behavior.same();
+
+      case _ProfileFailed(:final error):
+        ctx.system.log('[Loader] Failed -> $error');
+        return Behavior.same();
+    }
+  });
+}
+
+Future<void> main() async {
+  final system = ActorSystem(onLog: print);
+  final loader = system.spawn<ProfileMsg>('loader', profileLoaderBehavior);
+
+  // 1. Fast request -> completes normally via onDone.
+  system.send(
+    loader,
+    LoadProfile(
+      'user_1',
+      latency: const Duration(milliseconds: 30),
+      timeout: const Duration(milliseconds: 150),
+    ),
+  );
+  await Future<void>.delayed(const Duration(milliseconds: 60));
+
+  // 2. Simulated failure -> triggers onError.
+  system.send(
+    loader,
+    LoadProfile(
+      'user_2',
+      latency: const Duration(milliseconds: 30),
+      throwError: true,
+    ),
+  );
+  await Future<void>.delayed(const Duration(milliseconds: 60));
+
+  // 3. Slow request -> aborts on 50ms timeout and triggers onTimeout.
+  system.send(
+    loader,
+    LoadProfile(
+      'user_3',
+      latency: const Duration(milliseconds: 200),
+      timeout: const Duration(milliseconds: 50),
+    ),
+  );
+  await Future<void>.delayed(const Duration(milliseconds: 80));
+
+  // 4. In-flight request aborted when actor stops (via ctx.onStop).
+  system.send(
+    loader,
+    LoadProfile(
+      'user_4',
+      latency: const Duration(milliseconds: 300),
+    ),
+  );
+  await Future<void>.delayed(const Duration(milliseconds: 30));
+  system.stop(loader);
+
+  await Future<void>.delayed(const Duration(milliseconds: 100));
+  system.terminateAll();
+}
+```
+
+Output:
+
+```txt
+[Loader] Starting fetch for "user_1"...
+[Loader] Success -> Profile(user_1) from https://example.com
+[Loader] Starting fetch for "user_2"...
+[Loader] Failed -> Bad state: HTTP 500 while fetching "user_2" from https://example.com
+[Loader] Starting fetch for "user_3"...
+[_fetch] Aborted request for "user_3" -> TimeoutException after 0:00:00.050000: Invocation "fetch:user_3" timed out
+[Loader] Timeout for "user_3"
+[Loader] Starting fetch for "user_4"...
+[System] Actor loader<NIL, 0> terminated (ForcefullyStopped(manual)).
+[_fetch] Aborted request for "user_4" -> AbortException
+```
+
+### Multi-Phase Functional Actor with `BehaviorState` and `ActorContext.onStop`
+
+This example demonstrates modeling a multi-phase connection lifecycle (`disconnected` -> `connecting` -> `authenticated`) using pure state functions, an actor-scoped termination hook, and an external state tracker without heavy FSM boilerplate:
+
+- **Explicit State Functions & Sealed Protocols:** Messages are modeled as a `sealed` class hierarchy (`SessionMsg`), while each phase (`disconnectedState`, `connectingState`, `authenticatedState`) is a standalone function returning a `Behavior<SessionMsg>` so invalid commands for the current phase naturally resolve to `Behavior.unhandled()`.
+- **State-Scoped Cleanup (`BehaviorState`):** Rather than coupling exit hooks to core `Behavior` transitions, a lightweight `BehaviorState<SessionPhase>` tracks the active phase and executes state-scoped `onExit` cleanup callbacks (such as cancelling the inactivity timer when leaving `authenticatedState`).
+- **Actor-Scoped Termination & Child Workers (`ctx.onStop` & `ctx.spawn`):** During setup (`createSessionBehavior`), `fsm.dispose` is bound once to `ctx.onStop(...)` so active state resources are cleaned up if the actor stops abruptly, while authentication runs inside an ephemeral child worker (`auth_worker`).
 
 [example/session_functional.dart](https://github.com/mezoni/actor_runtime/blob/main/example/session_functional.dart)
 
@@ -872,8 +1078,9 @@ This example models a multi-phase client session (`disconnected` -> `connecting`
 import 'dart:async';
 
 import 'package:actor_runtime/actors.dart';
+import 'package:actor_runtime/extensions/behavior_state.dart';
 
-// 1. Sealed message protocol.
+// 1. Sealed message protocol & logical phase marker.
 sealed class SessionMsg {}
 
 final class Connect extends SessionMsg {
@@ -901,116 +1108,151 @@ final class _InactivityTimeout extends SessionMsg {}
 
 final class Disconnect extends SessionMsg {}
 
-// 2. Functional states.
+enum SessionPhase { disconnected, connecting, authenticated }
+
+// 2. Functional states & setup.
+
+/// Entry setup function: initializes [BehaviorState], binds disposal to
+/// [ActorContext.onStop], and returns the initial behavior.
+Behavior<SessionMsg> createSessionBehavior(ActorContext<SessionMsg> ctx) {
+  final fsm = BehaviorState(
+    SessionPhase.disconnected,
+    onExit: () => ctx.system.log('[Session] Leaving disconnected state.'),
+  );
+
+  ctx.onStop(() {
+    final lastPhase = fsm.state;
+    fsm.dispose();
+    ctx.system.log('[Session] Closed in phase: ${lastPhase.name}.');
+  });
+
+  return disconnectedState(ctx, fsm);
+}
 
 /// State 1: Disconnected — only accepts [Connect] or [Disconnect].
-Behavior<SessionMsg> disconnectedState(ActorContext<SessionMsg> ctx) {
-  return Behavior(
-    (msg) {
-      switch (msg) {
-        case Connect(:final token):
-          ctx.system.log('[Session] Connecting with token "$token"...');
+Behavior<SessionMsg> disconnectedState(
+  ActorContext<SessionMsg> ctx,
+  BehaviorState<SessionPhase> fsm,
+) {
+  return Behavior((msg) {
+    switch (msg) {
+      case Connect(:final token):
+        ctx.system.log('[Session] Connecting with token "$token"...');
 
-          final authWorker = ctx.spawn<String>('auth_worker', (workerCtx) {
-            return Behavior((t) {
-              if (t == 'secret_token') {
-                ctx.send(ctx.self, _AuthSucceeded('user_42'));
-              } else {
-                ctx.send(ctx.self, _AuthFailed('invalid token'));
-              }
-              return Behavior.stopped();
-            });
+        final authWorker = ctx.spawn<String>('auth_worker', (workerCtx) {
+          return Behavior((t) {
+            if (t == 'secret_token') {
+              ctx.send(ctx.self, _AuthSucceeded('user_42'));
+            } else {
+              ctx.send(ctx.self, _AuthFailed('invalid token'));
+            }
+            return Behavior.stopped();
           });
+        });
 
-          ctx.send(authWorker, token);
-          return connectingState(ctx);
+        ctx.send(authWorker, token);
+        fsm.switchState(
+          SessionPhase.connecting,
+          onExit: () => ctx.system.log('[Session] Leaving connecting state.'),
+        );
+        return connectingState(ctx, fsm);
 
-        case Disconnect():
-          return Behavior.stopped();
+      case Disconnect():
+        return Behavior.stopped();
 
-        default:
-          return Behavior.unhandled();
-      }
-    },
-    onStop: () => ctx.system.log('[Session] Closed from disconnected state.'),
-  );
+      default:
+        return Behavior.unhandled();
+    }
+  });
 }
 
 /// State 2: Connecting — waits for [_AuthSucceeded] or [_AuthFailed].
-Behavior<SessionMsg> connectingState(ActorContext<SessionMsg> ctx) {
-  return Behavior(
-    (msg) {
-      switch (msg) {
-        case _AuthSucceeded(:final userId):
-          ctx.system.log('[Session] Authenticated as $userId.');
-          return authenticatedState(ctx, userId: userId, commandCount: 0);
+Behavior<SessionMsg> connectingState(
+  ActorContext<SessionMsg> ctx,
+  BehaviorState<SessionPhase> fsm,
+) {
+  return Behavior((msg) {
+    switch (msg) {
+      case _AuthSucceeded(:final userId):
+        ctx.system.log('[Session] Authenticated as $userId.');
+        return authenticatedState(ctx, fsm, userId: userId);
 
-        case _AuthFailed(:final reason):
-          ctx.system.log(
-              '[Session] Auth failed ($reason). Returning to disconnected.');
-          return disconnectedState(ctx);
+      case _AuthFailed(:final reason):
+        ctx.system
+            .log('[Session] Auth failed ($reason). Returning to disconnected.');
+        fsm.switchState(
+          SessionPhase.disconnected,
+          onExit: () => ctx.system.log('[Session] Leaving disconnected state.'),
+        );
+        return disconnectedState(ctx, fsm);
 
-        case Disconnect():
-          return Behavior.stopped();
+      case Disconnect():
+        return Behavior.stopped();
 
-        default:
-          return Behavior.unhandled();
-      }
-    },
-    onStop: () => ctx.system.log('[Session] Socket closed during connection.'),
-  );
+      default:
+        return Behavior.unhandled();
+    }
+  });
 }
 
 /// State 3: Authenticated — handles commands and manages an inactivity timer.
 Behavior<SessionMsg> authenticatedState(
-  ActorContext<SessionMsg> ctx, {
+  ActorContext<SessionMsg> ctx,
+  BehaviorState<SessionPhase> fsm, {
   required String userId,
-  required int commandCount,
 }) {
-  final idleTimer = ctx.scheduleSelf(
-    _InactivityTimeout(),
-    const Duration(milliseconds: 120),
-  );
+  var commandCount = 0;
 
-  return Behavior(
-    (msg) {
-      switch (msg) {
-        case SendCommand(:final payload, :final replyTo):
-          final nextCount = commandCount + 1;
-          ctx.send(replyTo, 'ACK[$userId #$nextCount]: $payload');
-          return authenticatedState(
-            ctx,
-            userId: userId,
-            commandCount: nextCount,
-          );
+  Timer startIdleTimer() => ctx.scheduleSelf(
+        _InactivityTimeout(),
+        const Duration(milliseconds: 120),
+      );
 
-        case _InactivityTimeout():
-          ctx.system.log('[Session] Idle timeout for $userId. Disconnecting.');
-          return disconnectedState(ctx);
+  var idleTimer = startIdleTimer();
 
-        case Disconnect():
-          return Behavior.stopped();
-
-        default:
-          return Behavior.unhandled();
-      }
-    },
+  fsm.switchState(
+    SessionPhase.authenticated,
     onExit: () {
       idleTimer.cancel();
       ctx.system.log('[Session] Cancelled idle timer for $userId.');
     },
-    onStop: () => ctx.system.log('[Session] Socket closed for $userId.'),
   );
+
+  return Behavior((msg) {
+    switch (msg) {
+      case SendCommand(:final payload, :final replyTo):
+        commandCount++;
+        ctx.send(replyTo, 'ACK[$userId #$commandCount]: $payload');
+        idleTimer.cancel();
+        idleTimer = startIdleTimer();
+        return Behavior.same();
+
+      case _InactivityTimeout():
+        ctx.system.log('[Session] Idle timeout for $userId. Disconnecting.');
+        fsm.switchState(
+          SessionPhase.disconnected,
+          onExit: () => ctx.system.log('[Session] Leaving disconnected state.'),
+        );
+        return disconnectedState(ctx, fsm);
+
+      case Disconnect():
+        return Behavior.stopped();
+
+      default:
+        return Behavior.unhandled();
+    }
+  });
 }
 
 /// Demonstrates a multi-phase functional actor using state functions, child
-/// workers, lifecycle hooks (`onExit`, `onStop`), and self-scheduled timers.
+/// workers, [BehaviorState] exit hooks, [ActorContext.onStop], and self-scheduled
+/// timers.
 Future<void> main() async {
   final system = ActorSystem(onLog: print);
 
   final session = system.spawn<SessionMsg>(
     'session',
-    disconnectedState,
+    createSessionBehavior,
   );
 
   final client = system.spawn<String>('client', (_) {
@@ -1039,7 +1281,7 @@ Future<void> main() async {
   // 5. Wait for inactivity timeout -> transitions back to disconnected.
   await Future<void>.delayed(const Duration(milliseconds: 150));
 
-  await Future<void>.delayed(Duration(milliseconds: 200));
+  await Future<void>.delayed(const Duration(milliseconds: 200));
   system.terminateAll();
 }
 ```
@@ -1049,19 +1291,22 @@ Output:
 ```txt
 [Unhandled] SendCommand was not handled by session<NIL, 0> in its current state.
 [Session] Connecting with token "wrong_token"...
+[Session] Leaving disconnected state.
 [System] Actor auth_worker<evt#2, 0> terminated (StoppedGracefully).
 [Session] Auth failed (invalid token). Returning to disconnected.
+[Session] Leaving connecting state.
 [Session] Connecting with token "secret_token"...
+[Session] Leaving disconnected state.
 [System] Actor auth_worker<evt#5, 0> terminated (StoppedGracefully).
 [Session] Authenticated as user_42.
-[Session] Cancelled idle timer for user_42.
-[Session] Cancelled idle timer for user_42.
+[Session] Leaving connecting state.
 Client received -> ACK[user_42 #1]: fetch_profile
 Client received -> ACK[user_42 #2]: update_status
 [Session] Idle timeout for user_42. Disconnecting.
 [Session] Cancelled idle timer for user_42.
 [System] Actor session<NIL, 0> terminated (ForcefullyStopped(manual)).
-[Session] Closed from disconnected state.
+[Session] Leaving disconnected state.
+[Session] Closed in phase: disconnected.
 [System] Actor client<NIL, 1> terminated (ForcefullyStopped(manual)).
 ```
 
@@ -1556,72 +1801,14 @@ Output:
 ```txt
 --- Full Actor Bridge (spawnInIsolate + ask) ---
 [Main Thread] Heartbeat #1 (UI responsive)
-[Main Thread] Heartbeat #2 (UI responsive)
-[Main Thread] Heartbeat #3 (UI responsive)
-[Main Thread] Heartbeat #4 (UI responsive)
-[Main Thread] Heartbeat #5 (UI responsive)
-[Main Thread] Heartbeat #6 (UI responsive)
-[Main Thread] Heartbeat #7 (UI responsive)
-[Main Thread] Heartbeat #8 (UI responsive)
-[Main Thread] Heartbeat #9 (UI responsive)
-[Main Thread] Heartbeat #10 (UI responsive)
-[Main Thread] Heartbeat #11 (UI responsive)
-[Main Thread] Heartbeat #12 (UI responsive)
-[Main Thread] Heartbeat #13 (UI responsive)
-[Main Thread] Heartbeat #14 (UI responsive)
-[Main Thread] Heartbeat #15 (UI responsive)
-[Main Thread] Heartbeat #16 (UI responsive)
-[Main Thread] Heartbeat #17 (UI responsive)
-[Main Thread] Heartbeat #18 (UI responsive)
-[Main Thread] Heartbeat #19 (UI responsive)
-[Main Thread] Heartbeat #20 (UI responsive)
-[Main Thread] Heartbeat #21 (UI responsive)
-[Main Thread] Heartbeat #22 (UI responsive)
-[Main Thread] Heartbeat #23 (UI responsive)
-[Main Thread] Heartbeat #24 (UI responsive)
-[Main Thread] Heartbeat #25 (UI responsive)
 [Main Thread] Heartbeat #26 (UI responsive)
-[Main Thread] Heartbeat #27 (UI responsive)
-[Main Thread] Heartbeat #28 (UI responsive)
-[Main Thread] Heartbeat #29 (UI responsive)
-[Main Thread] Heartbeat #30 (UI responsive)
-[Main Thread] Heartbeat #31 (UI responsive)
-[Main Thread] Heartbeat #32 (UI responsive)
-[Main Thread] Heartbeat #33 (UI responsive)
-[Main Thread] Heartbeat #34 (UI responsive)
-[Main Thread] Heartbeat #35 (UI responsive)
-[Main Thread] Heartbeat #36 (UI responsive)
-[Main Thread] Heartbeat #37 (UI responsive)
-[Main Thread] Heartbeat #38 (UI responsive)
-[Main Thread] Heartbeat #39 (UI responsive)
 [Main Thread] Actor result: 216816 primes found.
   [System] Actor AskTemp_MathIsolateActor<NIL, 1> terminated (StoppedGracefully).
   [System] Actor MathIsolateActor<NIL, 0> terminated (ForcefullyStopped(manual)).
 
 --- IsolateWorker Facade (spawnIsolateWorker + execute) ---
-[Main Thread] Heartbeat #1 (UI responsive)
-[Main Thread] Heartbeat #2 (UI responsive)
-[Main Thread] Heartbeat #3 (UI responsive)
-[Main Thread] Heartbeat #4 (UI responsive)
-[Main Thread] Heartbeat #5 (UI responsive)
-[Main Thread] Heartbeat #6 (UI responsive)
-[Main Thread] Heartbeat #7 (UI responsive)
-[Main Thread] Heartbeat #8 (UI responsive)
-[Main Thread] Heartbeat #9 (UI responsive)
-[Main Thread] Heartbeat #10 (UI responsive)
-[Main Thread] Heartbeat #11 (UI responsive)
 [Main Thread] Heartbeat #12 (UI responsive)
-[Main Thread] Heartbeat #13 (UI responsive)
-[Main Thread] Heartbeat #14 (UI responsive)
-[Main Thread] Heartbeat #15 (UI responsive)
-[Main Thread] Heartbeat #16 (UI responsive)
-[Main Thread] Heartbeat #17 (UI responsive)
-[Main Thread] Heartbeat #18 (UI responsive)
-[Main Thread] Heartbeat #19 (UI responsive)
-[Main Thread] Heartbeat #24 (UI responsive)
-[Main Thread] Heartbeat #25 (UI responsive)
 [Main Thread] Heartbeat #26 (UI responsive)
-[Main Thread] Heartbeat #28 (UI responsive)
 [Main Thread] Worker result: 216816 primes found.
   [System] Actor AskTemp_MathIsolateWorker<NIL, 3> terminated (StoppedGracefully).
   [System] Actor MathIsolateWorker<NIL, 2> terminated (ForcefullyStopped(manual)).
@@ -1788,8 +1975,7 @@ Output:
 ```txt
 [Main] 1. Sending ComputePrimeCount via system.ask...
 [Main UI Thread] Heartbeat #1 (UI responsive)
-[Main UI Thread] Heartbeat #2 (UI responsive)
-[Main UI Thread] Heartbeat #14 (UI responsive)
+[Main UI Thread] Heartbeat #13 (UI responsive)
 [Main]    -> Computed primes: 216816
   [System] Actor AskTemp_MathIsolateActor<NIL, 1> terminated (StoppedGracefully).
 [Main] 2. Sending same ComputePrimeCount via system.askAsync...
@@ -1916,9 +2102,9 @@ Output:
 --- 1. Isolate.run() / compute() (Unstoppable) ---
 [Isolate] step 1/5
 [Isolate] step 2/5
-[Main Thread] Triggering abort at 1009ms...
-[Main Thread] Aborted (AbortException) at 1017ms -> cannot stop Isolate.run()
 [Isolate] step 3/5
+[Main Thread] Triggering abort at 1233ms...
+[Main Thread] Aborted (AbortException) at 1240ms -> cannot stop Isolate.run()
 [Isolate] step 4/5
 [Isolate] step 5/5
 [Isolate] Done
@@ -1929,8 +2115,9 @@ Output:
 --- 2. IsolateWorker (Hard Stop via AbortSignal) ---
 [Isolate] step 1/5
 [Isolate] step 2/5
-[Main Thread] Triggering abort at 1002ms...
-[Main Thread] Aborted (AbortException) at 1002ms -> stopping worker
+[Isolate] step 3/5
+[Main Thread] Triggering abort at 1265ms...
+[Main Thread] Aborted (AbortException) at 1265ms -> stopping worker
   [System] Actor SteppedIsolateWorker<NIL, 0> terminated (ForcefullyStopped(manual)).
 [Main Thread] Worker failed: Bad state: Target actor SteppedIsolateWorker<NIL, 0> terminated before replying (ForcefullyStopped(manual))
   [System] Actor AskTemp_SteppedIsolateWorker<NIL, 1> terminated (StoppedGracefully).
@@ -2317,13 +2504,13 @@ Future<void> main() async {
 Output:
 
 ```txt
+[Analytics] Tracked UserLoggedIn
+[ProfileScreen] Rendering profile for @alice
+[Analytics] Tracked CartUpdated
+[CartBadge] Badge count -> 3
 
 --- Closing ProfileScreen ---
 [System] Actor ProfileScreen<NIL, 2> terminated (ForcefullyStopped(manual)).
-[Analytics] Tracked UserLoggedIn
-[DeadLetter] UserLoggedIn for ProfileScreen<NIL, 2> dropped (reason: actor stopped).
-[Analytics] Tracked CartUpdated
-[CartBadge] Badge count -> 3
 [Analytics] Tracked UserLoggedIn
 [Analytics] Tracked UserLoggedOut
 [System] Actor EventBus<NIL, 0> terminated (ForcefullyStopped(manual)).
@@ -2412,7 +2599,7 @@ Call failed: Bad state: Payment gateway 503 (attempt #1)
 [System] Actor AskTemp_PaymentGatewayBreaker<NIL, 2> terminated (StoppedGracefully).
 Call failed: Bad state: Payment gateway 503 (attempt #2)
 [System] Actor AskTemp_PaymentGatewayBreaker<NIL, 3> terminated (StoppedGracefully).
-Fast-failed: CircuitBreakerOpenException(PaymentGatewayBreaker is OPEN; retry after 0:00:00.296199)
+Fast-failed: CircuitBreakerOpenException(PaymentGatewayBreaker is OPEN; retry after 0:00:00.296996)
 [CircuitBreaker] PaymentGatewayBreaker<NIL, 0>: open -> halfOpen
 [StateChange] open -> halfOpen
 [CircuitBreaker] PaymentGatewayBreaker<NIL, 0>: halfOpen -> closed
@@ -2487,16 +2674,16 @@ Output:
 
 ```txt
 --- Wave 1: Burst of 5 ---
-[+ 21 ms] Dispatched: Wave 1 - Push #1
-[+ 22 ms] Dispatched: Wave 1 - Push #2
-[+124 ms] Dispatched: Wave 1 - Push #3
-[+125 ms] Dispatched: Wave 1 - Push #4
+[+ 20 ms] Dispatched: Wave 1 - Push #1
+[+ 21 ms] Dispatched: Wave 1 - Push #2
+[+123 ms] Dispatched: Wave 1 - Push #3
+[+124 ms] Dispatched: Wave 1 - Push #4
 [+226 ms] Dispatched: Wave 1 - Push #5
 
 --- Wave 2: After idle pause ---
-[+368 ms] Dispatched: Wave 2 - Push #1
-[+473 ms] Dispatched: Wave 2 - Push #2
-[+473 ms] Dispatched: Wave 2 - Push #3
+[+373 ms] Dispatched: Wave 2 - Push #1
+[+475 ms] Dispatched: Wave 2 - Push #2
+[+475 ms] Dispatched: Wave 2 - Push #3
   [System] Actor NotificationGateway<NIL, 0> terminated (ForcefullyStopped(manual)).
   [System] Actor NotificationRateLimiter<NIL, 1> terminated (ForcefullyStopped(manual)).
   [DeadLetter] _TargetStopped for NotificationRateLimiter<NIL, 1> dropped (reason: actor stopped).
@@ -2602,7 +2789,7 @@ Output:
 [DbWorker #2] Booted (healthy=true)
   [System] Actor AskTemp_DbConnection<NIL, 3> terminated (StoppedGracefully).
 [Client] Received: Profile(user_2) from worker #2
-  [System] Actor DbConnection-2<evt#5, 0> terminated (ForcefullyStopped(parentStopped)).
+  [System] Actor DbConnection-2<evt#4, 0> terminated (ForcefullyStopped(parentStopped)).
   [System] Actor DbConnection<NIL, 0> terminated (ForcefullyStopped(manual)).
 ```
 
@@ -3201,12 +3388,12 @@ Remote request timed out: TimeoutException: Actor remote(greeter@inmem://greeter
 === Step 2: WebSocketTransport ===
 [Server] [System] Actor InboundReplyBridge#_reply_1<NIL, 2> terminated (StoppedGracefully).
 [Client] [System] Actor RemoteReplyBridge#_reply_1<NIL, 3> terminated (StoppedGracefully).
-[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:39153)<NIL, 2> terminated (StoppedGracefully).
-Remote reply: Hello, Alice! (from 127.0.0.1:39153)
-[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:39153)<NIL, 4> terminated (ForcefullyStopped(idleTimeout)).
-Remote request timed out: TimeoutException: Actor remote(greeter@ws://127.0.0.1:39153)<NIL, 1> did not respond within 0:00:00.200000
+[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:37309)<NIL, 2> terminated (StoppedGracefully).
+Remote reply: Hello, Alice! (from 127.0.0.1:37309)
+[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:37309)<NIL, 4> terminated (ForcefullyStopped(idleTimeout)).
+Remote request timed out: TimeoutException: Actor remote(greeter@ws://127.0.0.1:37309)<NIL, 1> did not respond within 0:00:00.200000
 [Client] [System] Actor RemoteReplyBridge#_reply_2<NIL, 5> terminated (StoppedGracefully).
-[Client] [System] Actor remote(greeter@ws://127.0.0.1:39153)<NIL, 1> terminated (ForcefullyStopped(manual)).
+[Client] [System] Actor remote(greeter@ws://127.0.0.1:37309)<NIL, 1> terminated (ForcefullyStopped(manual)).
 [Client] [System] Actor ActorNodeCoordinator<NIL, 0> terminated (ForcefullyStopped(manual)).
 [Server] [System] Actor InboundReplyBridge#_reply_2<NIL, 3> terminated (ForcefullyStopped(manual)).
 [Server] [System] Actor ActorNodeCoordinator<NIL, 0> terminated (ForcefullyStopped(manual)).

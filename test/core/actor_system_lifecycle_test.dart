@@ -18,9 +18,9 @@ void main() {
       var stopHookCalled = false;
 
       final ref = kit.system.spawn<String>('worker', (ctx) {
+        ctx.onStop(() => stopHookCalled = true);
         return Behavior(
           (msg) => msg == 'quit' ? Behavior.stopped() : Behavior.same(),
-          onStop: () => stopHookCalled = true,
         );
       });
 
@@ -81,34 +81,23 @@ void main() {
 
       parentRef = kit.system.spawn<String>('parent', (parentCtx) {
         child1Ref = parentCtx.spawn<String>('child1', (child1Ctx) {
-          grandChildRef = child1Ctx.spawn<String>('grandchild', (_) {
-            return Behavior(
-              (_) => Behavior.same(),
-              onExit: () => cleanupOrder.add('grandchild:exit'),
-              onStop: () => cleanupOrder.add('grandchild:stop'),
-            );
+          grandChildRef =
+              child1Ctx.spawn<String>('grandchild', (grandChildCtx) {
+            grandChildCtx.onStop(() => cleanupOrder.add('grandchild:stop'));
+            return Behavior((_) => Behavior.same());
           });
 
-          return Behavior(
-            (_) => Behavior.same(),
-            onExit: () => cleanupOrder.add('child1:exit'),
-            onStop: () => cleanupOrder.add('child1:stop'),
-          );
+          child1Ctx.onStop(() => cleanupOrder.add('child1:stop'));
+          return Behavior((_) => Behavior.same());
         });
 
-        child2Ref = parentCtx.spawn<String>('child2', (_) {
-          return Behavior(
-            (_) => Behavior.same(),
-            onExit: () => cleanupOrder.add('child2:exit'),
-            onStop: () => cleanupOrder.add('child2:stop'),
-          );
+        child2Ref = parentCtx.spawn<String>('child2', (child2Ctx) {
+          child2Ctx.onStop(() => cleanupOrder.add('child2:stop'));
+          return Behavior((_) => Behavior.same());
         });
 
-        return Behavior(
-          (_) => Behavior.same(),
-          onExit: () => cleanupOrder.add('parent:exit'),
-          onStop: () => cleanupOrder.add('parent:stop'),
-        );
+        parentCtx.onStop(() => cleanupOrder.add('parent:stop'));
+        return Behavior((_) => Behavior.same());
       });
 
       expect(kit.system.activeActorCount, 4);
@@ -119,13 +108,9 @@ void main() {
 
       expect(kit.system.activeActorCount, 0);
       expect(cleanupOrder, [
-        'grandchild:exit',
         'grandchild:stop',
-        'child1:exit',
         'child1:stop',
-        'child2:exit',
         'child2:stop',
-        'parent:exit',
         'parent:stop',
       ]);
     });
@@ -137,16 +122,16 @@ void main() {
 
       final parent = kit.system.spawn<String>('parent', (ctx) {
         parentCtx = ctx;
-        ctx.spawn<String>('c1', (_) {
-          return Behavior((_) => Behavior.same(),
-              onStop: () => stopped.add('c1'));
+        ctx.spawn<String>('c1', (c1Ctx) {
+          c1Ctx.onStop(() => stopped.add('c1'));
+          return Behavior((_) => Behavior.same());
         });
-        ctx.spawn<String>('c2', (_) {
-          return Behavior((_) => Behavior.same(),
-              onStop: () => stopped.add('c2'));
+        ctx.spawn<String>('c2', (c2Ctx) {
+          c2Ctx.onStop(() => stopped.add('c2'));
+          return Behavior((_) => Behavior.same());
         });
-        return Behavior((_) => Behavior.same(),
-            onStop: () => stopped.add('parent'));
+        ctx.onStop(() => stopped.add('parent'));
+        return Behavior((_) => Behavior.same());
       });
 
       expect(kit.system.activeActorCount, 3);
@@ -195,47 +180,112 @@ void main() {
     });
 
     test(
-        'onExit runs once per behavior transition and does not double-fire on dispose',
+        'multiple onStop hooks persist across behavior transitions and fire on stop',
         () {
       final events = <String>[];
 
-      Behavior<String> stateB() {
-        return Behavior(
-          (_) => Behavior.stopped(),
-          onExit: () => events.add('exitB'),
-          onStop: () => events.add('stopB'),
-        );
+      Behavior<String> stateB(ActorContext<String> ctx) {
+        return Behavior((msg) {
+          if (msg == 'arm') {
+            ctx.onStop(() => events.add('stopB'));
+            return Behavior.same();
+          }
+          return Behavior.stopped();
+        });
       }
 
-      Behavior<String> stateA() {
-        return Behavior(
-          (msg) {
-            if (msg == 'next') return stateB();
-            if (msg == 'same') return Behavior.same();
-            return Behavior.ignored();
-          },
-          onExit: () => events.add('exitA'),
-          onStop: () => events.add('stopA'),
-        );
+      Behavior<String> stateA(ActorContext<String> ctx) {
+        return Behavior((msg) {
+          if (msg == 'arm') {
+            ctx.onStop(() => events.add('stopA'));
+            return Behavior.same();
+          }
+          if (msg == 'next') return stateB(ctx);
+          if (msg == 'same') return Behavior.same();
+          return Behavior.ignored();
+        });
       }
 
-      final ref = kit.system.spawn<String>('fsm_like', (_) => stateA());
+      final ref = kit.system.spawn<String>('fsm_like', stateA);
 
-      // Directives same and ignored must not trigger onExit.
+      kit.system.send(ref, 'arm');
       kit.system.send(ref, 'same');
       kit.system.send(ref, 'ignored');
+      kit.system.send(ref, 'next');
       kit.flush();
       expect(events, isEmpty);
 
-      // Transition A -> B triggers exitA.
-      kit.system.send(ref, 'next');
-      kit.flush();
-      expect(events, ['exitA']);
-
-      // Stopping in state B triggers exitB and stopB without re-firing exitA/stopA.
+      kit.system.send(ref, 'arm');
       kit.system.send(ref, 'stop');
       kit.flush();
-      expect(events, ['exitA', 'exitB', 'stopB']);
+      expect(events, ['stopA', 'stopB']);
+    });
+
+    test('state-scoped onStop can be detached via disposer on transition', () {
+      final events = <String>[];
+
+      Behavior<String> stateB(ActorContext<String> ctx) {
+        return Behavior((msg) {
+          if (msg == 'arm') {
+            ctx.onStop(() => events.add('stopB'));
+            return Behavior.same();
+          }
+          return Behavior.stopped();
+        });
+      }
+
+      Behavior<String> stateA(ActorContext<String> ctx) {
+        void Function()? removeStopA;
+        return Behavior((msg) {
+          if (msg == 'arm') {
+            removeStopA = ctx.onStop(() => events.add('stopA'));
+            return Behavior.same();
+          }
+          if (msg == 'next') {
+            removeStopA?.call();
+            return stateB(ctx);
+          }
+          return Behavior.same();
+        });
+      }
+
+      final ref = kit.system.spawn<String>('fsm_scoped_stop', stateA);
+
+      // Arm stopA in stateA, then detach it before transitioning A -> B.
+      kit.system.send(ref, 'arm');
+      kit.system.send(ref, 'next');
+      kit.flush();
+      expect(events, isEmpty);
+
+      // Arm stopB in stateB, then stop (runs only stopB).
+      kit.system.send(ref, 'arm');
+      kit.system.send(ref, 'stop');
+      kit.flush();
+      expect(events, ['stopB']);
+    });
+
+    test('all onStop listeners execute and errors are logged when one throws',
+        () {
+      final logs = <String>[];
+      final system = ActorSystem(onLog: logs.add);
+      final events = <String>[];
+
+      final ref = system.spawn<String>('failing_stop_hooks', (ctx) {
+        ctx.onStop(() => events.add('first'));
+        ctx.onStop(() => throw StateError('boom in second'));
+        ctx.onStop(() => events.add('third'));
+        return Behavior((_) => Behavior.same());
+      });
+
+      system.stop(ref);
+
+      expect(events, ['first', 'third']);
+      expect(
+        logs.any((l) =>
+            l.contains('[CleanupError]') && l.contains('boom in second')),
+        isTrue,
+      );
+      system.terminateAll();
     });
   });
 }

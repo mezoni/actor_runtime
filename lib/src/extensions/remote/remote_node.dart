@@ -145,10 +145,10 @@ class ActorNode {
   ActorRef<Object?> _spawnNodeCoordinator() {
     return system.spawn<Object?>(
       'ActorNodeCoordinator',
-      (_) => Behavior<Object?>(
-        (_) => Behavior.ignored(),
-        onStop: _onCoordinatorStopped,
-      ),
+      (ctx) {
+        ctx.onStop(_onCoordinatorStopped);
+        return Behavior<Object?>((_) => Behavior.ignored());
+      },
     );
   }
 

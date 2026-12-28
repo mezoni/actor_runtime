@@ -60,30 +60,20 @@ void main() {
       expect(tracedSystem.activeActorCount, 0);
     });
 
-    test('2. Bottom-up cascade termination & hook order (onExit -> onStop)',
-        () {
+    test('2. Bottom-up cascade termination & onStop hook order', () {
       final order = <String>[];
 
       final root = kit.system.spawn<String>('Root', (ctx) {
         ctx.spawn<String>('Child', (cCtx) {
           cCtx.spawn<String>('GrandChild', (gCtx) {
-            return Behavior(
-              (_) => Behavior.same(),
-              onExit: () => order.add('GrandChild:onExit'),
-              onStop: () => order.add('GrandChild:onStop'),
-            );
+            gCtx.onStop(() => order.add('GrandChild:onStop'));
+            return Behavior((_) => Behavior.same());
           });
-          return Behavior(
-            (_) => Behavior.same(),
-            onExit: () => order.add('Child:onExit'),
-            onStop: () => order.add('Child:onStop'),
-          );
+          cCtx.onStop(() => order.add('Child:onStop'));
+          return Behavior((_) => Behavior.same());
         });
-        return Behavior(
-          (_) => Behavior.same(),
-          onExit: () => order.add('Root:onExit'),
-          onStop: () => order.add('Root:onStop'),
-        );
+        ctx.onStop(() => order.add('Root:onStop'));
+        return Behavior((_) => Behavior.same());
       });
 
       expect(kit.system.activeActorCount, 3);
@@ -91,30 +81,31 @@ void main() {
 
       expect(kit.system.activeActorCount, 0);
       expect(order, [
-        'GrandChild:onExit',
         'GrandChild:onStop',
-        'Child:onExit',
         'Child:onStop',
-        'Root:onExit',
         'Root:onStop',
       ]);
     });
 
     test(
-        '3. State transitions: onExit vs Behavior.same() vs Behavior.unhandled()',
+        '3. State transitions: become vs Behavior.same() vs Behavior.unhandled()',
         () {
-      var exitCount = 0;
+      final handledIn = <String>[];
 
-      Behavior<String> stateB() => Behavior((_) => Behavior.stopped());
-      Behavior<String> stateA() => Behavior(
-            (msg) {
-              if (msg == 'stay') return Behavior.same();
-              if (msg == 'ignore') return Behavior.unhandled();
-              if (msg == 'move') return stateB();
-              return Behavior.stopped();
-            },
-            onExit: () => exitCount++,
-          );
+      Behavior<String> stateB() => Behavior((msg) {
+            handledIn.add('B:$msg');
+            return Behavior.stopped();
+          });
+
+      Behavior<String> stateA() => Behavior((msg) {
+            if (msg == 'stay') return Behavior.same();
+            if (msg == 'ignore') return Behavior.unhandled();
+            if (msg == 'move') {
+              handledIn.add('A:$msg');
+              return stateB();
+            }
+            return Behavior.stopped();
+          });
 
       final actor = kit.system.spawn<String>('StateMachine', (_) => stateA());
 
@@ -122,13 +113,17 @@ void main() {
       kit.system.send(actor, 'ignore');
       kit.flush();
 
-      expect(exitCount, 0);
+      expect(handledIn, isEmpty);
       expect(kit.logs, contains(contains('[Unhandled]')));
 
       kit.system.send(actor, 'move');
       kit.flush();
+      expect(handledIn, ['A:move']);
 
-      expect(exitCount, 1);
+      kit.system.send(actor, 'finish');
+      kit.flush();
+      expect(handledIn, ['A:move', 'B:finish']);
+      expect(kit.system.isAlive(actor), isFalse);
     });
 
     test('4. Supervision crash propagation & DeathWatch TerminationReason', () {
@@ -326,16 +321,14 @@ void main() {
       var stopHookCount = 0;
 
       final actor = kit.system.spawn<String>('SelfStopper', (ctx) {
-        return Behavior(
-          (msg) {
-            if (msg == 'stop_via_ctx') {
-              ctx.stop(ctx.self); // Synchronous stop via context
-              return Behavior.same();
-            }
+        ctx.onStop(() => stopHookCount++);
+        return Behavior((msg) {
+          if (msg == 'stop_via_ctx') {
+            ctx.stop(ctx.self); // Synchronous stop via context
             return Behavior.same();
-          },
-          onStop: () => stopHookCount++,
-        );
+          }
+          return Behavior.same();
+        });
       });
 
       kit.system.send(actor, 'stop_via_ctx');

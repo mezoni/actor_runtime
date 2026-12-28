@@ -32,6 +32,7 @@ Behavior<Object?> createTaskCoordinatorBehavior<Arg, Res>(
     debounce: debounce,
   );
 
+  ctx.onStop(machine.cancelAll);
   return Behavior<Object?>(
     (rawMsg) {
       if (rawMsg is _TriggerTask<Arg>) {
@@ -66,7 +67,6 @@ Behavior<Object?> createTaskCoordinatorBehavior<Arg, Res>(
 
       return Behavior.unhandled();
     },
-    onStop: machine.cancelAll,
   );
 }
 
@@ -355,8 +355,7 @@ final class _TriggerTask<Arg> {
 
 /// Convenience extension on [ActorContext] for spawning child [TaskCoordinator]
 /// instances bound to the parent actor's lifecycle.
-extension TaskCoordinatorContextExtension<ParentMsg>
-    on ActorContext<ParentMsg> {
+extension TaskCoordinatorContextExtension<Msg> on ActorContext<Msg> {
   /// Spawns a child [TaskCoordinator] named [name] owned by this actor (`self`).
   TaskCoordinator<Arg, Res> spawnTaskCoordinator<Arg, Res>(
     String name, {

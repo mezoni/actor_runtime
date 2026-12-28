@@ -36,6 +36,7 @@ Behavior<Object?> createSagaBehavior<TContext>(
     onResult: onResult,
   );
 
+  ctx.onStop(machine.dispose);
   ctx.send(ctx.self, const _StartSaga());
   return Behavior<Object?>(
     (msg) {
@@ -57,7 +58,6 @@ Behavior<Object?> createSagaBehavior<TContext>(
 
       return Behavior.unhandled();
     },
-    onStop: machine.dispose,
   );
 }
 
@@ -339,7 +339,7 @@ final class _StepSucceeded<TContext> {
 
 /// Convenience extension on [ActorContext] for launching a child Saga from
 /// inside an actor's [Behavior] without blocking its mailbox on a [Future].
-extension ActorSagaContextExtension<ParentMsg> on ActorContext<ParentMsg> {
+extension ActorSagaContextExtension<Msg> on ActorContext<Msg> {
   /// Spawns a child Saga coordinator actor named [name] and sends its final
   /// [SagaResult] back to `self` mapped via [onResult].
   ///
@@ -355,7 +355,7 @@ extension ActorSagaContextExtension<ParentMsg> on ActorContext<ParentMsg> {
     String name, {
     required TContext initialData,
     required List<SagaStep<TContext>> steps,
-    required ParentMsg Function(SagaResult<TContext> result) onResult,
+    required Msg Function(SagaResult<TContext> result) onResult,
   }) {
     final parent = self;
     return spawn<Object?>(

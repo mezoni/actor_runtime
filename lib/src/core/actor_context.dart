@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:meta/meta.dart';
+
 import 'actor_event.dart';
 import 'actor_ref.dart';
 import 'actor_system.dart';
@@ -13,6 +15,8 @@ final class ActorContext<Msg> {
   final ActorRef<Msg> self;
 
   final ActorSystem system;
+
+  List<void Function()>? _stopListeners;
 
   ActorContext(this.self, this.system);
 
@@ -56,6 +60,50 @@ final class ActorContext<Msg> {
       onDone: onDone,
       onError: onError,
     );
+  }
+
+  /// Invokes and clears all registered [onStop] listeners, collecting any
+  /// thrown errors so that every listener runs to completion.
+  ///
+  /// Returns `null` when all listeners succeed, or a list of `(error, stackTrace)`
+  /// records for each failed listener.
+  @internal
+  List<(Object, StackTrace)>? fireStop() {
+    final listeners = _stopListeners;
+    if (listeners == null) {
+      return null;
+    }
+
+    _stopListeners = null;
+    List<(Object, StackTrace)>? errors;
+    for (var i = 0; i < listeners.length; i++) {
+      try {
+        listeners[i]();
+      } on Object catch (error, stackTrace) {
+        (errors ??= []).add((error, stackTrace));
+      }
+    }
+
+    return errors;
+  }
+
+  /// Registers a [callback] to be invoked when the actor terminates permanently.
+  ///
+  /// Every registered listener is guaranteed to execute during actor shutdown
+  /// even if an earlier listener throws. Returns an idempotent disposer function
+  /// that removes the listener early if it has not yet fired.
+  ///
+  /// Throws a [StateError] if the actor is no longer alive.
+  void Function() onStop(void Function() callback) {
+    if (!system.isAlive(self)) {
+      throw StateError('Cannot register onStop listener on a stopped actor.');
+    }
+
+    final listeners = _stopListeners ??= [];
+    listeners.add(callback);
+    return () {
+      listeners.remove(callback);
+    };
   }
 
   /// Schedules a single [message] to be delivered to [self] after [delay].
