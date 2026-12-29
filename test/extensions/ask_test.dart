@@ -124,26 +124,28 @@ void main() {
     });
 
     test('5. system.ask: fails with StateError on unexpected reply type', () {
-      final rogue = kit.system.spawn<_TestReq>(
+      final rogue = kit.system.spawn<AnyMessageEnvelope>(
         'Rogue',
         (ctx) => Behavior((msg) {
-          final replyTo = MessageEnvelopeUtils.getReplyTo(msg);
-          ctx.system.send(replyTo, 42);
+          msg.reply(ctx, 42);
           return Behavior.same();
         }),
       );
 
-      Object? error;
-      kit.system.ask<_TestReq, String>(
+      Object? capturedError;
+      var doneCount = 0;
+
+      kit.system.ask<AnyMessageEnvelope, String>(
         rogue,
         _TestReq('wrong_type'),
-        onDone: (_) {},
-        onError: (err, _) => error = err,
+        onDone: (_) => doneCount++,
+        onError: (err, _) => capturedError = err,
       );
       kit.flush();
 
+      expect(doneCount, 0);
       expect(
-        error,
+        capturedError,
         isA<StateError>().having(
           (e) => e.message,
           'message',
@@ -476,14 +478,17 @@ void main() {
       kit.flush();
       expect(capturedReq, isNotNull);
 
-      // Срабатывает таймаут
+      // Timeout fires
       kit.advanceTime(const Duration(milliseconds: 200));
       expect(capturedError, isA<TimeoutException>());
       expect(doneCount, 0);
 
-      // Запоздалый ответ прилетает в mailbox после таймаута:
-      // tryHandleResponse обязан поглотить его, чтобы он не провалился в Behavior
-      MessageEnvelopeUtils.setResponse(capturedReq!, 'too_late');
+      // Late reply arrives in the mailbox after timeout:
+      // tryHandleResponse must swallow it without leaking into Behavior
+      MessageEnvelopeUtils.setResponse(
+        capturedReq!,
+        const AskSuccess('too_late'),
+      );
       kit.system.send(parent, capturedReq);
       kit.flush();
 
@@ -539,7 +544,7 @@ void main() {
         'RogueWorker',
         (ctx) => Behavior((msg) {
           final replyTo = MessageEnvelopeUtils.getReplyTo(msg);
-          MessageEnvelopeUtils.setResponse(msg, 42);
+          MessageEnvelopeUtils.setResponse(msg, const AskSuccess(42));
           ctx.system.send(replyTo, msg);
           return Behavior.same();
         }),
@@ -575,6 +580,227 @@ void main() {
           contains('Expected reply of type String'),
         ),
       );
+      expect(kit.system.activeActorCount, 2);
+    });
+
+    // =========================================================================
+    // replyError: Before / During / After lifecycle coverage
+    // =========================================================================
+
+    test(
+        '16. BEFORE: replyError throws StateError when envelope is unbound or sent without reply',
+        () {
+      final unbound = _TestReq('unbound');
+      final noReply = _TestReq('no_reply');
+      Object? unboundError;
+      Object? noReplyError;
+
+      final worker = kit.system.spawn<_TestReq>(
+        'Worker',
+        (ctx) => Behavior((msg) {
+          try {
+            msg.replyError(ctx, StateError('boom'));
+          } catch (e) {
+            noReplyError = e;
+          }
+
+          try {
+            unbound.replyError(ctx, StateError('boom'));
+          } catch (e) {
+            unboundError = e;
+          }
+
+          return Behavior.same();
+        }),
+      );
+
+      kit.system.send(worker, noReply);
+      kit.flush();
+
+      expect(noReplyError, isA<StateError>());
+      expect(unboundError, isA<StateError>());
+    });
+
+    test(
+        '17. DURING: system.ask and askAsync deliver exact error and stackTrace from replyError',
+        () async {
+      final domainError = FormatException('Invalid order payload');
+      final explicitTrace = StackTrace.fromString('custom_trace_line');
+
+      final worker = kit.system.spawn<_TestReq>(
+        'FailingWorker',
+        (ctx) => Behavior((msg) {
+          if (msg.cmd == 'explicit_trace') {
+            msg.replyError(ctx, domainError, explicitTrace);
+          } else {
+            msg.replyError(ctx, domainError);
+          }
+          return Behavior.same();
+        }),
+      );
+
+      // 1. Callback-based system.ask with explicit StackTrace
+      Object? capturedError;
+      StackTrace? capturedTrace;
+      var doneCount = 0;
+
+      kit.system.ask<_TestReq, String>(
+        worker,
+        _TestReq('explicit_trace'),
+        onDone: (_) => doneCount++,
+        onError: (err, st) {
+          capturedError = err;
+          capturedTrace = st;
+        },
+      );
+      kit.flush();
+
+      expect(doneCount, 0);
+      expect(capturedError, same(domainError));
+      expect(capturedTrace, same(explicitTrace));
+
+      // 2. Future-based system.askAsync without explicit StackTrace
+      final future = kit.system.askAsync<_TestReq, String>(
+        worker,
+        _TestReq('default_trace'),
+      );
+      kit.flush();
+
+      await expectLater(future, throwsA(same(domainError)));
+      expect(kit.system.activeActorCount, 1);
+    });
+
+    test(
+        '18. DURING: ActorContext.ask delivers replyError in-cell without crashing target or leaking into Behavior',
+        () {
+      final domainError = ArgumentError('Insufficient balance');
+
+      final worker = kit.system.spawn<_TestReq>(
+        'AccountWorker',
+        (ctx) => Behavior((msg) {
+          msg.replyError(ctx, domainError);
+          return Behavior.same();
+        }),
+      );
+
+      final unexpectedMessages = <Object?>[];
+      Object? capturedError;
+      var doneCount = 0;
+
+      final parent = kit.system.spawn<Object?>(
+        'Parent',
+        (ctx) => Behavior((msg) {
+          if (msg == 'start') {
+            ctx.ask<_TestReq, String>(
+              worker,
+              _TestReq('withdraw'),
+              onDone: (_) => doneCount++,
+              onError: (err, _) => capturedError = err,
+            );
+          } else {
+            unexpectedMessages.add(msg);
+          }
+          return Behavior.same();
+        }),
+      );
+
+      kit.system.send(parent, 'start');
+      kit.flush();
+
+      expect(doneCount, 0);
+      expect(capturedError, same(domainError));
+      expect(unexpectedMessages, isEmpty);
+      // Both actors remain alive because replyError is a business failure, not a crash
+      expect(kit.system.activeActorCount, 2);
+    });
+
+    test(
+        '19. DURING: calling reply after replyError (or replyError twice) throws StateError without duplicate delivery',
+        () {
+      Object? duplicateError;
+
+      final worker = kit.system.spawn<_TestReq>(
+        'DoubleReplyWorker',
+        (ctx) => Behavior((msg) {
+          msg.replyError(ctx, StateError('first failure'));
+          try {
+            msg.reply(ctx, 'second response');
+          } catch (e) {
+            duplicateError = e;
+          }
+          return Behavior.same();
+        }),
+      );
+
+      var errorCount = 0;
+      var doneCount = 0;
+
+      kit.system.ask<_TestReq, String>(
+        worker,
+        _TestReq('once'),
+        onDone: (_) => doneCount++,
+        onError: (_, __) => errorCount++,
+      );
+      kit.flush();
+
+      expect(errorCount, 1);
+      expect(doneCount, 0);
+      expect(duplicateError, isA<StateError>());
+    });
+
+    test(
+        '20. AFTER: late replyError after timeout is swallowed without overwriting TimeoutException or leaking into Behavior',
+        () {
+      _TestReq? capturedReq;
+      ActorContext<_TestReq>? workerCtx;
+
+      final worker = kit.system.spawn<_TestReq>(
+        'SlowErrorWorker',
+        (ctx) => Behavior((msg) {
+          workerCtx = ctx;
+          capturedReq = msg;
+          return Behavior.same();
+        }),
+      );
+
+      final unexpectedMessages = <Object?>[];
+      final errors = <Object>[];
+      var doneCount = 0;
+
+      final parent = kit.system.spawn<Object?>(
+        'Parent',
+        (ctx) => Behavior((msg) {
+          if (msg == 'start') {
+            ctx.ask<_TestReq, String>(
+              worker,
+              _TestReq('slow_fail'),
+              timeout: const Duration(milliseconds: 200),
+              onDone: (_) => doneCount++,
+              onError: (err, _) => errors.add(err),
+            );
+          } else {
+            unexpectedMessages.add(msg);
+          }
+          return Behavior.same();
+        }),
+      );
+
+      kit.system.send(parent, 'start');
+      kit.flush();
+      expect(capturedReq, isNotNull);
+
+      // Timeout fires first
+      kit.advanceTime(const Duration(milliseconds: 200));
+      expect(errors, hasLength(1));
+      expect(errors.single, isA<TimeoutException>());
+
+      // Worker sends replyError after timeout has already expired
+      capturedReq!.replyError(workerCtx!, StateError('late failure'));
+      kit.flush();
+
+      expect(doneCount, 0);
+      expect(errors, hasLength(1));
+      expect(unexpectedMessages, isEmpty);
       expect(kit.system.activeActorCount, 2);
     });
   });

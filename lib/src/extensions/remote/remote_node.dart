@@ -3,7 +3,7 @@ import 'dart:collection';
 import 'dart:convert';
 
 import '../../../actors.dart';
-import '../../../extensions/json_file_journal.dart';
+import '../../../extensions/json_codec_registry.dart';
 import 'remote_transport.dart';
 
 /// Network boundary bridging a local [ActorSystem] with remote nodes over a
@@ -17,44 +17,6 @@ class ActorNode {
   /// temporary reply bridges managed by this node.
   final ActorSystem system;
 
-  Behavior<Object?> _onOutboundBridgeMessage({
-    required ActorContext<Object?> bCtx,
-    required AnyActorRef localReplyRef,
-    required Object? incoming,
-  }) {
-    if (incoming is _LocalReplyTerminated) {
-      return Behavior.stopped();
-    }
-
-    bCtx.send(localReplyRef, incoming);
-    return Behavior.stopped();
-  }
-
-  String _registerOutboundReplyBridge(AnyActorRef localReplyRef) {
-    final replyPath = '_reply_${++_replyCounter}';
-    final bridge = _spawnOwnedActor(
-      'RemoteReplyBridge#$replyPath',
-      (bCtx) {
-        bCtx.watch(
-          target: localReplyRef,
-          onTerminated: (_) => const _LocalReplyTerminated(),
-        );
-
-        return Behavior<Object?>(
-          (incoming) => _onOutboundBridgeMessage(
-            bCtx: bCtx,
-            localReplyRef: localReplyRef,
-            incoming: incoming,
-          ),
-        );
-      },
-      onTerminated: () => unexpose(replyPath),
-    );
-
-    _exposedActors[replyPath] = bridge;
-    return replyPath;
-  }
-
   /// Codec registry used to serialize outbound messages and deserialize
   /// incoming transport frames.
   final JsonCodecRegistry registry;
@@ -64,11 +26,15 @@ class ActorNode {
   final RemoteTransport transport;
 
   final Map<String, AnyActorRef> _exposedActors = {};
+
   final Map<String, _OutboundPeer> _peers = {};
+
   final Set<RemoteSession> _inboundSessions = {};
+
   final Set<AnyActorRef> _ownedActors = {};
 
   late final ActorRef<Object?> _nodeActor;
+
   int _replyCounter = 0;
   bool _closed = false;
 
@@ -124,14 +90,18 @@ class ActorNode {
     late final ActorRef<Object?> rawProxy;
     rawProxy = _spawnOwnedActor(
       'remote($remotePath@$endpoint)',
-      (ctx) => Behavior<Object?>(
-        (rawMsg) => _onProxyMessage<Msg>(
-          rawProxy: rawProxy,
-          peer: peer,
-          remotePath: remotePath,
-          rawMsg: rawMsg,
-        ),
-      ),
+      (ctx) {
+        return Behavior<Object?>(
+          (rawMsg) {
+            return _onProxyMessage<Msg>(
+              rawProxy: rawProxy,
+              peer: peer,
+              remotePath: remotePath,
+              rawMsg: rawMsg,
+            );
+          },
+        );
+      },
     );
 
     return ActorRef<Msg>.castFrom(rawProxy);
@@ -140,63 +110,6 @@ class ActorNode {
   /// Removes [path] from the public remote registry.
   void unexpose(String path) {
     _exposedActors.remove(path);
-  }
-
-  ActorRef<Object?> _spawnNodeCoordinator() {
-    return system.spawn<Object?>(
-      'ActorNodeCoordinator',
-      (ctx) {
-        ctx.onStop(_onCoordinatorStopped);
-        return Behavior<Object?>((_) => Behavior.ignored());
-      },
-    );
-  }
-
-  void _onCoordinatorStopped() {
-    if (_terminateLocalState()) {
-      unawaited(_closeNetworkResources());
-    }
-  }
-
-  bool _terminateLocalState() {
-    if (_closed) {
-      return false;
-    }
-
-    _closed = true;
-    _exposedActors.clear();
-    _stopOwnedActors();
-    return true;
-  }
-
-  void _stopOwnedActors() {
-    if (_ownedActors.isEmpty) {
-      return;
-    }
-
-    final snapshot = _ownedActors.toList(growable: false);
-    _ownedActors.clear();
-    for (var i = 0; i < snapshot.length; i++) {
-      system.stop(snapshot[i]);
-    }
-  }
-
-  Future<void> _closeNetworkResources() async {
-    await _closeAllPeers();
-    await _closeAllInboundSessions();
-    await transport.close();
-  }
-
-  Future<void> _closeAllPeers() async {
-    if (_peers.isEmpty) {
-      return;
-    }
-
-    final snapshot = _peers.values.toList(growable: false);
-    _peers.clear();
-    for (var i = 0; i < snapshot.length; i++) {
-      await snapshot[i].close();
-    }
   }
 
   Future<void> _closeAllInboundSessions() async {
@@ -211,46 +124,28 @@ class ActorNode {
     }
   }
 
-  ActorRef<Object?> _spawnOwnedActor(
-    String name,
-    BehaviorFactory<Object?> factory, {
-    void Function()? onTerminated,
-  }) {
-    final ref = system.spawn<Object?>(name, factory);
-    _ownedActors.add(ref);
-    system.onTerminated(ref, (_, __) {
-      _ownedActors.remove(ref);
-      onTerminated?.call();
-    });
-    return ref;
+  Future<void> _closeAllPeers() async {
+    if (_peers.isEmpty) {
+      return;
+    }
+
+    final snapshot = _peers.values.toList(growable: false);
+    _peers.clear();
+    for (var i = 0; i < snapshot.length; i++) {
+      await snapshot[i].close();
+    }
+  }
+
+  Future<void> _closeNetworkResources() async {
+    await _closeAllPeers();
+    await _closeAllInboundSessions();
+    await transport.close();
   }
 
   void _ensureOpen(String message) {
     if (_closed) {
       throw StateError(message);
     }
-  }
-
-  void _validateExposeRequest(String path, AnyActorRef actor) {
-    _ensureOpen('Cannot expose "$path" on a closed ActorNode.');
-    if (path.trim().isEmpty) {
-      throw ArgumentError.value(path, 'path', 'Must not be empty.');
-    }
-    if (_exposedActors.containsKey(path)) {
-      throw ArgumentError.value(
-        path,
-        'path',
-        'An actor is already exposed at "$path".',
-      );
-    }
-    if (!system.activeActors.contains(actor)) {
-      throw StateError('Cannot expose terminated actor $actor at "$path".');
-    }
-  }
-
-  void _registerExposedPath(String path, AnyActorRef actor) {
-    _exposedActors[path] = actor;
-    system.onTerminated(actor, (_, __) => unexpose(path));
   }
 
   void _forwardProxyError(
@@ -294,6 +189,103 @@ class ActorNode {
     }
   }
 
+  _OutboundPeer _obtainPeer(String endpoint) {
+    return _peers.putIfAbsent(
+      endpoint,
+      () {
+        return _OutboundPeer(
+          endpoint,
+          transport: transport,
+          onMessage: _handleIncomingFrame,
+          onDisconnected: _removePeer,
+        );
+      },
+    );
+  }
+
+  void _onCoordinatorStopped() {
+    if (_terminateLocalState()) {
+      unawaited(_closeNetworkResources());
+    }
+  }
+
+  Behavior<Object?> _onInboundBridgeMessage({
+    required RemoteSession session,
+    required String replyPath,
+    required Object? replyPayload,
+  }) {
+    if (replyPayload is _InboundTargetTerminated) {
+      return Behavior.stopped();
+    }
+
+    if (replyPayload is! AnyMessageEnvelope ||
+        !MessageEnvelopeUtils.hasResponse(replyPayload)) {
+      return Behavior.stopped();
+    }
+
+    final askReply = MessageEnvelopeUtils.getResponse(replyPayload);
+    _sendInboundReplyFrame(session, replyPath, askReply);
+    return Behavior.stopped();
+  }
+
+  Behavior<Object?> _onOutboundBridgeMessage({
+    required ActorContext<Object?> bCtx,
+    required AnyMessageEnvelope requestEnvelope,
+    required AnyActorRef localReplyRef,
+    required Object? incoming,
+  }) {
+    if (incoming is _LocalReplyTerminated) {
+      return Behavior.stopped();
+    }
+
+    if (incoming is! AskReply) {
+      return Behavior.stopped();
+    }
+
+    MessageEnvelopeUtils.setResponse(requestEnvelope, incoming);
+    bCtx.send(localReplyRef, requestEnvelope);
+    return Behavior.stopped();
+  }
+
+  Behavior<Object?> _onProxyMessage<Msg>({
+    required ActorRef<Object?> rawProxy,
+    required _OutboundPeer peer,
+    required String remotePath,
+    required Object? rawMsg,
+  }) {
+    if (rawMsg is _FailRemoteProxy) {
+      Error.throwWithStackTrace(rawMsg.error, rawMsg.stackTrace);
+    }
+
+    final msg = rawMsg as Msg;
+    final replyPath = switch (msg) {
+      final AnyMessageEnvelope env => switch (
+            MessageEnvelopeUtils.getContract(env)) {
+          MessagingContract.withReply => _registerOutboundReplyBridge(env),
+          MessagingContract.noReply => null,
+          MessagingContract.unbound => throw StateError(
+              'Message ${msg.runtimeType} has unbound contract.',
+            ),
+        },
+      _ => null,
+    };
+
+    final envelope = <String, dynamic>{
+      'target': remotePath,
+      'message': registry.encode(msg),
+      if (replyPath != null) 'replyPath': replyPath,
+    };
+
+    peer.send(
+      jsonEncode(envelope),
+      onError: (err, st) {
+        _forwardProxyError(rawProxy, err, st);
+      },
+    );
+
+    return Behavior.same();
+  }
+
   Object? _prepareInboundMessage(
     RemoteSession session, {
     required Map<String, dynamic> messageMap,
@@ -312,29 +304,66 @@ class ActorNode {
     return decoded;
   }
 
-  _OutboundPeer _obtainPeer(String endpoint) {
-    return _peers.putIfAbsent(
-      endpoint,
-      () => _OutboundPeer(
-        endpoint,
-        transport: transport,
-        onMessage: _handleIncomingFrame,
-        onDisconnected: _removePeer,
-      ),
+  void _registerExposedPath(String path, AnyActorRef actor) {
+    _exposedActors[path] = actor;
+    system.onTerminated(actor, (_, __) {
+      unexpose(path);
+    });
+  }
+
+  void _registerInboundSession(RemoteSession session) {
+    if (_closed) {
+      unawaited(session.close());
+      return;
+    }
+
+    _inboundSessions.add(session);
+    session.attach(
+      onFrame: _handleIncomingFrame,
+      onClosed: () {
+        _unregisterInboundSession(session);
+      },
+      onError: (_, __) {
+        _unregisterInboundSession(session);
+      },
     );
   }
 
-  Behavior<Object?> _onInboundBridgeMessage({
-    required RemoteSession session,
-    required String replyPath,
-    required Object? replyPayload,
-  }) {
-    if (replyPayload is _InboundTargetTerminated) {
-      return Behavior.stopped();
-    }
+  String _registerOutboundReplyBridge(AnyMessageEnvelope requestEnvelope) {
+    final localReplyRef = MessageEnvelopeUtils.getReplyTo(requestEnvelope);
+    final replyPath = '_reply_${++_replyCounter}';
+    final bridge = _spawnOwnedActor(
+      'RemoteReplyBridge#$replyPath',
+      (bCtx) {
+        bCtx.watch(
+          target: localReplyRef,
+          onTerminated: (_) {
+            return const _LocalReplyTerminated();
+          },
+        );
 
-    _sendInboundReplyFrame(session, replyPath, replyPayload);
-    return Behavior.stopped();
+        return Behavior<Object?>(
+          (incoming) {
+            return _onOutboundBridgeMessage(
+              bCtx: bCtx,
+              requestEnvelope: requestEnvelope,
+              localReplyRef: localReplyRef,
+              incoming: incoming,
+            );
+          },
+        );
+      },
+      onTerminated: () {
+        unexpose(replyPath);
+      },
+    );
+
+    _exposedActors[replyPath] = bridge;
+    return replyPath;
+  }
+
+  void _removePeer(String endpoint) {
+    _peers.remove(endpoint);
   }
 
   void _sendInboundReplyFrame(
@@ -353,63 +382,6 @@ class ActorNode {
     session.send(jsonEncode(replyFrame));
   }
 
-  Behavior<Object?> _onProxyMessage<Msg>({
-    required ActorRef<Object?> rawProxy,
-    required _OutboundPeer peer,
-    required String remotePath,
-    required Object? rawMsg,
-  }) {
-    if (rawMsg is _FailRemoteProxy) {
-      Error.throwWithStackTrace(rawMsg.error, rawMsg.stackTrace);
-    }
-
-    final msg = rawMsg as Msg;
-    final replyPath = switch (msg) {
-      final AnyMessageEnvelope env => switch (
-            MessageEnvelopeUtils.getContract(env)) {
-          MessagingContract.withReply => _registerOutboundReplyBridge(
-              MessageEnvelopeUtils.getReplyTo(env),
-            ),
-          MessagingContract.noReply => null,
-          MessagingContract.unbound => throw StateError(
-              'Message ${msg.runtimeType} has unbound contract.',
-            ),
-        },
-      _ => null,
-    };
-
-    final envelope = <String, dynamic>{
-      'target': remotePath,
-      'message': registry.encode(msg),
-      if (replyPath != null) 'replyPath': replyPath,
-    };
-
-    peer.send(
-      jsonEncode(envelope),
-      onError: (err, st) => _forwardProxyError(rawProxy, err, st),
-    );
-
-    return Behavior.same();
-  }
-
-  void _registerInboundSession(RemoteSession session) {
-    if (_closed) {
-      unawaited(session.close());
-      return;
-    }
-
-    _inboundSessions.add(session);
-    session.attach(
-      onFrame: _handleIncomingFrame,
-      onClosed: () => _unregisterInboundSession(session),
-      onError: (_, __) => _unregisterInboundSession(session),
-    );
-  }
-
-  void _removePeer(String endpoint) {
-    _peers.remove(endpoint);
-  }
-
   ActorRef<Object?> _spawnInboundReplyBridge(
     RemoteSession session, {
     required String replyPath,
@@ -420,22 +392,92 @@ class ActorNode {
       (ctx) {
         ctx.watch<Object?>(
           target: targetActor.castTo<Object?>(),
-          onTerminated: (_) => const _InboundTargetTerminated(),
+          onTerminated: (_) {
+            return const _InboundTargetTerminated();
+          },
         );
 
         return Behavior<Object?>(
-          (replyPayload) => _onInboundBridgeMessage(
-            session: session,
-            replyPath: replyPath,
-            replyPayload: replyPayload,
-          ),
+          (replyPayload) {
+            return _onInboundBridgeMessage(
+              session: session,
+              replyPath: replyPath,
+              replyPayload: replyPayload,
+            );
+          },
         );
       },
     );
   }
 
+  ActorRef<Object?> _spawnNodeCoordinator() {
+    return system.spawn<Object?>(
+      'ActorNodeCoordinator',
+      (ctx) {
+        ctx.onStop(_onCoordinatorStopped);
+        return Behavior<Object?>((_) {
+          return Behavior.ignored();
+        });
+      },
+    );
+  }
+
+  ActorRef<Object?> _spawnOwnedActor(
+    String name,
+    BehaviorFactory<Object?> factory, {
+    void Function()? onTerminated,
+  }) {
+    final ref = system.spawn<Object?>(name, factory);
+    _ownedActors.add(ref);
+    system.onTerminated(ref, (_, __) {
+      _ownedActors.remove(ref);
+      onTerminated?.call();
+    });
+    return ref;
+  }
+
+  void _stopOwnedActors() {
+    if (_ownedActors.isEmpty) {
+      return;
+    }
+
+    final snapshot = _ownedActors.toList(growable: false);
+    _ownedActors.clear();
+    for (var i = 0; i < snapshot.length; i++) {
+      system.stop(snapshot[i]);
+    }
+  }
+
+  bool _terminateLocalState() {
+    if (_closed) {
+      return false;
+    }
+
+    _closed = true;
+    _exposedActors.clear();
+    _stopOwnedActors();
+    return true;
+  }
+
   void _unregisterInboundSession(RemoteSession session) {
     _inboundSessions.remove(session);
+  }
+
+  void _validateExposeRequest(String path, AnyActorRef actor) {
+    _ensureOpen('Cannot expose "$path" on a closed ActorNode.');
+    if (path.trim().isEmpty) {
+      throw ArgumentError.value(path, 'path', 'Must not be empty.');
+    }
+    if (_exposedActors.containsKey(path)) {
+      throw ArgumentError.value(
+        path,
+        'path',
+        'An actor is already exposed at "$path".',
+      );
+    }
+    if (!system.activeActors.contains(actor)) {
+      throw StateError('Cannot expose terminated actor $actor at "$path".');
+    }
   }
 }
 
@@ -510,16 +552,20 @@ class _OutboundPeer {
     _connecting = true;
     unawaited(
       transport.connect(endpoint).then(
-            (session) => _onConnected(session, onError),
-            onError: (Object err, StackTrace st) =>
-                _onConnectFailed(err, st, onError),
-          ),
+        (session) {
+          _onConnected(session, onError);
+        },
+        onError: (Object err, StackTrace st) {
+          _onConnectFailed(err, st, onError);
+        },
+      ),
     );
   }
 
-  void _resetSession() {
-    _session = null;
-    onDisconnected(endpoint);
+  void _flushPendingFrames(RemoteSession session) {
+    while (_pendingFrames.isNotEmpty) {
+      session.send(_pendingFrames.removeFirst());
+    }
   }
 
   void _handleSessionError(
@@ -545,16 +591,12 @@ class _OutboundPeer {
     session.attach(
       onFrame: onMessage,
       onClosed: _resetSession,
-      onError: (err, st) => _handleSessionError(err, st, onError),
+      onError: (err, st) {
+        _handleSessionError(err, st, onError);
+      },
     );
 
     _flushPendingFrames(session);
-  }
-
-  void _flushPendingFrames(RemoteSession session) {
-    while (_pendingFrames.isNotEmpty) {
-      session.send(_pendingFrames.removeFirst());
-    }
   }
 
   void _onConnectFailed(
@@ -566,5 +608,10 @@ class _OutboundPeer {
     _pendingFrames.clear();
     _resetSession();
     onError(err, st);
+  }
+
+  void _resetSession() {
+    _session = null;
+    onDisconnected(endpoint);
   }
 }

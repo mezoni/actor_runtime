@@ -1,4 +1,4 @@
-# Changelog
+### Changed
 
 ## 0.1.8
 
@@ -7,6 +7,9 @@
 - **Cancellable Async Invocation Helper & Example (`lib/extensions/invoke.dart`, `example/invoke.dart`):** Extracted standalone `Invoke<Arg, Res>` providing cooperative cancellation via `AbortSignal`, optional diagnostic `name`, deterministic `Scheduler`-backed timeouts (`timeout` / `onTimeout` with `TimeoutException`), automatic listener and timer cleanup upon completion, and a runnable example (`example/invoke.dart`).
 - **Functional Behavior State Tracker (`lib/extensions/behavior_state.dart`):** Added lightweight `BehaviorState<State>` providing explicit state-scoped `onExit` cleanup callbacks, synchronous transition listeners (`listen`), and deterministic `dispose()` cleanup for functional `Behavior` actors.
 - **Unit Test Suites (`test/extensions/behavior_state_test.dart` & `test/extensions/invoke_test.dart`):** Added unit tests covering state transitions, idempotent and re-entrant listener removal, disposal locking, parent signal cancellation, `TimeoutException` handling, and timer cleanup.
+- **Recoverable Actor Exception Base Type (`ActorException`):** Added `ActorException implements Exception` to core (`lib/actors.dart`) so remote and cross-boundary failures deserialized from `AskFailure` can be caught cleanly without triggering `avoid_catching_errors` lints.
+- **Standalone JSON Codec Registry (`lib/extensions/json_codec_registry.dart`):** Extracted `JsonCodecRegistry` and `TypeSerializer` into a dedicated extension module with built-in serializers for `null` (`#_null`), Dart primitives (`#_bool`, `#_int`, `#_double`, `#_String`, `#_Duration`, `#_DateTime`), and request-reply outcomes (`#_AskSuccess`, `#_AskFailure`), while rejecting nullable type registrations (`T?`).
+- **Cross-Boundary `replyError` & `void`/`null` Reply Tests (`test/extensions/isolate_actor_test.dart`):** Added test coverage for propagating typed business errors (`replyError`) and `void`/`null` responses across isolate boundaries for both `system.askAsync` and `ActorContext.ask`.
 
 ### Changed
 
@@ -14,6 +17,10 @@
 - **Removed `onExit` Lifecycle Hook from Core:** Removed `onExit` from `Behavior`, `ActorContext`, and `ActorCell` to eliminate ambiguity between behavior construction and state transition boundaries in favor of explicit `BehaviorState` and `AbortController` cleanup.
 - **Simplified `FsmBehaviorLogic` Internals (`lib/extensions/fsm.dart`):** Replaced manual timer and controller tracking lists with `Invoke` and a lazy state-scoped `AbortController`, and guarded `toBehavior()` against duplicate materialization (`StateError`).
 - **Updated Lifecycle Tests & Functional Session Example (`test/` & `example/session_functional.dart`):** Migrated core lifecycle tests and `example/session_functional.dart` to `ActorContext.onStop` and `BehaviorState`.
+- **Single-Port Isolate Proxy & Host Correlation Routing (`lib/extensions/isolate_actor.dart`, `MessageEnvelope`):** Replaced per-request `ReceivePort` allocations in `_IsolateProxySession` with a single shared control port (`_IsolateSend`) and added `_hostCorrelationId` preservation in `MessageEnvelopeUtils` so `ActorContext.ask` correlation IDs survive isolate round-trips without colliding with worker-side `ActorCell` interception.
+- **Cross-Isolate Safe `ActorRef` Identity (`lib/src/core/actor_ref.dart`):** Replaced `Object` identity tokens in `ActorRef` with monotonic `int` identifiers so actor references preserve equality across `SendPort` round-trips.
+- **Remote `AskReply` Wire Serialization (`lib/extensions/remote.dart`):** Updated `ActorNode` reply bridges (`InboundReplyBridge` and `RemoteReplyBridge`) to serialize `AskSuccess` and `AskFailure` payloads directly via `JsonCodecRegistry` and re-attach them to the caller's original `MessageEnvelope`.
+- **Request-Reply Performance & Benchmark (`benchmark/`):** Verified intra-system throughput across 5 x 10,000 request-reply cycles on a Ryzen 5 1600 VM (`Ping-Pong (send)`: ~58.5 K op/sec / 17.1 µs per round-trip; `system.ask`: ~119.6 K op/sec / 8.4 µs; `ActorContext.ask`: ~163.3 K op/sec / 6.1 µs, peaking at ~247 K op/sec).
 
 ## 0.1.7
 

@@ -2,9 +2,8 @@ import 'dart:async';
 
 import 'package:actor_runtime/actors.dart';
 import 'package:actor_runtime/extensions/actor_test_kit.dart';
-import 'package:actor_runtime/extensions/json_file_journal.dart';
-import 'package:actor_runtime/src/extensions/remote/in_memory_transport.dart';
-import 'package:actor_runtime/src/extensions/remote/remote_node.dart';
+import 'package:actor_runtime/extensions/json_codec_registry.dart';
+import 'package:actor_runtime/extensions/remote.dart';
 import 'package:test/test.dart';
 
 void main() {
@@ -28,23 +27,32 @@ void main() {
     }
 
     setUp(() {
-      registry = JsonCodecRegistry()
-        ..register<_EchoReq>(
-          TypeSerializer(
-            typeKey: 'EchoReq',
-            toJson: (m) => {'text': m.text},
-            fromJson: (json) => _EchoReq(
-              json['text'] as String,
-            ),
+      registry = JsonCodecRegistry();
+      registry.register<_EchoReq>(
+        TypeSerializer(
+          typeKey: 'EchoReq',
+          toJson: (m) => {'text': m.text},
+          fromJson: (json) => _EchoReq(
+            json['text'] as String,
           ),
-        )
-        ..register<String>(
-          TypeSerializer(
-            typeKey: 'StringMsg',
-            toJson: (v) => {'value': v},
-            fromJson: (json) => json['value'] as String,
+        ),
+      );
+      registry.register<_VoidPing>(
+        TypeSerializer(
+          typeKey: 'VoidPing',
+          toJson: (_) => const <String, dynamic>{},
+          fromJson: (_) => _VoidPing(),
+        ),
+      );
+      registry.register<_MixedEchoReq>(
+        TypeSerializer(
+          typeKey: 'MixedEchoReq',
+          toJson: (m) => {'text': m.text},
+          fromJson: (json) => _MixedEchoReq(
+            json['text'] as String,
           ),
-        );
+        ),
+      );
 
       network = InMemoryNetwork();
       serverKit = ActorTestKit();
@@ -435,6 +443,141 @@ void main() {
         );
       },
     );
+
+    test(
+      '10. During (Business Error): propagates replyError over transport as ActorException without crashing target',
+      () async {
+        final endpoint = await serverNode.listen('inmem://server:0');
+
+        final validatorActor =
+            serverKit.system.spawn<_EchoReq>('ValidatorService', (ctx) {
+          return Behavior((msg) {
+            if (msg.text.trim().isEmpty) {
+              msg.replyError(ctx, ArgumentError('Text must not be empty'));
+              return Behavior.same();
+            }
+            msg.reply(ctx, 'ok:${msg.text}');
+            return Behavior.same();
+          });
+        });
+        serverNode.expose('validator', validatorActor);
+
+        final remoteValidator = clientNode.remoteRef<_EchoReq>(
+          endpoint,
+          'validator',
+        );
+
+        final errorFuture = clientKit.system.askAsync<_EchoReq, String>(
+          remoteValidator,
+          _EchoReq('   '),
+          timeout: const Duration(seconds: 5),
+        );
+        final assertError = expectLater(
+          errorFuture,
+          throwsA(
+            isA<ActorException>().having(
+              (e) => e.message,
+              'message',
+              contains('Text must not be empty'),
+            ),
+          ),
+        );
+
+        await pumpEventQueue();
+        await pumpNetwork();
+        await assertError;
+
+        // Server actor remains alive and serves subsequent valid requests
+        final validFuture = clientKit.system.askAsync<_EchoReq, String>(
+          remoteValidator,
+          _EchoReq('alice'),
+          timeout: const Duration(seconds: 5),
+        );
+        await pumpEventQueue();
+        await pumpNetwork();
+
+        expect(await validFuture, 'ok:alice');
+        expect(serverKit.system.activeActors, contains(validatorActor));
+        expect(
+          clientKit.system.activeActors
+              .where((a) => a.name.startsWith('RemoteReplyBridge')),
+          isEmpty,
+        );
+      },
+    );
+
+    test(
+      '11. During (ActorContext.ask & null reply): supports actor-to-actor ask with void/null replies and replyError',
+      () async {
+        final endpoint = await serverNode.listen('inmem://server:0');
+
+        final serviceActor =
+            serverKit.system.spawn<_MixedMsg>('MixedService', (ctx) {
+          return Behavior((msg) {
+            switch (msg) {
+              case _VoidPing():
+                msg.reply(ctx, null);
+              case _MixedEchoReq(:final text):
+                if (text == 'fail') {
+                  msg.replyError(ctx, StateError('Rejected over network'));
+                } else {
+                  msg.reply(ctx, 'echo:$text');
+                }
+            }
+            return Behavior.same();
+          });
+        });
+
+        serverNode.expose('mixed', serviceActor);
+
+        final remoteService =
+            clientNode.remoteRef<_MixedMsg>(endpoint, 'mixed');
+
+        final events = <Object?>[];
+        final caller = clientKit.system.spawn<_CallerCmd>(
+          'ClientCaller',
+          (ctx) => Behavior((cmd) {
+            switch (cmd) {
+              case _CallerCmd.start:
+                ctx.ask(
+                  remoteService,
+                  _VoidPing(),
+                  timeout: const Duration(seconds: 5),
+                  onDone: (_) {
+                    events.add('void_ok');
+                    ctx.ask(
+                      remoteService,
+                      _MixedEchoReq('fail'),
+                      timeout: const Duration(seconds: 5),
+                      onDone: (_) => events.add('unexpected'),
+                      onError: (err, _) => events.add(err),
+                    );
+                  },
+                  onError: (err, _) => events.add(err),
+                );
+            }
+            return Behavior.same();
+          }),
+        );
+
+        clientKit.system.send(caller, _CallerCmd.start);
+        await pumpEventQueue();
+        await pumpNetwork();
+        await pumpEventQueue();
+        await pumpNetwork();
+
+        expect(events, hasLength(2));
+        expect(events[0], 'void_ok');
+        expect(
+          events[1],
+          isA<ActorException>().having(
+            (e) => e.message,
+            'message',
+            contains('Rejected over network'),
+          ),
+        );
+      },
+    );
   });
 }
 
@@ -443,3 +586,18 @@ final class _EchoReq with MessageEnvelope<_EchoReq, String> {
 
   _EchoReq(this.text);
 }
+
+sealed class _MixedMsg implements IMessageEnvelope {}
+
+final class _VoidPing extends _MixedMsg with MessageEnvelope<_MixedMsg, void> {
+  _VoidPing();
+}
+
+final class _MixedEchoReq extends _MixedMsg
+    with MessageEnvelope<_MixedMsg, String> {
+  final String text;
+
+  _MixedEchoReq(this.text);
+}
+
+enum _CallerCmd { start }

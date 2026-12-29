@@ -4,20 +4,12 @@ import 'dart:isolate';
 
 import '../actors.dart';
 
-Future<void> _isolateWorkerEntry<Msg extends IMessageEnvelope>(
-  _WorkerInit<Msg> init,
-) async {
-  await Future<void>.delayed(Duration.zero);
+void _isolateWorkerEntry<Msg extends IMessageEnvelope>(_WorkerInit<Msg> init) {
   _WorkerRuntime<Msg>(init).start();
 }
 
-/// Exception thrown when an actor running inside a background [Isolate] fails
-/// with an error that cannot be sent directly across isolate boundaries (or
-/// exits unexpectedly without completing normally).
-///
-/// Preserves the formatted error [message] and original [stackTrace] captured
-/// inside the worker isolate so callers and supervisors on the host
-/// [ActorSystem] can inspect or escalate the failure safely.
+/// Exception thrown or delivered as a crash reason when a background worker
+/// [Isolate] encounters an unhandled error or exits unexpectedly.
 final class RemoteError implements Exception {
   /// Human-readable description of the unhandled exception or unexpected exit
   /// captured in the worker isolate.
@@ -53,7 +45,6 @@ final class _IsolateProxySession<Msg extends IMessageEnvelope> {
 
   final ReceivePort _mainPort = ReceivePort();
   final ListQueue<_RemoteEnvelope<Msg>> _pending = ListQueue();
-  final Set<ReceivePort> _replyPorts = {};
 
   late final ActorRef<Object?> _rawProxyRef;
   Isolate? _isolate;
@@ -81,41 +72,6 @@ final class _IsolateProxySession<Msg extends IMessageEnvelope> {
     _mainPort.listen(_onMainPortEvent);
     _spawnIsolate();
     return ActorRef<Msg>.castFrom(_rawProxyRef);
-  }
-
-  void _closeAllReplyPorts() {
-    if (_replyPorts.isEmpty) {
-      return;
-    }
-
-    final snapshot = _replyPorts.toList(growable: false);
-    _replyPorts.clear();
-    for (var i = 0; i < snapshot.length; i++) {
-      snapshot[i].close();
-    }
-  }
-
-  SendPort? _createReplyPortIfNeeded(AnyActorRef hostReplyRef) {
-    if (_stopped) {
-      return null;
-    }
-
-    final receiver = ReceivePort();
-    _replyPorts.add(receiver);
-
-    receiver.listen((reply) => _onReplyReceived(receiver, hostReplyRef, reply));
-    system.onTerminated(
-      hostReplyRef,
-      (_, __) => _disposeReplyPort(receiver),
-    );
-
-    return receiver.sendPort;
-  }
-
-  void _disposeReplyPort(ReceivePort port) {
-    if (_replyPorts.remove(port)) {
-      port.close();
-    }
   }
 
   void _enqueueEnvelope(_RemoteEnvelope<Msg> envelope) {
@@ -191,6 +147,17 @@ final class _IsolateProxySession<Msg extends IMessageEnvelope> {
         _workerPort = workerPort;
         _scheduleFlush();
 
+      case _IsolateSend(:final target, :final payload):
+        if (payload is AnyMessageEnvelope) {
+          final hostCorrelationId =
+              MessageEnvelopeUtils.getHostCorrelationId(payload);
+          MessageEnvelopeUtils.setHostCorrelationId(payload, null);
+          MessageEnvelopeUtils.setCorrelationId(payload, hostCorrelationId);
+        }
+        if (system.activeActors.contains(target)) {
+          system.send(target, payload);
+        }
+
       case _IsolateCompleted():
         _terminateLocal();
         system.stop(_rawProxyRef);
@@ -214,28 +181,14 @@ final class _IsolateProxySession<Msg extends IMessageEnvelope> {
 
     final msg = rawMsg as Msg;
     final env = msg.getMessageEnvelope();
-    final replyPort = switch (MessageEnvelopeUtils.getContract(env)) {
-      MessagingContract.withReply => _createReplyPortIfNeeded(
-          MessageEnvelopeUtils.getReplyTo(env),
-        ),
-      MessagingContract.noReply => null,
-      MessagingContract.unbound => throw StateError(
-          'Message ${msg.runtimeType} has unbound contract.',
-        ),
-    };
-    _enqueueEnvelope(_RemoteEnvelope<Msg>(msg, replyPort));
-    return Behavior.same();
-  }
-
-  void _onReplyReceived(
-    ReceivePort receiver,
-    AnyActorRef hostReplyRef,
-    Object? reply,
-  ) {
-    _disposeReplyPort(receiver);
-    if (!_stopped && system.activeActors.contains(hostReplyRef)) {
-      system.send(hostReplyRef, reply);
+    if (MessageEnvelopeUtils.getContract(env) == MessagingContract.unbound) {
+      throw StateError(
+        'Message ${msg.runtimeType} has unbound contract.',
+      );
     }
+
+    _enqueueEnvelope(_RemoteEnvelope<Msg>(msg));
+    return Behavior.same();
   }
 
   void _scheduleFlush() {
@@ -269,7 +222,6 @@ final class _IsolateProxySession<Msg extends IMessageEnvelope> {
 
     _stopped = true;
     _pending.clear();
-    _closeAllReplyPorts();
 
     _workerPort?.send(const _ShutdownIsolate());
     _workerPort = null;
@@ -287,6 +239,13 @@ final class _IsolateReady {
   _IsolateReady(this.workerPort);
 }
 
+final class _IsolateSend {
+  final AnyActorRef target;
+  final Object? payload;
+
+  _IsolateSend(this.target, this.payload);
+}
+
 final class _ProxyCrashSignal {
   final Object error;
   final StackTrace stackTrace;
@@ -296,9 +255,8 @@ final class _ProxyCrashSignal {
 
 final class _RemoteEnvelope<Msg> {
   final Msg payload;
-  final SendPort? replyPort;
 
-  const _RemoteEnvelope(this.payload, [this.replyPort]);
+  _RemoteEnvelope(this.payload);
 }
 
 final class _ShutdownIsolate {
@@ -347,14 +305,17 @@ final class _WorkerRuntime<Msg extends IMessageEnvelope> {
   void _dispatchEnvelope(_RemoteEnvelope<Object?> envelope) {
     final payload = envelope.payload as Msg;
     final env = payload.getMessageEnvelope();
-    final replyPort = envelope.replyPort;
-    if (replyPort == null) {
+    if (MessageEnvelopeUtils.getContract(env) != MessagingContract.withReply) {
       _system.send(_workerActor, payload);
       return;
     }
 
-    final bridge = _spawnReplyBridge(replyPort);
+    final hostReplyTo = MessageEnvelopeUtils.getReplyTo(env);
+    final hostCorrelationId = MessageEnvelopeUtils.getCorrelationId(env);
+    final bridge = _spawnReplyBridge(hostReplyTo);
     MessageEnvelopeUtils.rebindReplyTo(env, bridge);
+    MessageEnvelopeUtils.setHostCorrelationId(env, hostCorrelationId);
+    MessageEnvelopeUtils.setCorrelationId(env, null);
     _system.send(_workerActor, payload);
   }
 
@@ -406,11 +367,11 @@ final class _WorkerRuntime<Msg extends IMessageEnvelope> {
     );
   }
 
-  ActorRef<Object?> _spawnReplyBridge(SendPort replyPort) {
+  ActorRef<Object?> _spawnReplyBridge(AnyActorRef hostReplyTo) {
     return _system.spawn<Object?>(
       'ReplyBridge',
       (_) => Behavior<Object?>((reply) {
-        replyPort.send(reply);
+        init.mainPort.send(_IsolateSend(hostReplyTo, reply));
         return Behavior.stopped();
       }),
     );

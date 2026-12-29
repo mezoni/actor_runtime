@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:actor_runtime/actors.dart';
-import 'package:actor_runtime/extensions/json_file_journal.dart';
+import 'package:actor_runtime/extensions/json_codec_registry.dart';
 import 'package:actor_runtime/extensions/remote.dart';
 import 'package:actor_runtime/extensions/websocket_transport.dart';
 
@@ -40,13 +40,6 @@ JsonCodecRegistry _buildRegistry() {
           delay: Duration(milliseconds: (json['delayMs'] as int?) ?? 0),
         ),
       ),
-    )
-    ..register<String>(
-      TypeSerializer<String>(
-        typeKey: 'String',
-        toJson: (value) => {'value': value},
-        fromJson: (json) => json['value'] as String,
-      ),
     );
 }
 
@@ -75,6 +68,10 @@ Future<void> _runScenario({
       switch (msg) {
         case Greet(:final name, :final delay):
           final text = 'Hello, $name! (from $bound)';
+          if (name.trim().isEmpty) {
+            msg.replyError(ctx, ArgumentError('Name must not be empty'));
+            return Behavior.same();
+          }
           if (delay > Duration.zero) {
             ctx.scheduleSelf(_SendDelayedReply(text, msg), delay);
           } else {
@@ -116,6 +113,13 @@ Future<void> _runScenario({
     );
   } on TimeoutException catch (e) {
     print('Remote request timed out: $e');
+  }
+
+  // 3. Request failing with a typed business error via replyError
+  try {
+    await clientSystem.askAsync(remoteGreeter, Greet('   '));
+  } on ActorException catch (err) {
+    print('Remote business error: $err');
   }
 
   await Future<void>.delayed(Duration(milliseconds: 200));

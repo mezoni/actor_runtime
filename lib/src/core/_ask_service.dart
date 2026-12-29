@@ -99,14 +99,37 @@ abstract base class _AskEntry<Res> {
   });
 
   void deliverPayload(Object? payload) {
-    if (payload is Res) {
-      onDone(payload);
+    if (payload is! AskReply) {
+      onError(
+        StateError(
+          'Expected AskReply from $target, but received ${payload.runtimeType}: $payload',
+        ),
+        StackTrace.current,
+      );
+      return;
+    }
+
+    switch (payload) {
+      case AskSuccess(:final value):
+        _deliverSuccess(value);
+      case AskFailure(:final error, :final stackTrace):
+        _deliverFailure(error, stackTrace);
+    }
+  }
+
+  void _deliverFailure(Object error, StackTrace stackTrace) {
+    onError(error, stackTrace);
+  }
+
+  void _deliverSuccess(Object? value) {
+    if (value is Res) {
+      onDone(value);
       return;
     }
 
     onError(
       StateError(
-        'Expected reply of type $Res from $target, but received ${payload.runtimeType}: $payload',
+        'Expected reply of type $Res from $target, but received ${value.runtimeType}: $value',
       ),
       StackTrace.current,
     );
@@ -183,7 +206,18 @@ final class _ExternalAskCoordinator {
       return Behavior.stopped();
     }
 
-    entry.deliverPayload(msg);
+    if (msg is! AnyMessageEnvelope || !MessageEnvelopeUtils.hasResponse(msg)) {
+      entry.onError(
+        StateError(
+          'Expected bound response envelope from ${entry.target}, but received ${msg.runtimeType}: $msg',
+        ),
+        StackTrace.current,
+      );
+
+      return Behavior.stopped();
+    }
+
+    entry.deliverPayload(MessageEnvelopeUtils.getResponse(msg));
     return Behavior.stopped();
   }
 
@@ -278,7 +312,7 @@ final class _ParentAskCoordinator {
     _system.send(target, request as Msg);
   }
 
-  void handleResponse(AnyActorRef owner, int correlationId, Object? payload) {
+  void handleResponse(AnyActorRef owner, int correlationId, AskReply payload) {
     final entry = _consumeEntry(owner, correlationId);
     if (entry == null) {
       return;

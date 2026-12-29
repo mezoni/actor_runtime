@@ -7,6 +7,8 @@ typedef AnyActorRef = ActorRef<Object?>;
 /// causal naming, ensuring that a restarted or newly spawned actor with the same
 /// [name] never collides with a previous instance.
 final class ActorRef<Msg> {
+  static int _nextIdentity = 0;
+
   /// Human-readable diagnostic name assigned when spawning the actor.
   final String name;
 
@@ -26,7 +28,7 @@ final class ActorRef<Msg> {
     this.name, {
     this.creationEventId,
     this.spawnIndex = 0,
-  }) : _identity = Object();
+  }) : _identity = ++_nextIdentity;
 
   /// Creates a typed [ActorRef<Msg>] view sharing the same underlying identity
   /// and causal coordinates as [source].

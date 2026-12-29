@@ -1,26 +1,42 @@
-import '../../actors.dart';
+import 'actor_context.dart';
+import 'message_envelope.dart';
 
 /// Convenience methods for replying to a [MessageEnvelope] inside an actor.
 extension MessageEnvelopeExtension<Msg, Res> on MessageEnvelope<Msg, Res> {
-  /// Sends [response] back to the caller bound to this request envelope.
+  /// Sends a successful [response] back to the caller bound to this envelope.
   ///
-  /// For external requests without a correlation ID, dispatches [response]
-  /// directly to the temporary responder actor. For correlated actor-to-actor
-  /// requests, binds [response] onto this envelope in place and routes it
-  /// back to the caller's mailbox for interception by `ActorCell`.
+  /// Binds an [AskSuccess] payload onto this envelope in place and routes it
+  /// back to the caller's mailbox (either the temporary responder actor for
+  /// external `ask` calls or the requesting actor's `ActorCell` for
+  /// `ActorContext.ask`).
   ///
   /// Throws a [StateError] if the message was dispatched without a reply
   /// target (e.g., via `send` instead of `ask`) or if a response has already
   /// been set on this envelope.
   void reply(ActorContext<Msg> ctx, Res response) {
-    final replyTo = MessageEnvelopeUtils.getReplyTo(this);
-    final correlationId = MessageEnvelopeUtils.getCorrelationId(this);
-    if (correlationId == null) {
-      ctx.system.send(replyTo, response);
-      return;
-    }
+    _dispatchReply(ctx, AskSuccess(response));
+  }
 
-    MessageEnvelopeUtils.setResponse(this, response);
+  /// Sends a failure [error] (and optional [stackTrace]) back to the caller
+  /// bound to this envelope.
+  ///
+  /// Binds an [AskFailure] payload onto this envelope in place and routes it
+  /// back to the caller, completing `onError` (or failing `askAsync`) without
+  /// crashing the responding actor.
+  ///
+  /// Throws a [StateError] if the message was dispatched without a reply
+  /// target or if a response has already been set on this envelope.
+  void replyError(
+    ActorContext<Msg> ctx,
+    Object error, [
+    StackTrace? stackTrace,
+  ]) {
+    _dispatchReply(ctx, AskFailure(error, stackTrace ?? StackTrace.current));
+  }
+
+  void _dispatchReply(ActorContext<Msg> ctx, AskReply reply) {
+    final replyTo = MessageEnvelopeUtils.getReplyTo(this);
+    MessageEnvelopeUtils.setResponse(this, reply);
     ctx.system.send(replyTo, this);
   }
 }

@@ -101,35 +101,40 @@ The core library stays minimal by design, exposing clean hooks and context primi
 
 **Included extensions:**
 
-- `actor_test_kit`
-- `causal_formatters`
-- `causal_tracer`
-- `circuit_breaker`
-- `event_bus`
-- `event_upcasting`
-- `fsm_behavior_logic`
-- `fsm`
-- `in_memory_transport`
-- `isolate_actor`
-- `isolate_worker`
-- `json_file_journal`
-- `persistence`
-- `remote_node`
-- `remote_transport`
-- `routers`
-- `saga`
-- `stateful`
-- `supervision`
-- `task_coordinator`
-- `throttler`
-- `websocket_transport`
+| Extension | Description |
+| :--- | :--- |
+| `actor_test_kit` | Deterministic test harness (`ActorTestKit`, `ActorProbe`) with virtual clock, probes, and dead-letter assertions. |
+| `causal_formatters` | ASCII and Mermaid diagram renderers for causal trace graphs. |
+| `causal_tracer` | Lamport/Clinger causal event recording (`CausalTracer`) for message flows and actor lifecycles. |
+| `circuit_breaker` | Fault-tolerance wrapper that trips open on repeated failures and probes recovery. |
+| `event_bus` | Typed publish-subscribe event bus for decoupled intra-system notifications. |
+| `event_upcasting` | Schema migration pipeline for transforming legacy persisted events on replay. |
+| `fsm_behavior_logic` | Declarative base class (`FsmBehaviorLogic`) for authoring finite state machine actor logic with state transitions, hooks, and scoped `invoke` tasks. |
+| `fsm` | Public facade (`Fsm`, `spawnFsm`) exposing an `FsmBehaviorLogic`-backed actor with reactive `Observable` state and `data` access. |
+| `in_memory_transport` | Zero-socket in-memory `RemoteTransport` (`InMemoryTransport`) with configurable simulated network latency. |
+| `isolate_actor` | Spawns stateful actors backed by dedicated physical Dart `Isolate`s (`spawnInIsolate`). |
+| `isolate_worker` | Dedicated single-task background `Isolate` execution (`spawnIsolateWorker`, `IsolateWorker`) with explicit `stop()` cancellation. |
+| `json_codec_registry` | Polymorphic JSON serialization registry (`JsonCodecRegistry`, `TypeSerializer`) for wire and journal payloads. |
+| `json_file_journal` | File-backed JSON event and snapshot persistence journal (`JsonFileEventJournal`). |
+| `persistence` | Event-sourced actor behavior (`PersistentBehavior`) with replay and snapshotting. |
+| `remote_node` | Location-transparent remote actor networking (`ActorNode`, `remoteRef`, `expose`). |
+| `remote_transport` | Pluggable transport abstraction (`RemoteTransport`) for `ActorNode` communication. |
+| `routers` | Pool and group message routing strategies (round-robin, random, broadcast, consistent hash). |
+| `saga` | Multi-step distributed workflow coordinator with compensating rollback actions. |
+| `stateful` | Bloc / StateNotifier-style `Behavior` (`createStatefulBehavior`) managing reactive `State` driven by commands. |
+| `supervision` | Child fault-recovery supervision (`spawnSupervised`, `RestartStrategy`, `BackoffRestartStrategy`) behind a stable `ActorRef`. |
+| `task_coordinator` | Bounded-concurrency worker pool coordinator for parallel batch task execution. |
+| `throttler` | Token-bucket and rate-limiting message throttler for backpressure control. |
+| `websocket_transport` | Real TCP/WebSocket `RemoteTransport` implementation (`WebSocketTransport`) over `dart:io` `HttpServer` and `WebSocket`. |
 
 **Primitives & utilities:**
 
-- `abort_controller`
-- `behavior_state`
-- `invoke`
-- `observable`
+| Module | Description |
+| :--- | :--- |
+| `abort_controller` | Cooperative cancellation primitives (`AbortController`, `AbortSignal`) for async workflows. |
+| `behavior_state` | State-scoped lifecycle tracker (`BehaviorState`) with deterministic `onExit` cleanup callbacks. |
+| `invoke` | Cancellable async invocation helper (`Invoke`) with `Scheduler`-backed timeouts and automatic cleanup. |
+| `observable` | Lightweight reactive value holder (`Observable`) with synchronous change notifications. |
 
 ## Examples
 
@@ -352,14 +357,14 @@ When a business workflow spans multiple actors or external services (such as res
 
 ### Location-Transparent Remoting & Pluggable Transports (`ActorNode`)
 
-`ActorNode` extends location transparency across processes, isolates, and network hosts over a pluggable **`RemoteTransport`** abstraction (`lib/extensions/remote.dart`). Callers interact with remote actors through a standard typed `ActorRef<Msg>`—using `send`, `ask`, or `askAsync`—without knowing whether the target lives locally or on another machine, and without coupling actor logic to a specific wire protocol:
+`ActorNode` extends location transparency across processes and network hosts over a pluggable **`RemoteTransport`** abstraction (`lib/extensions/remote.dart`). Callers interact with remote actors through a standard typed `ActorRef<Msg>`—using `send`, `ask`, or `askAsync`—without knowing whether the target lives locally or on another machine, and without coupling actor logic to a specific wire protocol:
 
 - **Pluggable Transport Architecture (`RemoteTransport` & `RemoteSession`):** `ActorNode` (`lib/extensions/remote.dart`) is completely decoupled from `dart:io` sockets. Swap transports with a single parameter:
   - **`WebSocketTransport` (`lib/extensions/websocket_transport.dart`):** Production-ready `dart:io` HTTP/WebSocket transport (`node.listen('127.0.0.1:0')` / `node.remoteRef('ws://...', 'greeter')`) for cross-process and cross-host communication.
   - **`InMemoryTransport` (`lib/extensions/in_memory_transport.dart`):** Pure-Dart virtual transport backed by `InMemoryNetwork` for fast, deterministic multi-node tests (`ActorTestKit`) and Web/Wasm environments without OS port contention.
   - **Custom Transports:** Implement `RemoteTransport` and `RemoteSession` to plug in raw TCP, gRPC streams, or browser WebSockets without changing any actor or routing code.
 - **Expose & Connect (`listen`, `expose`, & `remoteRef`):** Bind an `ActorNode` to any transport endpoint, publish local actors under named string paths (`node.expose('greeter', ref)`), and obtain typed proxy references from any peer (`node.remoteRef(endpoint, 'greeter')`).
-- **Automatic Request-Reply Bridging:** Messages mixing in `MessageEnvelope` automatically wire ephemeral reply bridges bound via `DeathWatch` (rebinding `replyTo` in place via `MessageEnvelopeUtils.rebindReplyTo` without message cloning) so `ask` and `askAsync` (including caller-side `timeout` cancellation) work transparently across any transport.
-- **Type-Safe JSON Serialization (`JsonCodecRegistry`):** Register `TypeSerializer` adapters once to encode and decode domain messages and replies across nodes (shared with `JsonFileEventJournal` for persistent event logs).
+- **Automatic Request-Reply & Error Bridging:** Messages mixing in `MessageEnvelope` automatically wire ephemeral `DeathWatch`-bound reply bridges (`RemoteReplyBridge` / `InboundReplyBridge`) that serialize `AskSuccess` and `AskFailure` outcomes across the wire—propagating both `null`/`void` responses and `msg.replyError(...)` failures (surfaced on the caller as `ActorException`), as well as caller-side `timeout` cancellation.
+- **Type-Safe JSON Serialization (`lib/extensions/json_codec_registry.dart`):** Register `TypeSerializer` adapters in `JsonCodecRegistry` once to encode and decode domain messages across nodes (with built-in support for `null`, Dart primitives, `Duration`, `DateTime`, and `AskReply`, shared with `JsonFileEventJournal` for persistent event logs).
 
 {{example:example/remote.dart}}

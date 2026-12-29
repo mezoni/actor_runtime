@@ -214,6 +214,151 @@ void main() {
       },
     );
   });
+
+  group('IsolateActor replyError & null replies', () {
+    late ActorSystem system;
+
+    setUp(() {
+      system = ActorSystem();
+    });
+
+    tearDown(() {
+      system.terminateAll();
+    });
+
+    test(
+      '1. DURING: propagates typed replyError across isolate boundary without crashing worker',
+      () async {
+        final workerRef = system.spawnInIsolate<_CounterMsg>(
+          'IsolateReplyError',
+          _counterActor,
+        );
+
+        system.send(workerRef, _Add(10));
+
+        await expectLater(
+          system.askAsync(workerRef, _SubtractWithLimit(25)),
+          throwsA(
+            isA<ArgumentError>().having(
+              (e) => e.message,
+              'message',
+              'Insufficient total',
+            ),
+          ),
+        );
+
+        final remaining = await system.askAsync(
+          workerRef,
+          _SubtractWithLimit(4),
+        );
+        expect(remaining, 6);
+      },
+    );
+
+    test(
+      '2. DURING: supports ActorContext.ask with replyError and void/null replies across isolate boundary',
+      () async {
+        final workerRef = system.spawnInIsolate<_CounterMsg>(
+          'IsolateContextAsk',
+          _counterActor,
+        );
+
+        final results = <Object?>[];
+        final done = Completer<void>();
+
+        final caller = system.spawn<String>(
+          'HostCaller',
+          (ctx) => Behavior((cmd) {
+            if (cmd == 'run') {
+              ctx.ask<_CounterMsg, void>(
+                workerRef,
+                _PingVoid(),
+                onDone: (_) {
+                  results.add('void_ok');
+                  ctx.ask<_CounterMsg, int>(
+                    workerRef,
+                    _SubtractWithLimit(5),
+                    onDone: (_) => results.add('unexpected_ok'),
+                    onError: (err, _) {
+                      results.add(err);
+                      if (!done.isCompleted) {
+                        done.complete();
+                      }
+                    },
+                  );
+                },
+                onError: (err, st) {
+                  if (!done.isCompleted) {
+                    done.completeError(err, st);
+                  }
+                },
+              );
+            }
+            return Behavior.same();
+          }),
+        );
+
+        system.send(caller, 'run');
+
+        await done.future.timeout(const Duration(seconds: 5000000000));
+
+        expect(results, hasLength(2));
+        expect(results[0], 'void_ok');
+        expect(results[1], isA<ArgumentError>());
+      },
+    );
+
+    test(
+      '2. DURING: supports ActorContext.ask with replyError and void/null replies across isolate boundary',
+      () async {
+        final workerRef = system.spawnInIsolate<_CounterMsg>(
+          'IsolateContextAsk',
+          _counterActor,
+        );
+
+        final results = <Object?>[];
+        final done = Completer<void>();
+
+        final caller = system.spawn<String>(
+          'HostCaller',
+          (ctx) => Behavior((cmd) {
+            if (cmd == 'run') {
+              ctx.ask(
+                workerRef,
+                _PingVoid(),
+                onDone: (_) {
+                  results.add('void_ok');
+                  ctx.ask<_CounterMsg, int>(
+                    workerRef,
+                    _SubtractWithLimit(5),
+                    onDone: (_) => results.add('unexpected_ok'),
+                    onError: (err, _) {
+                      results.add(err);
+                      if (!done.isCompleted) {
+                        done.complete();
+                      }
+                    },
+                  );
+                },
+                onError: (err, _) {
+                  results.add(err);
+                  done.completeError(err);
+                },
+              );
+            }
+            return Behavior.same();
+          }),
+        );
+
+        system.send(caller, 'run');
+        await done.future.timeout(const Duration(seconds: 5));
+
+        expect(results, hasLength(2));
+        expect(results[0], 'void_ok');
+        expect(results[1], isA<ArgumentError>());
+      },
+    );
+  });
 }
 
 Behavior<_CounterMsg> _counterActor(
@@ -259,6 +404,22 @@ Behavior<_CounterMsg> _counterActor(
 
       case _StopSelf():
         return Behavior.stopped();
+
+      case _SubtractWithLimit(:final amount):
+        if (total < amount) {
+          msg.replyError(
+            ctx,
+            ArgumentError.value(amount, 'amount', 'Insufficient total'),
+          );
+          return Behavior.same();
+        }
+        final next = total - amount;
+        msg.reply(ctx, next);
+        return _counterActor(ctx, next);
+
+      case _PingVoid():
+        msg.reply(ctx, null);
+        return Behavior.same();
     }
   });
 }
@@ -315,5 +476,14 @@ final class _GetTotal extends _CounterMsg
 final class _KillIsolate extends _CounterMsg
     with MessageEnvelope<_CounterMsg, void> {}
 
+final class _PingVoid extends _CounterMsg
+    with MessageEnvelope<_CounterMsg, void> {}
+
 final class _StopSelf extends _CounterMsg
     with MessageEnvelope<_CounterMsg, void> {}
+
+final class _SubtractWithLimit extends _CounterMsg
+    with MessageEnvelope<_CounterMsg, int> {
+  final int amount;
+  _SubtractWithLimit(this.amount);
+}

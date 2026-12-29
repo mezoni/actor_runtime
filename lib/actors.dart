@@ -1,6 +1,7 @@
 export 'src/core/actor_context.dart';
 export 'src/core/actor_context_extension.dart';
 export 'src/core/actor_event.dart';
+export 'src/core/actor_exception.dart';
 export 'src/core/actor_ref.dart';
 export 'src/core/actor_system.dart';
 export 'src/core/actor_system_extension.dart';

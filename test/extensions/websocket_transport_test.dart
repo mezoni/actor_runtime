@@ -2,7 +2,8 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:actor_runtime/actors.dart';
-import 'package:actor_runtime/extensions/json_file_journal.dart';
+import 'package:actor_runtime/extensions/json_codec_registry.dart';
+
 import 'package:actor_runtime/extensions/remote.dart';
 import 'package:actor_runtime/extensions/websocket_transport.dart';
 
@@ -75,13 +76,6 @@ void main() {
               fromJson: (json) => _WsPing(
                 json['payload'] as String,
               ),
-            ),
-          )
-          ..register<String>(
-            TypeSerializer(
-              typeKey: 'String',
-              toJson: (v) => {'value': v},
-              fromJson: (json) => json['value'] as String,
             ),
           );
 

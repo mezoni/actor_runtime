@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:actor_runtime/extensions/actor_test_kit.dart';
 import 'package:actor_runtime/extensions/event_upcasting.dart';
+import 'package:actor_runtime/extensions/json_codec_registry.dart';
 import 'package:actor_runtime/extensions/json_file_journal.dart';
 import 'package:actor_runtime/extensions/persistence.dart';
 import 'package:test/test.dart';
@@ -13,21 +14,7 @@ void main() {
 
     setUp(() {
       tempDir = Directory.systemTemp.createTempSync('actor_journal_test_');
-      registry = JsonCodecRegistry()
-        ..register<String>(
-          TypeSerializer(
-            typeKey: 'StringEvent',
-            toJson: (v) => {'value': v},
-            fromJson: (json) => json['value'] as String,
-          ),
-        )
-        ..register<int>(
-          TypeSerializer(
-            typeKey: 'IntState',
-            toJson: (v) => {'count': v},
-            fromJson: (json) => json['count'] as int,
-          ),
-        );
+      registry = JsonCodecRegistry();
     });
 
     tearDown(() {
@@ -112,7 +99,7 @@ void main() {
     });
 
     test(
-        '2. Before: rejects duplicate codec registrations and unregistered payloads',
+        '2. Before: rejects duplicate codec registrations, nullable types, and unregistered payloads',
         () {
       expect(
         () => registry.register<String>(
@@ -136,8 +123,19 @@ void main() {
         throwsArgumentError,
       );
 
-      expect(() => registry.encode(null), throwsStateError);
-      expect(() => registry.encode(3.14), throwsStateError);
+      expect(
+        () => registry.register<String?>(
+          TypeSerializer(
+            typeKey: 'NullableString',
+            toJson: (v) => {'v': v},
+            fromJson: (j) => j['v'] as String?,
+          ),
+        ),
+        throwsArgumentError,
+      );
+
+      expect(registry.decode(registry.encode(null)), isNull);
+      expect(() => registry.encode(Object()), throwsStateError);
     });
 
     test(

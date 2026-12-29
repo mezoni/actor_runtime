@@ -2,9 +2,13 @@ import 'dart:async';
 
 import 'package:actor_runtime/actors.dart';
 
-const int _warmupIterations = 500;
+const int _warmupIterations = 2000;
 const int _cycles = 5;
-const int _requestsPerCycle = 1000;
+const int _requestsPerCycle = 10000;
+
+final class _PongTime extends _PingPongMsg {
+  const _PongTime();
+}
 
 Future<void> main() async {
   print('=== Benchmark: Ping-Pong vs ActorContext.ask vs system.ask ===');
@@ -62,18 +66,14 @@ Future<void> main() async {
 // 1. Two actors with pure Ping-Pong (send / send)
 // ============================================================================
 
-sealed class _PingPongMsg {}
+sealed class _PingPongMsg {
+  const _PingPongMsg();
+}
 
 final class _PingTime extends _PingPongMsg {
   final ActorRef<_PingPongMsg> replyTo;
 
   _PingTime(this.replyTo);
-}
-
-final class _PongTime extends _PingPongMsg {
-  final Duration now;
-
-  _PongTime(this.now);
 }
 
 final class _StartPingPong extends _PingPongMsg {}
@@ -85,7 +85,7 @@ Future<int> _runPingPong(ActorSystem system, int count) async {
     'PpResponder',
     (ctx) => Behavior((msg) {
       if (msg is _PingTime) {
-        ctx.send(msg.replyTo, _PongTime(ctx.scheduler.now));
+        ctx.send(msg.replyTo, _PongTime());
       }
       return Behavior.same();
     }),
@@ -245,5 +245,7 @@ String _fmt(int microseconds) {
   final ms = (microseconds / 1000).toStringAsFixed(2);
   final perOpNs =
       ((microseconds * 1000) / _requestsPerCycle).toStringAsFixed(0);
-  return '${ms.padLeft(6)} ms (${perOpNs.padLeft(5)} ns/op)';
+  final kOpsPerSec =
+      ((_requestsPerCycle * 1000.0) / microseconds).toStringAsFixed(2);
+  return '${ms.padLeft(6)} ms (${perOpNs.padLeft(5)} ns/op, ${kOpsPerSec.padLeft(6)} K op/sec)';
 }
