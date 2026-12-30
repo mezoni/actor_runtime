@@ -3,17 +3,17 @@ import 'dart:async';
 import '../actors.dart';
 import 'isolate_actor.dart';
 
-/// Handle to an active background computation running inside a dedicated
-/// physical `Isolate`.
+/// Handle to a single active background computation running inside a
+/// dedicated `Isolate`.
 ///
-/// Returned by [IsolateWorkerExtension.spawnIsolateWorker] to provide
-/// explicit cancellation control over an in-flight isolated task. Once the
-/// task finishes or fails, the backing `Isolate` and local proxy actor
+/// Returned by `spawnIsolateWorker` to provide explicit lifecycle and
+/// cancellation control over an in-flight isolated task. Once the task
+/// finishes or fails, the backing `Isolate` and its supervising proxy actor
 /// terminate automatically without requiring manual cleanup.
 ///
-/// Calling [stop] before completion immediately terminates the local proxy
-/// actor and kills the backing `Isolate`, delivering an abortion error to the
-/// caller's `onError` callback.
+/// Calling [stop] before completion immediately stops the proxy actor, kills
+/// the backing `Isolate` mid-execution, and delivers an error to the caller's
+/// `onError` callback.
 final class IsolateWorker {
   final ActorSystem _system;
 
@@ -62,31 +62,46 @@ final class _WorkerFailure<T> extends _WorkerOutcome<T> {
 }
 
 /// Convenience extension on [ActorSystem] for offloading single-execution
-/// synchronous or asynchronous tasks to dedicated background `Isolate`s.
+/// synchronous or asynchronous tasks to dedicated background [Isolate]s.
 extension IsolateWorkerExtension on ActorSystem {
   /// Spawns a background [IsolateWorker] named [name] that immediately executes
-  /// [task] with [input] inside a dedicated physical `Isolate`.
+  /// [task] with [input] inside a dedicated [Isolate].
   ///
   /// Coordinates execution, outcome routing, and automatic cleanup:
   /// - **Non-blocking execution:** Runs [task] (supporting both synchronous
-  ///   values and `Future<Res>`) on a separate worker `Isolate` so the host
+  ///   values and `Future<Res>`) on a separate worker [Isolate] so the host
   ///   event loop remains responsive.
   /// - **Outcome delivery:** Invokes [onDone] with the computed [Res] on
   ///   success, or [onError] if [task] throws, exceeds [timeout], or is
-  ///   aborted via [IsolateWorker.stop].
-  /// - **Automatic teardown:** Terminates the isolated actor and its backing
-  ///   `Isolate` immediately once [task] completes or fails.
+  ///   aborted via `IsolateWorker.stop`.
+  /// - **Automatic teardown:** Terminates the supervising actor and kills its
+  ///   backing [Isolate] immediately once [task] completes, fails, or is
+  ///   stopped.
   ///
   /// Note: [input], the resolved [Res], any thrown error objects, and the
   /// [task] closure must satisfy Dart's `Isolate.spawn` and `SendPort.send`
   /// object-transfer constraints.
+  ///
+  /// - [name]: A unique name identifying the supervising proxy actor within
+  ///   this [ActorSystem].
+  /// - [input]: The argument passed to [task] inside the background [Isolate].
+  /// - [task]: The top-level or static computation function to execute.
+  /// - [onDone]: Callback invoked on the host [ActorSystem] when [task]
+  ///   completes with [Res].
+  /// - [onError]: Callback invoked if [task] throws, times out after
+  ///   [timeout], or is canceled via `stop()`.
+  /// - [timeout]: Maximum duration to wait for [task] before aborting the
+  ///   worker and reporting a timeout error to [onError].
+  ///
+  /// Returns an [IsolateWorker] handle for monitoring or forcibly stopping the
+  /// running [Isolate].
   IsolateWorker spawnIsolateWorker<Req, Res>(
     String name,
     Req input,
     FutureOr<Res> Function(Req message) task, {
     required void Function(Res response) onDone,
     required void Function(Object error, StackTrace stackTrace) onError,
-    Duration? timeout,
+    required Duration timeout,
   }) {
     final ref = spawnInIsolate<_WorkerProtocol<Req, Res>>(
       name,

@@ -99,7 +99,7 @@ final class ActorSystem {
     MessageEnvelope<Msg, Res> request, {
     required void Function(Res response) onDone,
     required void Function(Object error, StackTrace stackTrace) onError,
-    Duration? timeout,
+    required Duration timeout,
     AnyActorRef? parent,
   }) {
     _askService.ask<Msg, Res>(

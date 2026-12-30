@@ -13,14 +13,14 @@ import '../actors.dart';
 ///
 /// For each subsequent command [Cmd], [commandHandler] evaluates the current
 /// state and returns an [Effect] describing the resulting transition:
-/// - Appends any emitted events [Event] to [journal] with monotonically
+/// - Appends any emitted events of type [Event] to [journal] with monotonically
 ///   increasing sequence numbers before applying them to state via
 ///   [eventHandler].
 /// - Automatically persists a new [StateSnapshot] whenever [snapshotEvery]
 ///   events have been processed since the last snapshot (if configured).
 /// - Executes any post-persist side effects attached to the [Effect] once
 ///   persistence succeeds.
-/// - Invokes [onStop] (if provided) when the actor terminates
+/// - Invokes [onStop] (if provided) when the actor terminates.
 Behavior<Cmd> createEventSourcedBehavior<Cmd, Event, State>(
   ActorContext<Cmd> ctx, {
   required String persistenceId,
@@ -80,7 +80,7 @@ typedef CommandHandler<Cmd, Event, State> = Effect<Event, State> Function(
 );
 
 /// Pure, deterministic domain reducer that folds a single persisted [event]
-/// into the current [state] to produce the next state [State].
+/// into the current [state] to produce the next [State].
 ///
 /// Must be free of side effects (no I/O, timers, or message sending), as it
 /// is invoked both during live command processing and during state recovery
@@ -93,13 +93,13 @@ typedef EventHandler<State, Event> = State Function(State state, Event event);
 /// Use the static factories ([persist], [persistAll], [none], and [stop]) to
 /// express state transitions declaratively while guaranteeing that events are
 /// durably written to the [EventJournal] before state updates or post-persist
-/// side effects ([thenRun]) execute.
+/// side effects (`thenRun`) execute.
 sealed class Effect<Event, State> {
   /// Base constructor for [Effect] subtypes.
   const Effect();
 
   /// Leaves state unchanged without appending any events to the journal,
-  /// optionally executing [thenRun] with `currentState`.
+  /// optionally executing [thenRun] with the current [S] state.
   ///
   /// Useful for read-only queries, validation rejections, or commands that
   /// only trigger outbound replies without mutating domain state.
@@ -111,7 +111,7 @@ sealed class Effect<Event, State> {
 
   /// Appends a single [event] to the [EventJournal], folds it into state via
   /// [EventHandler], and optionally executes [thenRun] with the resulting
-  /// `newState` once persistence succeeds.
+  /// [State] once persistence succeeds.
   static Effect<Event, State> persist<Event, State>(
     Event event, {
     void Function(State newState)? thenRun,
@@ -122,7 +122,7 @@ sealed class Effect<Event, State> {
 
   /// Atomically appends multiple [events] in order to the [EventJournal],
   /// folds each event sequentially into state via [EventHandler], and
-  /// optionally executes [thenRun] with the final `newState` once persistence
+  /// optionally executes [thenRun] with the final [State] once persistence
   /// succeeds.
   static Effect<Event, State> persistAll<Event, State>(
     List<Event> events, {
@@ -133,8 +133,8 @@ sealed class Effect<Event, State> {
   }
 
   /// Stops the actor gracefully without appending any new events to the
-  /// journal, optionally executing [thenRun] with `currentState` right before
-  /// termination.
+  /// journal, optionally executing [thenRun] with the current [State] right
+  /// before termination.
   static Effect<Event, State> stop<Event, State>({
     void Function(State currentState)? thenRun,
   }) {
@@ -271,6 +271,8 @@ final class PersistedEnvelope<Event> {
   /// the message or actor interaction that produced it (`<T, M, A, P>`).
   final ActorEvent? causalEvent;
 
+  /// Creates an immutable [PersistedEnvelope] recording [event] at
+  /// [sequenceNr] for [persistenceId].
   const PersistedEnvelope({
     required this.persistenceId,
     required this.sequenceNr,
@@ -307,6 +309,8 @@ final class StateSnapshot<State> {
   /// Monotonic elapsed timestamp recorded when this snapshot was created.
   final Duration timestamp;
 
+  /// Creates an immutable [StateSnapshot] capturing [state] at [sequenceNr]
+  /// for [persistenceId].
   StateSnapshot({
     required this.persistenceId,
     required this.sequenceNr,
@@ -445,17 +449,18 @@ extension EventSourcedContextExtension<Msg> on ActorContext<Msg> {
   /// 1. Loads the latest [StateSnapshot] from [journal] (falling back to
   ///    [emptyState] with sequence number `0` if none exists).
   /// 2. Replays all persisted events after the snapshot through [eventHandler]
-  ///    to reconstruct the latest state [State].
+  ///    to reconstruct the latest [State].
   /// 3. Invokes [onRecoveryCompleted] (if provided) with the recovered state.
   ///
   /// For each subsequent command [Cmd], [commandHandler] produces an [Effect]
   /// describing events to append to [journal] before updating state via
   /// [eventHandler] and executing side effects:
-  /// - [snapshotEvery]: optional event interval at which a [StateSnapshot] is
+  /// - [snapshotEvery]: Optional event interval at which a [StateSnapshot] is
   ///   automatically saved to [journal] to bound future recovery replay time.
-  /// - [onStop]: optional cleanup callback invoked when the child actor stops.
+  /// - [onStop]: Optional cleanup callback invoked when the child actor stops.
   ///
-  /// Returns a typed [ActorRef<C>] for sending commands to the spawned entity.
+  /// Returns a typed [ActorRef] for sending commands of type [Cmd] to the
+  /// spawned entity.
   ActorRef<Cmd> spawnEventSourced<Cmd, Event, State>(
     String name, {
     required String persistenceId,
@@ -499,17 +504,17 @@ extension EventSourcedSystemExtension on ActorSystem {
   /// 1. Loads the latest [StateSnapshot] from [journal] (or starts from
   ///    [emptyState] at sequence number `0` if none exists).
   /// 2. Replays all subsequent persisted events from [journal] through
-  ///    [eventHandler] to rebuild the current state [State].
+  ///    [eventHandler] to rebuild the current [State].
   /// 3. Invokes [onRecoveryCompleted] (if provided) with the recovered state.
   ///
   /// Each incoming command [Cmd] is evaluated by [commandHandler] to produce an
   /// [Effect] specifying which events to append to [journal], how to fold them
   /// into state via [eventHandler], and which side effects to run:
-  /// - [snapshotEvery]: optional event interval at which a [StateSnapshot] is
+  /// - [snapshotEvery]: Optional event interval at which a [StateSnapshot] is
   ///   automatically persisted to [journal] to bound recovery replay length.
-  /// - [onStop]: optional cleanup callback invoked when the actor terminates.
+  /// - [onStop]: Optional cleanup callback invoked when the actor terminates.
   ///
-  /// Returns a typed [ActorRef<C>] for sending commands to the actor.
+  /// Returns a typed [ActorRef] for sending commands of type [Cmd] to the actor.
   ActorRef<Cmd> spawnEventSourced<Cmd, Event, State>(
     String name, {
     required String persistenceId,

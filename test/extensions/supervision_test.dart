@@ -36,6 +36,7 @@ void main() {
       final res1 = await system.askAsync<_CmdReq, String>(
         service,
         _CmdReq('hello'),
+        timeout: const Duration(seconds: 5),
       );
       expect(res1, 'gen1:hello');
 
@@ -51,6 +52,7 @@ void main() {
       final res2 = await system.askAsync(
         service,
         _CmdReq('after_crash'),
+        timeout: const Duration(seconds: 5),
       );
       expect(res2, 'gen2:after_crash');
     });

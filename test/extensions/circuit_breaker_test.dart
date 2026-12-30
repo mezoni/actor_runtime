@@ -36,7 +36,7 @@ void main() {
       );
 
       final breaker = CircuitBreaker.spawn(kit.system);
-      final stateFuture = breaker.currentState();
+      final stateFuture = breaker.currentState(const Duration(seconds: 30));
       kit.flush();
 
       expect(await stateFuture, CircuitState.closed);
@@ -63,13 +63,17 @@ void main() {
       }
 
       // Failure #1 (Closed -> stays Closed)
-      final f1 = breaker.executeAsync(unreliableCall, timeout: null);
+      final f1 = breaker.executeAsync(
+        unreliableCall,
+        timeout: const Duration(seconds: 30),
+      );
       final assert1 = expectLater(f1, throwsA(isA<StateError>()));
       await pumpAsyncStep();
       await assert1;
 
       // Failure #2 (reaches maxFailures=2 -> trips to Open)
-      final f2 = breaker.executeAsync(unreliableCall, timeout: null);
+      final f2 = breaker.executeAsync(unreliableCall,
+          timeout: const Duration(seconds: 30));
       final assert2 = expectLater(f2, throwsA(isA<StateError>()));
       await pumpAsyncStep();
       await assert2;
@@ -83,7 +87,7 @@ void main() {
       final f3 = breaker.executeAsync(() async {
         executedWhileOpen = true;
         return 'should not run';
-      }, timeout: null);
+      }, timeout: const Duration(seconds: 30));
       final assert3 = expectLater(
         f3,
         throwsA(
@@ -104,7 +108,10 @@ void main() {
 
       // Trial call succeeds -> transitions back to Closed
       serviceHealthy = true;
-      final f4 = breaker.executeAsync(unreliableCall, timeout: null);
+      final f4 = breaker.executeAsync(
+        unreliableCall,
+        timeout: const Duration(seconds: 30),
+      );
       await pumpAsyncStep();
       expect(await f4, 'OK');
       expect(transitions.last, (CircuitState.halfOpen, CircuitState.closed));
@@ -122,7 +129,7 @@ void main() {
       // Trip to Open
       final f1 = breaker.executeAsync<void>(
         () async => throw StateError('down'),
-        timeout: null,
+        timeout: const Duration(seconds: 30),
       );
       final assert1 = expectLater(f1, throwsStateError);
       await pumpAsyncStep();
@@ -135,14 +142,14 @@ void main() {
       final trialCompleter = Completer<String>();
       final trialFuture = breaker.executeAsync(
         () => trialCompleter.future,
-        timeout: null,
+        timeout: const Duration(seconds: 30),
       );
       kit.flush();
 
       // Concurrent call while trial is active -> rejected immediately
       final concurrentFuture = breaker.executeAsync(
         () async => 'blocked',
-        timeout: null,
+        timeout: const Duration(seconds: 30),
       );
       final assertConcurrent = expectLater(
         concurrentFuture,
@@ -157,7 +164,7 @@ void main() {
       await pumpAsyncStep();
       await assertTrial;
 
-      final stateFuture = breaker.currentState();
+      final stateFuture = breaker.currentState(const Duration(seconds: 30));
       kit.flush();
       expect(await stateFuture, CircuitState.open);
     });
@@ -172,13 +179,13 @@ void main() {
 
       final syncFuture = breaker.executeAsync<int>(
         () => throw FormatException('sync boom'),
-        timeout: null,
+        timeout: const Duration(seconds: 30),
       );
       final assertSync = expectLater(syncFuture, throwsFormatException);
       await pumpAsyncStep();
       await assertSync;
 
-      final stateFuture = breaker.currentState();
+      final stateFuture = breaker.currentState(const Duration(seconds: 30));
       kit.flush();
       expect(await stateFuture, CircuitState.open);
     });
@@ -195,7 +202,7 @@ void main() {
       // t = 0s: Trip to Open (schedules HalfOpen at t = 10s)
       final f1 = breaker.executeAsync<void>(
         () async => throw StateError('fail 1'),
-        timeout: null,
+        timeout: const Duration(seconds: 30),
       );
       final assert1 = expectLater(f1, throwsStateError);
       await pumpAsyncStep();
@@ -210,7 +217,7 @@ void main() {
       kit.advanceTime(const Duration(seconds: 5));
       final f2 = breaker.executeAsync<void>(
         () async => throw StateError('fail 2'),
-        timeout: null,
+        timeout: const Duration(seconds: 30),
       );
       final assert2 = expectLater(f2, throwsStateError);
       await pumpAsyncStep();
@@ -218,13 +225,13 @@ void main() {
 
       // t = 11s: Past old t = 10s timer -> must STILL be Open
       kit.advanceTime(const Duration(seconds: 3));
-      final stateAt11s = breaker.currentState();
+      final stateAt11s = breaker.currentState(const Duration(seconds: 30));
       kit.flush();
       expect(await stateAt11s, CircuitState.open);
 
       // t = 18s: New timer fires -> transitions to HalfOpen
       kit.advanceTime(const Duration(seconds: 7));
-      final stateAt18s = breaker.currentState();
+      final stateAt18s = breaker.currentState(const Duration(seconds: 30));
       kit.flush();
       expect(await stateAt18s, CircuitState.halfOpen);
     });
@@ -239,7 +246,7 @@ void main() {
 
       breaker.execute<String>(
         () async => 'cps_ok',
-        timeout: null,
+        timeout: const Duration(seconds: 30),
         onDone: (val) => okResult = val,
         onError: (err, _) => errResult = err,
       );

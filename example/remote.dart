@@ -101,6 +101,7 @@ Future<void> _runScenario({
   final reply = await clientSystem.askAsync(
     remoteGreeter,
     Greet('Alice'),
+    timeout: const Duration(seconds: 5),
   );
   print('Remote reply: $reply');
 
@@ -117,7 +118,11 @@ Future<void> _runScenario({
 
   // 3. Request failing with a typed business error via replyError
   try {
-    await clientSystem.askAsync(remoteGreeter, Greet('   '));
+    await clientSystem.askAsync(
+      remoteGreeter,
+      Greet('   '),
+      timeout: const Duration(seconds: 5),
+    );
   } on ActorException catch (err) {
     print('Remote business error: $err');
   }

@@ -24,7 +24,7 @@ extension ActorContextExtension<Msg> on ActorContext<Msg> {
   Future<Res> askAsync<TargetMsg, Res>(
     ActorRef<TargetMsg> target,
     MessageEnvelope<TargetMsg, Res> request, {
-    Duration? timeout,
+    required Duration timeout,
   }) {
     final completer = Completer<Res>();
     ask<TargetMsg, Res>(

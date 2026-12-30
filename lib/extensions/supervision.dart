@@ -216,6 +216,7 @@ final class BackoffRestartStrategy extends SupervisionStrategy {
 /// recovery decisions to an enclosing supervisor, higher-level ancestor, or
 /// `DeathWatch` observer.
 final class EscalateStrategy extends SupervisionStrategy {
+  /// Creates an [EscalateStrategy] instance.
   const EscalateStrategy();
 }
 
@@ -247,10 +248,11 @@ final class RestartStrategy extends SupervisionStrategy {
 /// Supervision strategy that permanently stops the supervisor without
 /// attempting a restart whenever the supervised child actor crashes.
 ///
-/// Useful when a child actor represents a one-shot task or unrecoverable
-/// session whose failure should cleanly terminate the entire supervised
-/// subtree rather than respawn.
+/// Useful when a child actor represents a single-execution task or
+/// unrecoverable session whose failure should cleanly terminate the entire
+/// supervised subtree rather than respawn.
 final class StopStrategy extends SupervisionStrategy {
+  /// Creates a [StopStrategy] instance.
   const StopStrategy();
 }
 
@@ -266,6 +268,7 @@ final class StopStrategy extends SupervisionStrategy {
 /// - [EscalateStrategy]: Rethrows the child's uncaught error upward so an
 ///   enclosing supervisor or ancestor can handle it.
 sealed class SupervisionStrategy {
+  /// Base constructor for [SupervisionStrategy] subclasses.
   const SupervisionStrategy();
 }
 
@@ -483,18 +486,18 @@ final class _SupervisorMachine<Msg> {
 /// from inside a parent actor's [Behavior].
 extension SupervisedActorContextExtension<ParentMsg>
     on ActorContext<ParentMsg> {
-  /// Spawns a supervised child actor named [name] owned by this actor ([self]),
+  /// Spawns a supervised child actor named [name] owned by this actor (`self`),
   /// wrapping [factory] with the specified fault-recovery [strategy].
   ///
-  /// Returns a stable [ActorRef<Msg>] pointing to the supervisor proxy so
-  /// external callers and peer actors keep a valid reference across child
-  /// restarts:
-  /// - [strategy]: determines how child crashes are handled (defaults to
+  /// Returns a stable [ActorRef] for messages of type [Msg] pointing to the
+  /// supervisor proxy so external callers and peer actors keep a valid
+  /// reference across child restarts:
+  /// - [strategy]: Determines how child crashes are handled (defaults to
   ///   [RestartStrategy]).
-  /// - [stashCapacity]: maximum number of incoming messages buffered while
+  /// - [stashCapacity]: Maximum number of incoming messages buffered while
   ///   awaiting a delayed respawn under [BackoffRestartStrategy].
-  /// - [random]: optional random source used for backoff jitter calculation.
-  /// - [childNameBuilder]: optional callback customizing the name assigned to
+  /// - [random]: Optional random source used for backoff jitter calculation.
+  /// - [childNameBuilder]: Optional callback customizing the name assigned to
   ///   each restarted child incarnation.
   ActorRef<Msg> spawnSupervised<Msg>(
     String name,

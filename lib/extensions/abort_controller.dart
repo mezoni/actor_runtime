@@ -4,12 +4,11 @@ final class AbortController {
   /// The signal associated with this controller.
   final AbortSignal signal;
 
-  /// Creates a new [AbortController].
+  /// Creates an [AbortController] with an associated [AbortSignal].
   AbortController() : signal = AbortSignal._();
 
-  /// Transitions [signal] into the aborted state with the given [exception]
-  /// (defaults to [AbortException]) and synchronously notifies all registered
-  /// listeners.
+  /// Transitions [signal] into the aborted state with [exception] (defaults to
+  /// [AbortException]) and synchronously notifies all registered listeners.
   ///
   /// Subsequent calls after the first have no effect.
   void abort([Exception? exception]) {
@@ -17,8 +16,8 @@ final class AbortController {
   }
 }
 
-/// Default [Exception] thrown or passed when an operation is cancelled via
-/// [AbortController.abort] without a custom exception.
+/// Default [Exception] thrown or delivered when an operation is canceled via
+/// `AbortController.abort` without a custom exception.
 final class AbortException implements Exception {
   /// Optional human-readable description of why the operation was aborted.
   final String? message;
@@ -36,20 +35,24 @@ final class AbortException implements Exception {
   }
 }
 
-/// Signal object exposed by an [AbortController] that notifies operations when
-/// cancellation is requested.
+/// Cancellation signal associated with an [AbortController] that notifies
+/// operations when cancellation is requested.
 final class AbortSignal {
+  static const void Function() _noop = _voidCallback;
+
   Exception? _exception;
 
   final List<void Function(Exception exception)> _listeners = [];
 
   AbortSignal._();
 
+  /// The cancellation [Exception] passed to `AbortController.abort`, or `null`
+  /// if this signal has not been aborted yet.
   Exception? get exception {
     return _exception;
   }
 
-  /// Whether [AbortController.abort] has been triggered on the owning
+  /// Whether `AbortController.abort` has been triggered on the owning
   /// controller.
   bool get isAborted {
     return _exception != null;
@@ -63,12 +66,12 @@ final class AbortSignal {
   /// with the abort exception before returning a no-op disposer.
   ///
   /// **Listener contract:** [listener] executes synchronously during
-  /// [AbortController.abort]. Keep it lightweight and non-throwing.
+  /// `AbortController.abort`. Keep it lightweight and non-throwing.
   void Function() listen(void Function(Exception exception) listener) {
     final exception = _exception;
     if (exception != null) {
       listener(exception);
-      return _voidCallback;
+      return _noop;
     }
 
     _listeners.add(listener);

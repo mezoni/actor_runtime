@@ -63,7 +63,7 @@ Future<void> _runWorkerFacadeExample(ActorSystem system) async {
     abortController.abort();
   });
 
-  final worker = system.spawnIsolateWorker<int, String>(
+  final worker = system.spawnIsolateWorker(
     'SteppedIsolateWorker',
     5,
     _steppedComputation,

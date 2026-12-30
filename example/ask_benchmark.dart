@@ -6,10 +6,6 @@ const int _warmupIterations = 2000;
 const int _cycles = 5;
 const int _requestsPerCycle = 10000;
 
-final class _PongTime extends _PingPongMsg {
-  const _PongTime();
-}
-
 Future<void> main() async {
   print('=== Benchmark: Ping-Pong vs ActorContext.ask vs system.ask ===');
   print('Cycles: $_cycles x $_requestsPerCycle requests\n');
@@ -76,6 +72,12 @@ final class _PingTime extends _PingPongMsg {
   _PingTime(this.replyTo);
 }
 
+final class _PongTime extends _PingPongMsg {
+  final Duration now;
+
+  _PongTime(this.now);
+}
+
 final class _StartPingPong extends _PingPongMsg {}
 
 Future<int> _runPingPong(ActorSystem system, int count) async {
@@ -85,7 +87,7 @@ Future<int> _runPingPong(ActorSystem system, int count) async {
     'PpResponder',
     (ctx) => Behavior((msg) {
       if (msg is _PingTime) {
-        ctx.send(msg.replyTo, _PongTime());
+        ctx.send(msg.replyTo, _PongTime(ctx.system.scheduler.now));
       }
       return Behavior.same();
     }),

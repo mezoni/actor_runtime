@@ -13,6 +13,9 @@ class JsonCodecRegistry {
   final Map<Type, TypeSerializer<Object?>> _byType = {};
   final Map<String, TypeSerializer<Object?>> _byKey = {};
 
+  /// Creates a [JsonCodecRegistry] pre-populated with built-in serializers
+  /// for `null`, Dart primitives (`bool`, `int`, `double`, `String`),
+  /// `Duration`, `DateTime`, and `AskReply`.
   JsonCodecRegistry() {
     _registerBuiltInSerializers();
   }
@@ -23,10 +26,9 @@ class JsonCodecRegistry {
   /// [TypeSerializer] registered via [register], and invokes its `fromJson`
   /// factory on the serialized payload.
   ///
-  /// Throws a [StateError] or [ArgumentError] (or [FormatException] if the
-  /// envelope structure is malformed) when no serializer is registered for the
-  /// envelope's type tag.
-  Object? decode(Map<String, dynamic> tagged) {
+  /// Throws a [FormatException] if the envelope structure is malformed, or a
+  /// [StateError] when no serializer is registered for the envelope's type tag.
+  Object? decode(Map<String, Object?> tagged) {
     final typeKey = tagged['type'] as String?;
     if (typeKey == null) {
       throw FormatException('Missing "type" field in serialized JSON: $tagged');
@@ -43,23 +45,23 @@ class JsonCodecRegistry {
       );
     }
 
-    final payload = (tagged['payload'] as Map).cast<String, dynamic>();
+    final payload = (tagged['payload'] as Map).cast<String, Object?>();
     return serializer.decode(payload);
   }
 
   /// Encodes [value] into a tagged JSON envelope `{"type": ..., "payload": ...}`.
   ///
-  /// Looks up the [TypeSerializer] registered for `value.runtimeType` (or a
-  /// matching registered supertype) via [register] and serializes [value] into
-  /// the `"payload"` map alongside its string `"type"` discriminator.
+  /// Looks up the [TypeSerializer] registered for `value.runtimeType` via
+  /// [register] and serializes [value] into the `"payload"` map alongside its
+  /// string `"type"` discriminator.
   ///
   /// Throws a [StateError] if no serializer is registered for [value]'s runtime
   /// type.
-  Map<String, dynamic> encode(Object? value) {
+  Map<String, Object?> encode(Object? value) {
     if (value == null) {
       return const {
         'type': _nullTypeKey,
-        'payload': <String, dynamic>{},
+        'payload': <String, Object?>{},
       };
     }
 
@@ -162,7 +164,7 @@ class JsonCodecRegistry {
         typeKey: '#_AskSuccess',
         toJson: (v) => {'value': encode(v.value)},
         fromJson: (json) => AskSuccess(
-          decode((json['value'] as Map).cast<String, dynamic>()),
+          decode((json['value'] as Map).cast<String, Object?>()),
         ),
       ),
     );
@@ -189,7 +191,7 @@ class JsonCodecRegistry {
 /// Standalone serializer contract converting strongly-typed Dart objects of
 /// type [T] to and from JSON maps.
 ///
-/// Pairs a unique [typeKey] discriminator with bidirectional [toJson] and
+/// Associates a unique [typeKey] discriminator with bidirectional [toJson] and
 /// [fromJson] conversion callbacks so typed values can be serialized across
 /// persistence journals, network transports, or codec registries (such as
 /// [JsonCodecRegistry]).
@@ -198,12 +200,12 @@ final class TypeSerializer<T> {
   /// envelopes (for example, `'Greet'` or `'OrderCreated'`).
   final String typeKey;
 
-  /// Converts a strongly-typed instance [value] of type [T] into a JSON-safe
-  /// field map.
-  final Map<String, dynamic> Function(T value) toJson;
+  /// Converts a strongly-typed instance of type [T] into a JSON-safe field
+  /// map.
+  final Map<String, Object?> Function(T value) toJson;
 
   /// Reconstructs an instance of type [T] from its serialized JSON field map.
-  final T Function(Map<String, dynamic> json) fromJson;
+  final T Function(Map<String, Object?> json) fromJson;
 
   /// Creates a [TypeSerializer] associating [typeKey] with bidirectional
   /// [toJson] and [fromJson] conversion callbacks for type [T].

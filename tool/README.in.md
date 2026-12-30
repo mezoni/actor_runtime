@@ -90,7 +90,7 @@ Tracking both the causal activator (`A`) and local precursor (`P`) allows recons
 
 The `ActorSystem` kernel delegates cross-cutting runtime responsibilities to dedicated internal services:
 
-- **`ActorLifecycleService`:** Manages actor creation, hierarchical parent-child registration, graceful shutdowns, and restart cycles.
+- **`ActorLifecycleService`:** Manages actor creation, hierarchical parent-child registration and graceful shutdowns.
 - **`DeathWatchService`:** Tracks lifecycle subscriptions (`watch`) and dispatches termination signals (`ActorTerminated`) when watched actors stop.
 - **`EventDispatcherService`:** Coordinates mailbox scheduling, message routing, dead-letter handling, and emission of causal `ActorEvent` records.
 - **`AskService`:** Coordinates request-reply lifecycles (`ask` / `askAsync`), correlation IDs, `Scheduler` timeouts, and `DeathWatch` failure propagation—intercepting actor-to-actor replies directly in `ActorCell` while managing temporary responder actors for external callers.

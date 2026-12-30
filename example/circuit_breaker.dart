@@ -30,7 +30,10 @@ Future<void> main() async {
   // 1. Two consecutive failures trip the breaker: Closed -> Open
   for (var i = 0; i < 2; i++) {
     try {
-      await breaker.executeAsync(chargePayment);
+      await breaker.executeAsync(
+        chargePayment,
+        timeout: const Duration(seconds: 5),
+      );
       // CircuitBreakerOpenException or StateError is expected when rejecting calls.
       // ignore: avoid_catching_errors
     } on StateError catch (e) {
@@ -40,7 +43,10 @@ Future<void> main() async {
 
   // 2. While Open, calls fail fast without invoking chargePayment()
   try {
-    await breaker.executeAsync(chargePayment);
+    await breaker.executeAsync(
+      chargePayment,
+      timeout: const Duration(seconds: 5),
+    );
   } on CircuitBreakerOpenException catch (e) {
     print('Fast-failed: $e');
   }
@@ -50,7 +56,10 @@ Future<void> main() async {
 
   // 4. Trial call succeeds -> breaker recovers back to Closed
   gatewayHealthy = true;
-  final receipt = await breaker.executeAsync(chargePayment);
+  final receipt = await breaker.executeAsync(
+    chargePayment,
+    timeout: const Duration(seconds: 5),
+  );
   print('Recovered! Result: $receipt');
 
   await Future<void>.delayed(Duration(milliseconds: 200));

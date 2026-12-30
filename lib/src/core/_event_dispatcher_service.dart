@@ -12,17 +12,11 @@ import 'scheduler.dart';
 @internal
 final class EventDispatcherService {
   final Scheduler _scheduler;
-
   final ActorLifecycleService _lifecycleService;
-
   final void Function(String log)? _onLog;
-
   final void Function(ActorEvent event)? _onEvent;
-
   ActorEvent? _currentEvent;
-
   int _currentEventSpawnCounter = 0;
-
   int _eventCounter = 0;
 
   /// Creates an [EventDispatcherService] backed by [scheduler] and [lifecycle].
@@ -90,7 +84,9 @@ final class EventDispatcherService {
     try {
       cell.processMessage(
         message,
-        onTerminate: (reason) => _lifecycleService.terminate(target, reason),
+        onTerminate: (reason) {
+          _lifecycleService.terminate(target, reason);
+        },
       );
     } finally {
       _currentEvent = previousActiveEvent;
@@ -128,11 +124,13 @@ final class EventDispatcherService {
       message,
       delay,
       activatorEventId: activatorEventId ?? _currentEvent?.id,
-      onDeliver: (msg, activatorId) => deliverNow(
-        target,
-        msg,
-        activatorEventId: activatorId,
-      ),
+      onDeliver: (msg, activatorId) {
+        deliverNow(
+          target,
+          msg,
+          activatorEventId: activatorId,
+        );
+      },
     );
   }
 

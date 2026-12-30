@@ -11,8 +11,21 @@ class InMemoryNetwork {
 
   int _ephemeralCounter = 0;
 
+  /// Creates an empty [InMemoryNetwork] registry.
+  InMemoryNetwork();
+
+  /// Looks up the active session listener registered for [endpoint], or
+  /// returns `null` if none is registered.
+  void Function(RemoteSession session)? lookup(String endpoint) {
+    return _listeners[endpoint];
+  }
+
   /// Registers an inbound session listener for [endpoint] and returns the
   /// resolved endpoint address.
+  ///
+  /// If [endpoint] ends with `:0`, assigns a unique ephemeral port number and
+  /// returns the resolved endpoint string. Throws a [StateError] if the
+  /// resolved endpoint is already registered.
   String register(
     String endpoint,
     void Function(RemoteSession session) onSession,
@@ -29,11 +42,6 @@ class InMemoryNetwork {
   /// Removes the listener registration for [endpoint] from this network.
   void unregister(String endpoint) {
     _listeners.remove(endpoint);
-  }
-
-  /// Looks up the active session listener registered for [endpoint].
-  void Function(RemoteSession session)? lookup(String endpoint) {
-    return _listeners[endpoint];
   }
 
   String _resolveEndpoint(String endpoint) {
@@ -75,6 +83,18 @@ class InMemoryTransport implements RemoteTransport {
         scheduler = scheduler ?? DefaultScheduler();
 
   @override
+  Future<void> close() async {
+    if (_closed) {
+      return;
+    }
+
+    _closed = true;
+    _unbindEndpoint();
+    _timers.cancelAll();
+    await _closeAllSessions();
+  }
+
+  @override
   Future<RemoteSession> connect(String endpoint) async {
     _ensureOpen();
     final listener = _resolveListener(endpoint);
@@ -103,30 +123,12 @@ class InMemoryTransport implements RemoteTransport {
     return resolved;
   }
 
-  @override
-  Future<void> close() async {
-    if (_closed) {
-      return;
+  Future<void> _closeAllSessions() async {
+    final snapshot = _sessions.toList(growable: false);
+    _sessions.clear();
+    for (var i = 0; i < snapshot.length; i++) {
+      await snapshot[i].close();
     }
-
-    _closed = true;
-    _unbindEndpoint();
-    _timers.cancelAll();
-    await _closeAllSessions();
-  }
-
-  void _ensureOpen() {
-    if (_closed) {
-      throw StateError('InMemoryTransport is already closed.');
-    }
-  }
-
-  void Function(RemoteSession session) _resolveListener(String endpoint) {
-    final listener = network.lookup(endpoint);
-    if (listener == null) {
-      throw StateError('No listener bound at endpoint "$endpoint".');
-    }
-    return listener;
   }
 
   _InMemorySession _createSession() {
@@ -139,19 +141,9 @@ class InMemoryTransport implements RemoteTransport {
     return session;
   }
 
-  void _unbindEndpoint() {
-    final bound = _boundEndpoint;
-    if (bound != null) {
-      _boundEndpoint = null;
-      network.unregister(bound);
-    }
-  }
-
-  Future<void> _closeAllSessions() async {
-    final snapshot = _sessions.toList(growable: false);
-    _sessions.clear();
-    for (var i = 0; i < snapshot.length; i++) {
-      await snapshot[i].close();
+  void _ensureOpen() {
+    if (_closed) {
+      throw StateError('InMemoryTransport is already closed.');
     }
   }
 
@@ -165,6 +157,22 @@ class InMemoryTransport implements RemoteTransport {
     }
 
     listener(session);
+  }
+
+  void Function(RemoteSession session) _resolveListener(String endpoint) {
+    final listener = network.lookup(endpoint);
+    if (listener == null) {
+      throw StateError('No listener bound at endpoint "$endpoint".');
+    }
+    return listener;
+  }
+
+  void _unbindEndpoint() {
+    final bound = _boundEndpoint;
+    if (bound != null) {
+      _boundEndpoint = null;
+      network.unregister(bound);
+    }
   }
 
   void _unregisterSession(_InMemorySession session) {
@@ -195,24 +203,6 @@ final class _InMemorySession implements RemoteSession {
   @override
   bool get isOpen => !_closed;
 
-  void _bindPeer(_InMemorySession peer) {
-    _peer = peer;
-  }
-
-  @override
-  void send(String frame) {
-    if (!isOpen) {
-      throw StateError('InMemorySession is not open.');
-    }
-
-    final peer = _peer;
-    if (peer == null || !peer.isOpen) {
-      throw StateError('Remote peer session is closed.');
-    }
-
-    peer._enqueueIncomingFrame(frame);
-  }
-
   @override
   void attach({
     required RemoteFrameHandler onFrame,
@@ -242,18 +232,29 @@ final class _InMemorySession implements RemoteSession {
     peer?._notifyRemoteDisconnect();
   }
 
-  void _enqueueIncomingFrame(String frame) {
-    if (_closed) {
-      return;
+  @override
+  void send(String frame) {
+    if (!isOpen) {
+      throw StateError('InMemorySession is not open.');
     }
-    _timers.schedule(_latency, () => _receiveFrame(frame));
+
+    final peer = _peer;
+    if (peer == null || !peer.isOpen) {
+      throw StateError('Remote peer session is closed.');
+    }
+
+    peer._enqueueIncomingFrame(frame);
   }
 
-  void _notifyRemoteDisconnect() {
-    if (_closed) {
-      return;
+  void _bindPeer(_InMemorySession peer) {
+    _peer = peer;
+  }
+
+  void _deliverFrame(String frame) {
+    final handler = _onFrame;
+    if (!_closed && handler != null) {
+      handler(this, frame);
     }
-    _timers.schedule(_latency, _handlePeerClosed);
   }
 
   _InMemorySession? _detachPeer() {
@@ -262,24 +263,34 @@ final class _InMemorySession implements RemoteSession {
     return peer;
   }
 
-  bool _terminateLocal() {
+  void _enqueueIncomingFrame(String frame) {
     if (_closed) {
-      return false;
+      return;
     }
+    _timers.schedule(_latency, () => _receiveFrame(frame));
+  }
 
-    _closed = true;
-    _peer = null;
-    _bufferedFrames.clear();
-    _timers.cancelAll();
-    _onDisposed(this);
-    _notifyClosed();
-    return true;
+  void _flushBufferedFrames() {
+    while (!_closed && _onFrame != null && _bufferedFrames.isNotEmpty) {
+      _deliverFrame(_bufferedFrames.removeFirst());
+    }
+  }
+
+  void _handlePeerClosed() {
+    _terminateLocal();
   }
 
   void _notifyClosed() {
     final callback = _onClosed;
     _onClosed = null;
     callback?.call();
+  }
+
+  void _notifyRemoteDisconnect() {
+    if (_closed) {
+      return;
+    }
+    _timers.schedule(_latency, _handlePeerClosed);
   }
 
   void _receiveFrame(String frame) {
@@ -295,21 +306,18 @@ final class _InMemorySession implements RemoteSession {
     _deliverFrame(frame);
   }
 
-  void _flushBufferedFrames() {
-    while (!_closed && _onFrame != null && _bufferedFrames.isNotEmpty) {
-      _deliverFrame(_bufferedFrames.removeFirst());
+  bool _terminateLocal() {
+    if (_closed) {
+      return false;
     }
-  }
 
-  void _deliverFrame(String frame) {
-    final handler = _onFrame;
-    if (!_closed && handler != null) {
-      handler(this, frame);
-    }
-  }
-
-  void _handlePeerClosed() {
-    _terminateLocal();
+    _closed = true;
+    _peer = null;
+    _bufferedFrames.clear();
+    _timers.cancelAll();
+    _onDisposed(this);
+    _notifyClosed();
+    return true;
   }
 }
 
@@ -320,6 +328,23 @@ final class _TimerBag {
   bool _disposed = false;
 
   _TimerBag(this._scheduler);
+
+  void cancelAll() {
+    if (_disposed) {
+      return;
+    }
+
+    _disposed = true;
+    if (_active.isEmpty) {
+      return;
+    }
+
+    final snapshot = _active.toList(growable: false);
+    _active.clear();
+    for (var i = 0; i < snapshot.length; i++) {
+      snapshot[i].cancel();
+    }
+  }
 
   void schedule(Duration delay, void Function() action) {
     if (_disposed) {
@@ -338,23 +363,6 @@ final class _TimerBag {
 
     if (!completed && !_disposed) {
       _active.add(timer);
-    }
-  }
-
-  void cancelAll() {
-    if (_disposed) {
-      return;
-    }
-
-    _disposed = true;
-    if (_active.isEmpty) {
-      return;
-    }
-
-    final snapshot = _active.toList(growable: false);
-    _active.clear();
-    for (var i = 0; i < snapshot.length; i++) {
-      snapshot[i].cancel();
     }
   }
 }

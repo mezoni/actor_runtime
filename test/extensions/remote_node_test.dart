@@ -40,7 +40,7 @@ void main() {
       registry.register<_VoidPing>(
         TypeSerializer(
           typeKey: 'VoidPing',
-          toJson: (_) => const <String, dynamic>{},
+          toJson: (_) => const <String, Object?>{},
           fromJson: (_) => _VoidPing(),
         ),
       );

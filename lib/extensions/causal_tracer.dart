@@ -31,8 +31,8 @@ final class CausalNode {
 }
 
 /// Non-invasive causal event collector and graph query engine for [ActorSystem]
-/// based on Clinger's `<T, M, A, P>` actor event-diagram model (Tasks,
-/// Messages, Actors, and Persistence/Parent-child causality).
+/// based on Clinger's `<T, M, A, P>` actor event-diagram model (Target,
+/// Message, Activator, and Precursor causality).
 ///
 /// Attach [record] to `ActorSystem(onEvent: tracer.record)` (or use
 /// `ActorTestKit.tracer`) to capture every message delivery, actor spawn, and
@@ -40,10 +40,11 @@ final class CausalNode {
 /// formatting, assertion, or visualization logic.
 ///
 /// Supports querying causal trees, tracing end-to-end message cascades, and
-/// rendering human-readable or Mermaid sequence/event diagrams for debugging
-/// and test diagnostics.
+/// rendering ASCII trees or Mermaid flowcharts for debugging and test
+/// diagnostics.
 class CausalTracer {
-  /// Optional upper bound on the number of [ActorEvent]s retained in memory.
+  /// Optional upper bound on the number of [ActorEvent] records retained in
+  /// memory.
   ///
   /// When non-null and exceeded, the oldest recorded events are evicted in
   /// FIFO order to bound memory usage during long-running diagnostics.
@@ -59,6 +60,11 @@ class CausalTracer {
 
   final Map<AnyActorRef, List<ActorEvent>> _byTarget = {};
 
+  /// Creates a [CausalTracer] that retains up to [maxEvents] records in memory
+  /// (or all events if [maxEvents] is `null`).
+  ///
+  /// Throws an [ArgumentError] if [maxEvents] is non-null and less than or
+  /// equal to zero.
   CausalTracer({this.maxEvents}) {
     if (maxEvents != null && maxEvents! <= 0) {
       throw ArgumentError.value(
@@ -69,7 +75,7 @@ class CausalTracer {
     }
   }
 
-  /// Unmodifiable list of all currently retained [ActorEvent]s in
+  /// Unmodifiable list of all currently retained [ActorEvent] records in
   /// chronological arrival order.
   List<ActorEvent> get events {
     return List.unmodifiable(_events);
@@ -85,7 +91,8 @@ class CausalTracer {
     return _events.isNotEmpty;
   }
 
-  /// Total number of [ActorEvent]s currently retained in the trace buffer.
+  /// Total number of [ActorEvent] records currently retained in the trace
+  /// buffer.
   int get length {
     return _events.length;
   }
@@ -98,7 +105,7 @@ class CausalTracer {
 
   /// Chronological list of all external root trigger events
   /// (`activatorId == null`) as well as orphaned events whose parent activator
-  /// was evicted from the bounded buffer when `maxEvents` was exceeded.
+  /// was evicted from the bounded buffer when [maxEvents] was exceeded.
   List<ActorEvent> get rootEvents {
     return List.unmodifiable(_events.where((e) {
       final activator = e.activatorId;
@@ -128,7 +135,7 @@ class CausalTracer {
   /// Traverses all direct and transitive causal descendants (outbound
   /// messages and spawned child actors) recorded in the retained buffer.
   /// Returns `null` if [rootEventId] is not present (either never recorded or
-  /// already evicted due to `maxEvents`).
+  /// already evicted due to [maxEvents]).
   CausalNode? buildTree(int rootEventId) {
     final root = _byId[rootEventId];
     if (root == null) {
@@ -164,8 +171,8 @@ class CausalTracer {
   }
 
   /// Returns an unmodifiable chronological list of all direct descendant
-  /// [ActorEvent]s triggered while processing the event with identifier
-  /// [eventId] (`activatorId == eventId`).
+  /// [ActorEvent] records triggered while processing the event with
+  /// identifier [eventId] (`activatorId == eventId`).
   ///
   /// Returns an empty list if [eventId] triggered no outbound messages or is
   /// no longer retained in the trace buffer.
@@ -173,7 +180,7 @@ class CausalTracer {
     return List.unmodifiable(_childrenByActivator[eventId] ?? const []);
   }
 
-  /// Removes all recorded [ActorEvent]s and clears all internal actor,
+  /// Removes all recorded [ActorEvent] records and clears all internal actor,
   /// spawn, and causal-index lookup tables.
   void clear() {
     _events.clear();
@@ -189,15 +196,15 @@ class CausalTracer {
     return _byId[id];
   }
 
-  /// Returns an unmodifiable chronological list of all retained [ActorEvent]s
-  /// delivered to [actor] in receipt (`precursorId`) order.
+  /// Returns an unmodifiable chronological list of all retained [ActorEvent]
+  /// records delivered to [actor] in receipt (`precursorId`) order.
   ///
   /// Returns an empty list if [actor] has no retained events in this tracer.
   List<ActorEvent> forActor(AnyActorRef actor) {
     return List.unmodifiable(_byTarget[actor] ?? const []);
   }
 
-  /// Records a single [ActorEvent] emitted by [ActorSystem.onEvent], indexing
+  /// Records a single [ActorEvent] emitted by `ActorSystem.onEvent`, indexing
   /// it by ID, target actor, causal activator, and spawned child references.
   ///
   /// When [maxEvents] is configured and exceeded, evicts the oldest retained
@@ -244,16 +251,17 @@ class CausalTracer {
     return List.unmodifiable(list);
   }
 
-  /// Filters retained [ActorEvent]s by optional target, message type, ID range,
-  /// and predicate criteria, returning matches in chronological arrival order.
+  /// Filters retained [ActorEvent] records by optional target, message type, ID
+  /// range, and predicate criteria, returning matches in chronological arrival
+  /// order.
   ///
   /// All supplied filter arguments are combined with logical `AND`:
-  /// - [target]: matches events delivered to a specific actor (`event.target == target`).
-  /// - [messageType]: matches events whose exact runtime message type equals
+  /// - [target]: Matches events delivered to a specific actor (`event.target == target`).
+  /// - [messageType]: Matches events whose exact runtime message type equals
   ///   [messageType] (`event.message.runtimeType == messageType`).
-  /// - [fromId]: inclusive lower bound on monotonic `event.id` (`event.id >= fromId`).
-  /// - [toId]: inclusive upper bound on monotonic `event.id` (`event.id <= toId`).
-  /// - [predicate]: optional custom filter evaluated after all built-in criteria.
+  /// - [fromId]: Inclusive lower bound on monotonic `event.id` (`event.id >= fromId`).
+  /// - [toId]: Inclusive upper bound on monotonic `event.id` (`event.id <= toId`).
+  /// - [predicate]: Optional custom filter evaluated after all built-in criteria.
   List<ActorEvent> where({
     AnyActorRef? target,
     Type? messageType,

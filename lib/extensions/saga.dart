@@ -9,18 +9,18 @@ import '../actors.dart';
 /// [ctx], ensuring state transitions remain serialized inside the actor's
 /// mailbox without shared mutable state:
 ///
-/// 1. Starts with [initialData] and runs each [SagaStep.action] in order,
-///    passing the updated `TContext` from one step to the next.
+/// 1. Starts with [initialData] and runs each `SagaStep.action` in order,
+///    passing the updated [TContext] from one step to the next.
 /// 2. If all [steps] succeed (or if [steps] is empty), invokes [onResult] with
 ///    [SagaCompleted] and stops the actor.
 /// 3. If any step throws or returns a failed [Future], halts forward execution
-///    and runs [SagaStep.compensate] for every previously completed step in
+///    and runs `SagaStep.compensate` for every previously completed step in
 ///    reverse order (last completed first). Compensation errors are captured in
-///    [SagaCompensated.compensationErrors] without aborting remaining rollbacks.
+///    `SagaCompensated.compensationErrors` without aborting remaining rollbacks.
 /// 4. Invokes [onResult] with [SagaCompensated] once rollback finishes and
 ///    stops the actor.
 ///
-/// This behavior is single-use and automatically transitions to
+/// Executes the saga workflow once and automatically transitions to
 /// `Behavior.stopped()` immediately after delivering the final [SagaResult]
 /// to [onResult].
 Behavior<Object?> createSagaBehavior<TContext>(
@@ -115,15 +115,15 @@ final class SagaCompleted<TContext> extends SagaResult<TContext> {
 ///
 /// Exhaustively pattern-match on this sealed hierarchy to handle both
 /// terminal outcomes:
-/// - [SagaCompleted]: all steps succeeded and produced the final `TContext`.
-/// - [SagaCompensated]: a step failed and previously completed steps were
+/// - [SagaCompleted]: All steps succeeded and produced the final [TContext].
+/// - [SagaCompensated]: A step failed and previously completed steps were
 ///   rolled back in reverse order.
 sealed class SagaResult<TContext> {
   /// Base constructor for [SagaResult] subtypes.
   const SagaResult();
 }
 
-/// Single step in a Saga, pairing a forward [action] with an optional
+/// Single step in a Saga, defining a forward [action] and an optional
 /// rollback [compensate] handler.
 final class SagaStep<TContext> {
   /// Human-readable identifier of this step used for logging, diagnostics,

@@ -33,6 +33,7 @@ void main() {
         _TestReq('ping'),
         onDone: (res) => result = res,
         onError: (err, _) => error = err,
+        timeout: const Duration(seconds: 5),
       );
       kit.flush();
 
@@ -104,6 +105,7 @@ void main() {
       kit.system.ask<_TestReq, String>(
         worker,
         reusedReq,
+        timeout: const Duration(seconds: 5),
         onDone: (_) {},
         onError: (_, __) {},
       );
@@ -113,6 +115,7 @@ void main() {
         () => kit.system.ask<_TestReq, String>(
           worker,
           reusedReq,
+          timeout: const Duration(seconds: 5),
           onDone: (_) {},
           onError: (_, __) {},
         ),
@@ -138,6 +141,7 @@ void main() {
       kit.system.ask<AnyMessageEnvelope, String>(
         rogue,
         _TestReq('wrong_type'),
+        timeout: const Duration(seconds: 5),
         onDone: (_) => doneCount++,
         onError: (err, _) => capturedError = err,
       );
@@ -170,6 +174,7 @@ void main() {
       final okFuture = kit.system.askAsync<_TestReq, String>(
         worker,
         _TestReq('ok'),
+        timeout: const Duration(seconds: 5),
       );
       kit.flush();
       expect(await okFuture, 'future_ok');
@@ -203,6 +208,7 @@ void main() {
             ctx.ask<_TestReq, String>(
               worker,
               _TestReq('fast'),
+              timeout: const Duration(seconds: 5),
               onDone: (res) => receivedByParent.add('got:$res'),
               onError: (err, _) => receivedByParent.add('err:$err'),
             );
@@ -243,14 +249,17 @@ void main() {
       final f1 = kit.system.askAsync<_TestReq, String>(
         worker,
         _TestReq('first'),
+        timeout: const Duration(seconds: 5),
       );
       final f2 = kit.system.askAsync<_TestReq, String>(
         worker,
         _TestReq('second'),
+        timeout: const Duration(seconds: 5),
       );
       final f3 = kit.system.askAsync<_TestReq, String>(
         worker,
         _TestReq('third'),
+        timeout: const Duration(seconds: 5),
       );
 
       kit.flush();
@@ -320,6 +329,7 @@ void main() {
             ctx.ask<_TestReq, String>(
               worker,
               reused,
+              timeout: const Duration(seconds: 5),
               onDone: (_) {},
               onError: (_, __) {},
             );
@@ -327,6 +337,7 @@ void main() {
               ctx.ask<_TestReq, String>(
                 worker,
                 reused,
+                timeout: const Duration(seconds: 5),
                 onDone: (_) {},
                 onError: (_, __) {},
               );
@@ -413,11 +424,13 @@ void main() {
             ctx.ask<_TestReq, String>(
               worker,
               _TestReq('step1'),
+              timeout: const Duration(seconds: 5),
               onDone: (res1) {
                 log.add(res1);
                 ctx.ask<_TestReq, String>(
                   worker,
                   _TestReq('step2'),
+                  timeout: const Duration(seconds: 5),
                   onDone: log.add,
                   onError: (err, _) {
                     log.add('err2:$err');
@@ -560,6 +573,7 @@ void main() {
             ctx.ask<_TestReq, String>(
               rogue,
               _TestReq('wrong_type'),
+              timeout: const Duration(seconds: 5),
               onDone: (_) => doneCount++,
               onError: (err, _) => capturedError = err,
             );
@@ -647,6 +661,7 @@ void main() {
       kit.system.ask<_TestReq, String>(
         worker,
         _TestReq('explicit_trace'),
+        timeout: const Duration(seconds: 5),
         onDone: (_) => doneCount++,
         onError: (err, st) {
           capturedError = err;
@@ -663,6 +678,7 @@ void main() {
       final future = kit.system.askAsync<_TestReq, String>(
         worker,
         _TestReq('default_trace'),
+        timeout: const Duration(seconds: 5),
       );
       kit.flush();
 
@@ -694,6 +710,7 @@ void main() {
             ctx.ask<_TestReq, String>(
               worker,
               _TestReq('withdraw'),
+              timeout: const Duration(seconds: 5),
               onDone: (_) => doneCount++,
               onError: (err, _) => capturedError = err,
             );
@@ -738,6 +755,7 @@ void main() {
       kit.system.ask<_TestReq, String>(
         worker,
         _TestReq('once'),
+        timeout: const Duration(seconds: 5),
         onDone: (_) => doneCount++,
         onError: (_, __) => errorCount++,
       );

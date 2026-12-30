@@ -120,6 +120,7 @@ Future<void> main() async {
   final withdrawReply = await system.askAsync(
     account,
     Withdraw(100),
+    timeout: const Duration(seconds: 5),
   );
   print('[Client] $withdrawReply');
 
@@ -131,6 +132,7 @@ Future<void> main() async {
   final balanceAfterCrash = await system.askAsync(
     account,
     GetBalance(),
+    timeout: const Duration(seconds: 5),
   );
   print('[Client] Balance after crash & recovery = $balanceAfterCrash');
 

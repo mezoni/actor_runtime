@@ -8,7 +8,7 @@ import '../src/extensions/remote/remote_transport.dart';
 ///
 /// Hosts an [HttpServer] when [listen] is called, upgrading incoming WebSocket
 /// handshake requests into [RemoteSession] channels and rejecting plain HTTP
-/// requests with [HttpStatus.badRequest]. Outbound connections established via
+/// requests with `HttpStatus.badRequest`. Outbound connections established via
 /// [connect] dial standard `ws://` or `wss://` endpoints using [WebSocket].
 class WebSocketTransport implements RemoteTransport {
   final Set<_WebSocketSession> _sessions = {};

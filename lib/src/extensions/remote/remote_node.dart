@@ -13,7 +13,7 @@ import 'remote_transport.dart';
 /// either [close] or `system.terminateAll()` cleanly stops all outbound proxies
 /// and reply bridges, closes active sessions, and shuts down [transport].
 class ActorNode {
-  /// Local [ActorSystem] hosting exposed actors, outbound proxies, and
+  /// Local [ActorSystem] hosting published actors, outbound proxies, and
   /// temporary reply bridges managed by this node.
   final ActorSystem system;
 
@@ -65,6 +65,9 @@ class ActorNode {
   /// to it via [remoteRef].
   ///
   /// Automatically unregisters [path] when [actor] terminates on [system].
+  /// Throws a [StateError] if this node is already closed or if [path] is
+  /// already registered, and an [ArgumentError] if [path] is empty or [actor]
+  /// does not belong to [system].
   void expose<Msg>(String path, ActorRef<Msg> actor) {
     _validateExposeRequest(path, actor);
     _registerExposedPath(path, actor);
@@ -72,6 +75,10 @@ class ActorNode {
 
   /// Starts accepting inbound remote connections on [endpoint] via [transport]
   /// and routes incoming frames to local actors registered via [expose].
+  ///
+  /// Completes with the resolved bound endpoint address (useful when binding
+  /// to ephemeral ports such as `'127.0.0.1:0'`). Throws a [StateError] if
+  /// this node is already closed.
   Future<String> listen(String endpoint) async {
     _ensureOpen('ActorNode is already closed.');
     return transport.listen(
@@ -80,12 +87,21 @@ class ActorNode {
     );
   }
 
+  /// Creates a typed proxy [ActorRef] addressing the actor published under
+  /// [remotePath] at [endpoint].
+  ///
+  /// The returned reference is location-transparent and supports standard
+  /// `send`, `ask`, and `askAsync` operations over [transport], encoding
+  /// outbound messages via [registry] and automatically wiring ephemeral reply
+  /// bridges for [MessageEnvelope] requests.
+  ///
+  /// Throws a [StateError] if this node is already closed, or an
+  /// [ArgumentError] if [endpoint] or [remotePath] is empty.
   ActorRef<Msg> remoteRef<Msg>(
     String endpoint,
     String remotePath,
   ) {
     _ensureOpen('Cannot create remoteRef on a closed ActorNode.');
-
     final peer = _obtainPeer(endpoint);
     late final ActorRef<Object?> rawProxy;
     rawProxy = _spawnOwnedActor(
@@ -107,7 +123,10 @@ class ActorNode {
     return ActorRef<Msg>.castFrom(rawProxy);
   }
 
-  /// Removes [path] from the public remote registry.
+  /// Unpublishes the local actor registered under [path] so subsequent inbound
+  /// messages targeting [path] are no longer routed to it.
+  ///
+  /// Does nothing if [path] is not currently registered.
   void unexpose(String path) {
     _exposedActors.remove(path);
   }
@@ -164,9 +183,9 @@ class ActorNode {
     }
 
     try {
-      final frame = (jsonDecode(raw) as Map).cast<String, dynamic>();
+      final frame = (jsonDecode(raw) as Map).cast<String, Object?>();
       final targetPath = frame['target'] as String;
-      final messageMap = (frame['message'] as Map).cast<String, dynamic>();
+      final messageMap = (frame['message'] as Map).cast<String, Object?>();
       final replyPath = frame['replyPath'] as String?;
 
       final targetActor = _exposedActors[targetPath];
@@ -270,7 +289,7 @@ class ActorNode {
       _ => null,
     };
 
-    final envelope = <String, dynamic>{
+    final envelope = <String, Object?>{
       'target': remotePath,
       'message': registry.encode(msg),
       if (replyPath != null) 'replyPath': replyPath,
@@ -288,7 +307,7 @@ class ActorNode {
 
   Object? _prepareInboundMessage(
     RemoteSession session, {
-    required Map<String, dynamic> messageMap,
+    required Map<String, Object?> messageMap,
     required String? replyPath,
     required AnyActorRef targetActor,
   }) {
@@ -375,7 +394,7 @@ class ActorNode {
       return;
     }
 
-    final replyFrame = <String, dynamic>{
+    final replyFrame = <String, Object?>{
       'target': replyPath,
       'message': registry.encode(replyPayload),
     };

@@ -11,21 +11,22 @@ abstract interface class EventUpcaster {
   bool canUpcast(PersistedEnvelope<Object?> envelope);
 
   /// Transforms [envelope] into zero, one, or multiple upgraded
-  /// [PersistedEnvelope]s.
+  /// [PersistedEnvelope] envelopes.
   List<PersistedEnvelope<Object?>> upcast(PersistedEnvelope<Object?> envelope);
 }
 
-//// Ordered migration pipeline of [EventUpcaster] stages applied sequentially
+/// Ordered migration pipeline of [EventUpcaster] stages applied sequentially
 /// (`V1 -> V2 -> V3`) during event journal replay.
 ///
-/// Each stage transforms the list of [PersistedEnvelope]s produced by the
-/// preceding stage, supporting multi-hop schema evolution (for example,
+/// Each stage transforms the list of [PersistedEnvelope] instances produced by
+/// the preceding stage, supporting multi-hop schema evolution (for example,
 /// migrating `OrderPlacedV1` to `OrderPlacedV2` and then splitting it into
 /// `OrderCreatedV3` + `OrderItemAddedV3`) without mutating historical journal
 /// files.
 final class EventUpcasterChain {
   final List<EventUpcaster> _upcasters;
 
+  /// Creates an immutable [EventUpcasterChain] executing [upcasters] in order.
   EventUpcasterChain(List<EventUpcaster> upcasters)
       : _upcasters = List.unmodifiable(upcasters);
 
@@ -33,8 +34,8 @@ final class EventUpcasterChain {
   /// [EventUpcaster] stage in this chain.
   ///
   /// Each stage inspects all envelopes produced by the preceding stage via
-  /// [EventUpcaster.canUpcast], transforming matching envelopes with
-  /// [EventUpcaster.upcast] while passing non-matching envelopes through
+  /// `EventUpcaster.canUpcast`, transforming matching envelopes with
+  /// `EventUpcaster.upcast` while passing non-matching envelopes through
   /// unchanged. Returns the final list of upgraded envelopes (which may be
   /// empty if a stage filtered the event out, or contain multiple envelopes if
   /// a stage split the event).
@@ -67,11 +68,11 @@ final class EventUpcasterChain {
 /// Strongly-typed helper implementing [EventUpcaster] for single-step domain
 /// event schema migrations (`From -> To`).
 ///
-/// Automatically filters incoming [PersistedEnvelope]s whose payload is an
-/// instance of [From] (optionally refined by [predicate]), transforms the
+/// Automatically filters incoming [PersistedEnvelope] envelopes whose payload
+/// is an instance of [From] (optionally refined by [predicate]), transforms the
 /// payload via [transform], and wraps each resulting [To] event in a new
-/// [PersistedEnvelope] that preserves the original `sequenceNumber`,
-/// `timestamp`, and causal `metadata`.
+/// [PersistedEnvelope] that preserves the original `persistenceId`,
+/// `sequenceNr`, `timestamp`, and `causalEvent`.
 final class TypedEventUpcaster<From, To> implements EventUpcaster {
   /// Optional guard predicate evaluated against matched [From] payloads.
   ///
@@ -90,7 +91,8 @@ final class TypedEventUpcaster<From, To> implements EventUpcaster {
     required this.transform,
   });
 
-  /// Convenience factory creating an upcaster that discards obsolete or
+  /// Convenience factory creating an upcaster (typically typed as
+  /// `TypedEventUpcaster<LegacyEvent, Never>.drop()`) that discards obsolete or
   /// deprecated events of type [From] during journal replay by returning an
   /// empty list.
   ///
@@ -113,8 +115,9 @@ final class TypedEventUpcaster<From, To> implements EventUpcaster {
   ///
   /// Converts each matched event of type [From] into a single upgraded [To]
   /// event using [mapper] while preserving the original envelope's
-  /// `sequenceNumber`, `timestamp`, and causal `metadata`. When [predicate]
-  /// is provided, only events satisfying `predicate(event)` are migrated.
+  /// `persistenceId`, `sequenceNr`, `timestamp`, and `causalEvent`. When
+  /// [predicate] is provided, only events satisfying `predicate(event)` are
+  /// migrated.
   factory TypedEventUpcaster.single(
     To Function(From event) mapper, {
     bool Function(From event)? predicate,
@@ -161,8 +164,8 @@ final class TypedEventUpcaster<From, To> implements EventUpcaster {
 /// schemas on read (`readEvents`) via [chain] without mutating historical
 /// records in [inner].
 ///
-/// Write operations (`appendEvents`, `saveSnapshot`) and snapshot reads
-/// (`readLatestSnapshot`) are delegated directly to [inner], while historical
+/// Write operations (`appendAll`, `saveSnapshot`) and snapshot reads
+/// (`loadLatestSnapshot`) are delegated directly to [inner], while historical
 /// events loaded during actor recovery are piped sequentially through every
 /// matching [EventUpcaster] stage in [chain] before reaching the actor's
 /// `eventHandler`.

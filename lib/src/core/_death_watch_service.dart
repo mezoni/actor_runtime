@@ -12,11 +12,8 @@ import 'termination.dart';
 @internal
 final class DeathWatchService {
   final bool Function(AnyActorRef ref) _isAlive;
-
   final void Function(Object error, StackTrace stackTrace)? _onCallbackError;
-
   final Map<AnyActorRef, List<_WatchEntry>> _watchers = {};
-
   final Map<AnyActorRef, Set<AnyActorRef>> _subscriptionsByWatcher = {};
 
   /// Creates a [DeathWatchService] using [isAlive] to verify active actor
@@ -172,7 +169,6 @@ final class DeathWatchService {
 
 final class _WatchEntry {
   final AnyActorRef? watcher;
-
   final void Function(AnyActorRef, TerminationReason) callback;
 
   _WatchEntry(this.watcher, this.callback);

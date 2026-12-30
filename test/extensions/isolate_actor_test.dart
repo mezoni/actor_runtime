@@ -112,6 +112,7 @@ void main() {
             ctx.ask(
               workerRef,
               _GetTotal(),
+              timeout: const Duration(seconds: 5),
               onDone: (_) {},
               onError: (_, __) {},
             );
@@ -237,7 +238,11 @@ void main() {
         system.send(workerRef, _Add(10));
 
         await expectLater(
-          system.askAsync(workerRef, _SubtractWithLimit(25)),
+          system.askAsync(
+            workerRef,
+            _SubtractWithLimit(25),
+            timeout: const Duration(seconds: 5),
+          ),
           throwsA(
             isA<ArgumentError>().having(
               (e) => e.message,
@@ -250,6 +255,7 @@ void main() {
         final remaining = await system.askAsync(
           workerRef,
           _SubtractWithLimit(4),
+          timeout: const Duration(seconds: 5),
         );
         expect(remaining, 6);
       },
@@ -273,11 +279,13 @@ void main() {
               ctx.ask<_CounterMsg, void>(
                 workerRef,
                 _PingVoid(),
+                timeout: const Duration(seconds: 5),
                 onDone: (_) {
                   results.add('void_ok');
                   ctx.ask<_CounterMsg, int>(
                     workerRef,
                     _SubtractWithLimit(5),
+                    timeout: const Duration(seconds: 5),
                     onDone: (_) => results.add('unexpected_ok'),
                     onError: (err, _) {
                       results.add(err);
@@ -326,11 +334,13 @@ void main() {
               ctx.ask(
                 workerRef,
                 _PingVoid(),
+                timeout: const Duration(seconds: 5),
                 onDone: (_) {
                   results.add('void_ok');
                   ctx.ask<_CounterMsg, int>(
                     workerRef,
                     _SubtractWithLimit(5),
+                    timeout: const Duration(seconds: 5),
                     onDone: (_) => results.add('unexpected_ok'),
                     onError: (err, _) {
                       results.add(err);

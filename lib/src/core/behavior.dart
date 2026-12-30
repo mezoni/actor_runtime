@@ -1,7 +1,8 @@
 import 'actor_context.dart';
 
-String defaultChildName(String baseName, int generation) =>
-    '$baseName-$generation';
+String defaultChildName(String baseName, int generation) {
+  return '$baseName-$generation';
+}
 
 /// Type-erased alias for a [Behavior] accepting any message type.
 typedef AnyBehavior = Behavior<Object?>;
@@ -50,7 +51,9 @@ final class Behavior<Msg> {
   Behavior._internal(this.kind) : _fn = _voidAction;
 
   /// Whether this behavior is a terminal directive ([Behavior.stopped]).
-  bool get isStopped => kind == BehaviorKind.stopped;
+  bool get isStopped {
+    return kind == BehaviorKind.stopped;
+  }
 
   /// Synchronously evaluates this behavior against a strongly-typed [message]
   /// and returns the resulting next [Behavior].
@@ -67,18 +70,28 @@ final class Behavior<Msg> {
   }
 
   /// Intentionally ignores the message without changing behavior or logging a warning.
-  static Behavior<Never> ignored() => _ignoredInstance;
+  static Behavior<Never> ignored() {
+    return _ignoredInstance;
+  }
 
   /// Keeps the current behavior unchanged without triggering exit hooks.
-  static Behavior<Never> same() => _sameInstance;
+  static Behavior<Never> same() {
+    return _sameInstance;
+  }
 
   /// Creates a terminal behavior indicating that the actor has stopped.
-  static Behavior<Never> stopped() => _stoppedInstance;
+  static Behavior<Never> stopped() {
+    return _stoppedInstance;
+  }
 
   /// Keeps the current behavior unchanged and logs an unhandled-message warning.
-  static Behavior<Never> unhandled() => _unhandledInstance;
+  static Behavior<Never> unhandled() {
+    return _unhandledInstance;
+  }
 
-  static Behavior<Never> _voidAction(Object? _) => _stoppedInstance;
+  static Behavior<Never> _voidAction(Object? _) {
+    return _stoppedInstance;
+  }
 }
 
 /// Classifies the runtime effect of a [Behavior] returned by a message handler.

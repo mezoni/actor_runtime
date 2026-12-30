@@ -90,7 +90,7 @@ Tracking both the causal activator (`A`) and local precursor (`P`) allows recons
 
 The `ActorSystem` kernel delegates cross-cutting runtime responsibilities to dedicated internal services:
 
-- **`ActorLifecycleService`:** Manages actor creation, hierarchical parent-child registration, graceful shutdowns, and restart cycles.
+- **`ActorLifecycleService`:** Manages actor creation, hierarchical parent-child registration and graceful shutdowns.
 - **`DeathWatchService`:** Tracks lifecycle subscriptions (`watch`) and dispatches termination signals (`ActorTerminated`) when watched actors stop.
 - **`EventDispatcherService`:** Coordinates mailbox scheduling, message routing, dead-letter handling, and emission of causal `ActorEvent` records.
 - **`AskService`:** Coordinates request-reply lifecycles (`ask` / `askAsync`), correlation IDs, `Scheduler` timeouts, and `DeathWatch` failure propagation—intercepting actor-to-actor replies directly in `ActorCell` while managing temporary responder actors for external callers.
@@ -338,10 +338,6 @@ const int _warmupIterations = 2000;
 const int _cycles = 5;
 const int _requestsPerCycle = 10000;
 
-final class _PongTime extends _PingPongMsg {
-  const _PongTime();
-}
-
 Future<void> main() async {
   print('=== Benchmark: Ping-Pong vs ActorContext.ask vs system.ask ===');
   print('Cycles: $_cycles x $_requestsPerCycle requests\n');
@@ -408,6 +404,12 @@ final class _PingTime extends _PingPongMsg {
   _PingTime(this.replyTo);
 }
 
+final class _PongTime extends _PingPongMsg {
+  final Duration now;
+
+  _PongTime(this.now);
+}
+
 final class _StartPingPong extends _PingPongMsg {}
 
 Future<int> _runPingPong(ActorSystem system, int count) async {
@@ -417,7 +419,7 @@ Future<int> _runPingPong(ActorSystem system, int count) async {
     'PpResponder',
     (ctx) => Behavior((msg) {
       if (msg is _PingTime) {
-        ctx.send(msg.replyTo, _PongTime());
+        ctx.send(msg.replyTo, _PongTime(ctx.system.scheduler.now));
       }
       return Behavior.same();
     }),
@@ -590,30 +592,30 @@ Output:
 Cycles: 5 x 10000 requests
 
 Cycle 1:
-  Ping-Pong:              184.63 ms (18464 ns/op,  54.16 K op/sec)
-  ActorContext.ask:        71.27 ms ( 7127 ns/op, 140.32 K op/sec)
-  system.ask (tempActor): 113.98 ms (11398 ns/op,  87.73 K op/sec)
+  Ping-Pong:              169.81 ms (16982 ns/op,  58.89 K op/sec)
+  ActorContext.ask:        66.38 ms ( 6638 ns/op, 150.66 K op/sec)
+  system.ask (tempActor): 102.27 ms (10227 ns/op,  97.78 K op/sec)
 Cycle 2:
-  Ping-Pong:              164.85 ms (16485 ns/op,  60.66 K op/sec)
-  ActorContext.ask:        43.75 ms ( 4375 ns/op, 228.57 K op/sec)
-  system.ask (tempActor):  58.82 ms ( 5882 ns/op, 170.02 K op/sec)
+  Ping-Pong:              128.25 ms (12825 ns/op,  77.97 K op/sec)
+  ActorContext.ask:        83.54 ms ( 8354 ns/op, 119.70 K op/sec)
+  system.ask (tempActor): 157.15 ms (15715 ns/op,  63.63 K op/sec)
 Cycle 3:
-  Ping-Pong:              163.08 ms (16308 ns/op,  61.32 K op/sec)
-  ActorContext.ask:        43.12 ms ( 4312 ns/op, 231.91 K op/sec)
-  system.ask (tempActor):  57.98 ms ( 5798 ns/op, 172.47 K op/sec)
+  Ping-Pong:              231.32 ms (23132 ns/op,  43.23 K op/sec)
+  ActorContext.ask:        36.73 ms ( 3673 ns/op, 272.29 K op/sec)
+  system.ask (tempActor):  48.13 ms ( 4813 ns/op, 207.78 K op/sec)
 Cycle 4:
-  Ping-Pong:              165.89 ms (16589 ns/op,  60.28 K op/sec)
-  ActorContext.ask:        39.63 ms ( 3963 ns/op, 252.35 K op/sec)
-  system.ask (tempActor):  56.90 ms ( 5690 ns/op, 175.75 K op/sec)
+  Ping-Pong:              181.28 ms (18128 ns/op,  55.16 K op/sec)
+  ActorContext.ask:        35.27 ms ( 3528 ns/op, 283.49 K op/sec)
+  system.ask (tempActor):  45.30 ms ( 4530 ns/op, 220.76 K op/sec)
 Cycle 5:
-  Ping-Pong:              166.27 ms (16627 ns/op,  60.14 K op/sec)
-  ActorContext.ask:        41.46 ms ( 4146 ns/op, 241.18 K op/sec)
-  system.ask (tempActor):  57.34 ms ( 5734 ns/op, 174.39 K op/sec)
+  Ping-Pong:              178.95 ms (17895 ns/op,  55.88 K op/sec)
+  ActorContext.ask:        35.79 ms ( 3579 ns/op, 279.44 K op/sec)
+  system.ask (tempActor):  44.61 ms ( 4461 ns/op, 224.16 K op/sec)
 
 --- Summary (Average over 5 cycles) ---
-Ping-Pong (send):            168.95 ms (16895 ns/op,  59.19 K op/sec) (1.00x baseline)
-ActorContext.ask (in-cell):   47.84 ms ( 4785 ns/op, 209.01 K op/sec) (0.28x vs ping-pong)
-system.ask (tempActor):       69.00 ms ( 6900 ns/op, 144.92 K op/sec) (1.44x slower than ActorContext.ask)
+Ping-Pong (send):            177.92 ms (17792 ns/op,  56.20 K op/sec) (1.00x baseline)
+ActorContext.ask (in-cell):   51.54 ms ( 5154 ns/op, 194.02 K op/sec) (0.29x vs ping-pong)
+system.ask (tempActor):       79.49 ms ( 7949 ns/op, 125.80 K op/sec) (1.54x slower than ActorContext.ask)
 ```
 
 ### Concurrent Task Coordination (`TaskCoordinator`)
@@ -1772,7 +1774,7 @@ Future<void> _runWorkerFacadeExample(ActorSystem system) async {
   });
 
   final done = Completer<void>();
-  final worker = system.spawnIsolateWorker<int, int>(
+  final worker = system.spawnIsolateWorker(
     'MathIsolateWorker',
     3000000,
     timeout: const Duration(seconds: 5),
@@ -1807,12 +1809,6 @@ Output:
 
 ```txt
 --- Full Actor Bridge (spawnInIsolate + ask) ---
-[Main Thread] Heartbeat #26 (UI responsive)
-[Main Thread] Actor result: 216816 primes found.
-  [System] Actor AskTemp_MathIsolateActor<NIL, 1> terminated (StoppedGracefully).
-  [System] Actor MathIsolateActor<NIL, 0> terminated (ForcefullyStopped(manual)).
-
---- IsolateWorker Facade (spawnIsolateWorker + execute) ---
 [Main Thread] Heartbeat #1 (UI responsive)
 [Main Thread] Heartbeat #2 (UI responsive)
 [Main Thread] Heartbeat #3 (UI responsive)
@@ -1841,10 +1837,22 @@ Output:
 [Main Thread] Heartbeat #26 (UI responsive)
 [Main Thread] Heartbeat #27 (UI responsive)
 [Main Thread] Heartbeat #28 (UI responsive)
-[Main Thread] Heartbeat #29 (UI responsive)
+[Main Thread] Actor result: 216816 primes found.
+  [System] Actor AskTemp_MathIsolateActor<NIL, 1> terminated (StoppedGracefully).
+  [System] Actor MathIsolateActor<NIL, 0> terminated (ForcefullyStopped(manual)).
+
+--- IsolateWorker Facade (spawnIsolateWorker + execute) ---
+[Main Thread] Heartbeat #21 (UI responsive)
+[Main Thread] Heartbeat #22 (UI responsive)
+[Main Thread] Heartbeat #23 (UI responsive)
+[Main Thread] Heartbeat #24 (UI responsive)
+[Main Thread] Heartbeat #25 (UI responsive)
+[Main Thread] Heartbeat #26 (UI responsive)
+[Main Thread] Heartbeat #27 (UI responsive)
+  [System] Actor MathIsolateWorker<NIL, 2> terminated (ForcefullyStopped(manual)).
 [Main Thread] Worker result: 216816 primes found.
   [System] Actor AskTemp_MathIsolateWorker<NIL, 3> terminated (StoppedGracefully).
-  [System] Actor MathIsolateWorker<NIL, 2> terminated (ForcefullyStopped(manual)).
+  [DeadLetter] _ExternalTargetTerminated for AskTemp_MathIsolateWorker<NIL, 3> dropped (reason: actor stopped).
 ```
 
 ### Polymorphic Stateful Isolate Actors (`IsolateMessage<Msg>` + `askAsync` / `request`)
@@ -2010,7 +2018,17 @@ Output:
 [Main UI Thread] Heartbeat #1 (UI responsive)
 [Main UI Thread] Heartbeat #2 (UI responsive)
 [Main UI Thread] Heartbeat #3 (UI responsive)
+[Main UI Thread] Heartbeat #4 (UI responsive)
+[Main UI Thread] Heartbeat #5 (UI responsive)
+[Main UI Thread] Heartbeat #6 (UI responsive)
+[Main UI Thread] Heartbeat #7 (UI responsive)
+[Main UI Thread] Heartbeat #8 (UI responsive)
+[Main UI Thread] Heartbeat #9 (UI responsive)
+[Main UI Thread] Heartbeat #10 (UI responsive)
+[Main UI Thread] Heartbeat #11 (UI responsive)
+[Main UI Thread] Heartbeat #12 (UI responsive)
 [Main UI Thread] Heartbeat #13 (UI responsive)
+[Main UI Thread] Heartbeat #14 (UI responsive)
 [Main]    -> Computed primes: 216816
   [System] Actor AskTemp_MathIsolateActor<NIL, 1> terminated (StoppedGracefully).
 [Main] 2. Sending same ComputePrimeCount via system.askAsync...
@@ -2100,7 +2118,7 @@ Future<void> _runWorkerFacadeExample(ActorSystem system) async {
     abortController.abort();
   });
 
-  final worker = system.spawnIsolateWorker<int, String>(
+  final worker = system.spawnIsolateWorker(
     'SteppedIsolateWorker',
     5,
     _steppedComputation,
@@ -2137,8 +2155,8 @@ Output:
 --- 1. Isolate.run() / compute() (Unstoppable) ---
 [Isolate] step 1/5
 [Isolate] step 2/5
-[Main Thread] Triggering abort at 1008ms...
-[Main Thread] Aborted (AbortException) at 1013ms -> cannot stop Isolate.run()
+[Main Thread] Triggering abort at 1009ms...
+[Main Thread] Aborted (AbortException) at 1012ms -> cannot stop Isolate.run()
 [Isolate] step 3/5
 [Isolate] step 4/5
 [Isolate] step 5/5
@@ -2538,13 +2556,13 @@ Future<void> main() async {
 Output:
 
 ```txt
-[Analytics] Tracked UserLoggedIn
-[ProfileScreen] Rendering profile for @alice
-[Analytics] Tracked CartUpdated
-[CartBadge] Badge count -> 3
 
 --- Closing ProfileScreen ---
 [System] Actor ProfileScreen<NIL, 2> terminated (ForcefullyStopped(manual)).
+[Analytics] Tracked UserLoggedIn
+[DeadLetter] UserLoggedIn for ProfileScreen<NIL, 2> dropped (reason: actor stopped).
+[Analytics] Tracked CartUpdated
+[CartBadge] Badge count -> 3
 [Analytics] Tracked UserLoggedIn
 [Analytics] Tracked UserLoggedOut
 [System] Actor EventBus<NIL, 0> terminated (ForcefullyStopped(manual)).
@@ -2595,7 +2613,10 @@ Future<void> main() async {
   // 1. Two consecutive failures trip the breaker: Closed -> Open
   for (var i = 0; i < 2; i++) {
     try {
-      await breaker.executeAsync(chargePayment);
+      await breaker.executeAsync(
+        chargePayment,
+        timeout: const Duration(seconds: 5),
+      );
       // CircuitBreakerOpenException or StateError is expected when rejecting calls.
       // ignore: avoid_catching_errors
     } on StateError catch (e) {
@@ -2605,7 +2626,10 @@ Future<void> main() async {
 
   // 2. While Open, calls fail fast without invoking chargePayment()
   try {
-    await breaker.executeAsync(chargePayment);
+    await breaker.executeAsync(
+      chargePayment,
+      timeout: const Duration(seconds: 5),
+    );
   } on CircuitBreakerOpenException catch (e) {
     print('Fast-failed: $e');
   }
@@ -2615,7 +2639,10 @@ Future<void> main() async {
 
   // 4. Trial call succeeds -> breaker recovers back to Closed
   gatewayHealthy = true;
-  final receipt = await breaker.executeAsync(chargePayment);
+  final receipt = await breaker.executeAsync(
+    chargePayment,
+    timeout: const Duration(seconds: 5),
+  );
   print('Recovered! Result: $receipt');
 
   await Future<void>.delayed(Duration(milliseconds: 200));
@@ -2633,7 +2660,7 @@ Call failed: Bad state: Payment gateway 503 (attempt #1)
 [System] Actor AskTemp_PaymentGatewayBreaker<NIL, 2> terminated (StoppedGracefully).
 Call failed: Bad state: Payment gateway 503 (attempt #2)
 [System] Actor AskTemp_PaymentGatewayBreaker<NIL, 3> terminated (StoppedGracefully).
-Fast-failed: CircuitBreakerOpenException(PaymentGatewayBreaker is OPEN; retry after 0:00:00.297654)
+Fast-failed: CircuitBreakerOpenException(PaymentGatewayBreaker is OPEN; retry after 0:00:00.297583)
 [CircuitBreaker] PaymentGatewayBreaker<NIL, 0>: open -> halfOpen
 [StateChange] open -> halfOpen
 [CircuitBreaker] PaymentGatewayBreaker<NIL, 0>: halfOpen -> closed
@@ -2708,16 +2735,16 @@ Output:
 
 ```txt
 --- Wave 1: Burst of 5 ---
-[+ 19 ms] Dispatched: Wave 1 - Push #1
-[+ 20 ms] Dispatched: Wave 1 - Push #2
-[+128 ms] Dispatched: Wave 1 - Push #3
-[+128 ms] Dispatched: Wave 1 - Push #4
-[+230 ms] Dispatched: Wave 1 - Push #5
+[+ 22 ms] Dispatched: Wave 1 - Push #1
+[+ 23 ms] Dispatched: Wave 1 - Push #2
+[+123 ms] Dispatched: Wave 1 - Push #3
+[+123 ms] Dispatched: Wave 1 - Push #4
+[+225 ms] Dispatched: Wave 1 - Push #5
 
 --- Wave 2: After idle pause ---
-[+367 ms] Dispatched: Wave 2 - Push #1
-[+469 ms] Dispatched: Wave 2 - Push #2
-[+469 ms] Dispatched: Wave 2 - Push #3
+[+368 ms] Dispatched: Wave 2 - Push #1
+[+470 ms] Dispatched: Wave 2 - Push #2
+[+470 ms] Dispatched: Wave 2 - Push #3
   [System] Actor NotificationGateway<NIL, 0> terminated (ForcefullyStopped(manual)).
   [System] Actor NotificationRateLimiter<NIL, 1> terminated (ForcefullyStopped(manual)).
   [DeadLetter] _TargetStopped for NotificationRateLimiter<NIL, 1> dropped (reason: actor stopped).
@@ -3085,6 +3112,7 @@ Future<void> main() async {
   final withdrawReply = await system.askAsync(
     account,
     Withdraw(100),
+    timeout: const Duration(seconds: 5),
   );
   print('[Client] $withdrawReply');
 
@@ -3096,6 +3124,7 @@ Future<void> main() async {
   final balanceAfterCrash = await system.askAsync(
     account,
     GetBalance(),
+    timeout: const Duration(seconds: 5),
   );
   print('[Client] Balance after crash & recovery = $balanceAfterCrash');
 
@@ -3350,6 +3379,7 @@ Future<void> _runScenario({
   final reply = await clientSystem.askAsync(
     remoteGreeter,
     Greet('Alice'),
+    timeout: const Duration(seconds: 5),
   );
   print('Remote reply: $reply');
 
@@ -3366,7 +3396,11 @@ Future<void> _runScenario({
 
   // 3. Request failing with a typed business error via replyError
   try {
-    await clientSystem.askAsync(remoteGreeter, Greet('   '));
+    await clientSystem.askAsync(
+      remoteGreeter,
+      Greet('   '),
+      timeout: const Duration(seconds: 5),
+    );
   } on ActorException catch (err) {
     print('Remote business error: $err');
   }
@@ -3430,16 +3464,16 @@ Remote business error: ActorException: Invalid argument(s): Name must not be emp
 === Step 2: WebSocketTransport ===
 [Server] [System] Actor InboundReplyBridge#_reply_1<NIL, 2> terminated (StoppedGracefully).
 [Client] [System] Actor RemoteReplyBridge#_reply_1<NIL, 3> terminated (StoppedGracefully).
-[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:42155)<NIL, 2> terminated (StoppedGracefully).
-Remote reply: Hello, Alice! (from 127.0.0.1:42155)
-[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:42155)<NIL, 4> terminated (ForcefullyStopped(idleTimeout)).
-Remote request timed out: TimeoutException: Actor remote(greeter@ws://127.0.0.1:42155)<NIL, 1> did not respond within 0:00:00.200000
+[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:33037)<NIL, 2> terminated (StoppedGracefully).
+Remote reply: Hello, Alice! (from 127.0.0.1:33037)
+[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:33037)<NIL, 4> terminated (ForcefullyStopped(idleTimeout)).
+Remote request timed out: TimeoutException: Actor remote(greeter@ws://127.0.0.1:33037)<NIL, 1> did not respond within 0:00:00.200000
 [Client] [System] Actor RemoteReplyBridge#_reply_2<NIL, 5> terminated (StoppedGracefully).
 [Server] [System] Actor InboundReplyBridge#_reply_3<NIL, 4> terminated (StoppedGracefully).
 [Client] [System] Actor RemoteReplyBridge#_reply_3<NIL, 7> terminated (StoppedGracefully).
-[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:42155)<NIL, 6> terminated (StoppedGracefully).
+[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:33037)<NIL, 6> terminated (StoppedGracefully).
 Remote business error: ActorException: Invalid argument(s): Name must not be empty
-[Client] [System] Actor remote(greeter@ws://127.0.0.1:42155)<NIL, 1> terminated (ForcefullyStopped(manual)).
+[Client] [System] Actor remote(greeter@ws://127.0.0.1:33037)<NIL, 1> terminated (ForcefullyStopped(manual)).
 [Client] [System] Actor ActorNodeCoordinator<NIL, 0> terminated (ForcefullyStopped(manual)).
 [Server] [System] Actor InboundReplyBridge#_reply_2<NIL, 3> terminated (ForcefullyStopped(manual)).
 [Server] [System] Actor ActorNodeCoordinator<NIL, 0> terminated (ForcefullyStopped(manual)).

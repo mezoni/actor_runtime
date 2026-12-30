@@ -2,6 +2,7 @@ import 'package:meta/meta.dart';
 
 import '_actor_lifecycle_service.dart';
 import '_ask_service.dart';
+import '_effective_set.dart';
 import '_time.dart';
 import 'actor_context.dart';
 import 'actor_ref.dart';
@@ -45,12 +46,9 @@ final class ActorCell {
   /// causal precursor (`P`) for the next event.
   int? lastEventId;
 
-  Set<AnyActorRef>? _children;
-
-  Set<Timer>? _timers;
-
+  EffectiveSet<AnyActorRef>? _children;
+  EffectiveSet<Timer>? _timers;
   Timer? _idleTimer;
-
   bool _isDisposed = false;
 
   /// Creates an internal [ActorCell] bound to [self] with initial [behavior].
@@ -95,7 +93,7 @@ final class ActorCell {
 
   /// Registers [child] as an active child owned by this actor.
   void addChild(AnyActorRef child) {
-    (_children ??= {}).add(child);
+    (_children ??= EffectiveSet()).add(child);
   }
 
   /// Cancels all active timers and runs `onExit` / `onStop` cleanup hooks.
@@ -194,7 +192,7 @@ final class ActorCell {
     });
 
     if (!completed && !_isDisposed) {
-      (_timers ??= {}).add(timer);
+      (_timers ??= EffectiveSet()).add(timer);
     }
 
     return timer;
@@ -210,6 +208,7 @@ final class ActorCell {
     if (timers == null || timers.isEmpty) {
       return;
     }
+
     final snapshot = timers.toList(growable: false);
     timers.clear();
     for (var i = 0; i < snapshot.length; i++) {

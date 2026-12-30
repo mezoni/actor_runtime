@@ -14,15 +14,10 @@ import 'termination.dart';
 @internal
 final class ActorLifecycleService {
   final Scheduler _scheduler;
-
   final DeathWatchService _deathWatch;
-
   final AskService _askService;
-
   final void Function(String log)? _onLog;
-
   final Map<AnyActorRef, ActorCell> _cells = {};
-
   int _rootSpawnCounter = 0;
 
   /// Creates an [ActorLifecycleService] backed by [scheduler] and [deathWatch].

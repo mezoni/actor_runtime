@@ -6,7 +6,9 @@ final class DefaultScheduler implements Scheduler {
   final Stopwatch _stopwatch = Stopwatch()..start();
 
   @override
-  Duration get now => _stopwatch.elapsed;
+  Duration get now {
+    return _stopwatch.elapsed;
+  }
 
   @override
   Timer schedule(Duration delay, void Function() callback) {

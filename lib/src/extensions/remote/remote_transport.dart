@@ -44,8 +44,8 @@ abstract interface class RemoteSession {
 }
 
 /// Pluggable transport driver responsible for establishing outbound
-/// [RemoteSession]s and optionally accepting inbound sessions from remote
-/// peers.
+/// [RemoteSession] sessions and optionally accepting inbound sessions from
+/// remote peers.
 abstract interface class RemoteTransport {
   /// Opens a new outbound [RemoteSession] connected to the remote peer at
   /// [endpoint] (for example, `'ws://127.0.0.1:8080'` or
@@ -55,9 +55,9 @@ abstract interface class RemoteTransport {
   /// closed or if the remote endpoint cannot be reached.
   Future<RemoteSession> connect(String endpoint);
 
-  /// Starts accepting inbound [RemoteSession]s on [endpoint] (for example,
-  /// `'127.0.0.1:0'` or `'inmem://server:0'`), invoking [onSession] for each
-  /// newly connected peer.
+  /// Starts accepting inbound [RemoteSession] sessions on [endpoint] (for
+  /// example, `'127.0.0.1:0'` or `'inmem://server:0'`), invoking [onSession]
+  /// for each newly connected peer.
   ///
   /// Returns the resolved bound endpoint string, which is particularly useful
   /// when binding to port `0` to discover the assigned ephemeral port.

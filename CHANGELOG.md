@@ -1,5 +1,13 @@
 ### Changed
 
+## 0.1.9
+
+### Added
+
+- **Extension API Documentation (`lib/extensions/`):** Documented public APIs across persistence (`persistence.dart`, `event_upcasting.dart`, `json_file_journal.dart`), fault tolerance (`circuit_breaker.dart`, `supervision.dart`, `saga.dart`), routing (`routers.dart`), remoting (`remote.dart`, `remote_transport.dart`, `in_memory_transport.dart`, `websocket_transport.dart`, `json_codec_registry.dart`), and causal tracing (`causal_tracer.dart`, `causal_formatters.dart`).
+- **Event Upcasting Unit Test Suite (`test/extensions/event_upcasting_test.dart`):** Added unit tests covering `TypedEventUpcaster` (`single`, `drop`, `1-to-N` event splitting, and guard predicates), multi-hop `EventUpcasterChain` pipelines, non-mutating `UpcastingEventJournal` replay, and end-to-end `spawnEventSourced` actor recovery from legacy event schemas.
+- **Event Upcasting Unit Test Suite (`test/extensions/event_upcasting_test.dart`):** Added unit tests covering `TypedEventUpcaster` (`single`, `drop`, `1-to-N` event splitting, and guard predicates), multi-hop `EventUpcasterChain` pipelines, non-mutating `UpcastingEventJournal` replay, and end-to-end `spawnEventSourced` actor recovery from legacy event schemas.
+
 ## 0.1.8
 
 ### Added
@@ -15,12 +23,12 @@
 
 - **Context-Scoped Termination Hooks (`ActorContext.onStop`):** Moved `onStop` registration out of the `Behavior` constructor and onto `ActorContext.onStop(callback)` (returning a disposer function and throwing `StateError` if the actor is already stopped), ensuring every registered cleanup hook executes during shutdown while collecting any thrown exceptions into `[CleanupError]` logs.
 - **Removed `onExit` Lifecycle Hook from Core:** Removed `onExit` from `Behavior`, `ActorContext`, and `ActorCell` to eliminate ambiguity between behavior construction and state transition boundaries in favor of explicit `BehaviorState` and `AbortController` cleanup.
-- **Simplified `FsmBehaviorLogic` Internals (`lib/extensions/fsm.dart`):** Replaced manual timer and controller tracking lists with `Invoke` and a lazy state-scoped `AbortController`, and guarded `toBehavior()` against duplicate materialization (`StateError`).
+- **Simplified `FsmBehaviorLogic` Internals (`lib/extensions/fsm_behavior_logic.dart`):** Replaced manual timer and controller tracking lists with `Invoke` and a lazy state-scoped `AbortController`, and guarded `toBehavior()` against duplicate materialization (`StateError`).
 - **Updated Lifecycle Tests & Functional Session Example (`test/` & `example/session_functional.dart`):** Migrated core lifecycle tests and `example/session_functional.dart` to `ActorContext.onStop` and `BehaviorState`.
 - **Single-Port Isolate Proxy & Host Correlation Routing (`lib/extensions/isolate_actor.dart`, `MessageEnvelope`):** Replaced per-request `ReceivePort` allocations in `_IsolateProxySession` with a single shared control port (`_IsolateSend`) and added `_hostCorrelationId` preservation in `MessageEnvelopeUtils` so `ActorContext.ask` correlation IDs survive isolate round-trips without colliding with worker-side `ActorCell` interception.
 - **Cross-Isolate Safe `ActorRef` Identity (`lib/src/core/actor_ref.dart`):** Replaced `Object` identity tokens in `ActorRef` with monotonic `int` identifiers so actor references preserve equality across `SendPort` round-trips.
 - **Remote `AskReply` Wire Serialization (`lib/extensions/remote.dart`):** Updated `ActorNode` reply bridges (`InboundReplyBridge` and `RemoteReplyBridge`) to serialize `AskSuccess` and `AskFailure` payloads directly via `JsonCodecRegistry` and re-attach them to the caller's original `MessageEnvelope`.
-- **Request-Reply Performance & Benchmark (`benchmark/`):** Verified intra-system throughput across 5 x 10,000 request-reply cycles on a Ryzen 5 1600 VM (`Ping-Pong (send)`: ~58.5 K op/sec / 17.1 µs per round-trip; `system.ask`: ~119.6 K op/sec / 8.4 µs; `ActorContext.ask`: ~163.3 K op/sec / 6.1 µs, peaking at ~247 K op/sec).
+- **Request-Reply Performance & Benchmark (`example/ask_benchmark.dart`):** Verified intra-system throughput across 5 x 10,000 request-reply cycles on a Ryzen 5 1600 VM (`Ping-Pong (send)`: ~58.5 K op/sec / 17.1 µs per round-trip; `system.ask`: ~119.6 K op/sec / 8.4 µs; `ActorContext.ask`: ~163.3 K op/sec / 6.1 µs, peaking at ~247 K op/sec).
 
 ## 0.1.7
 

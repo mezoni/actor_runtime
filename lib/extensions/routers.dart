@@ -13,8 +13,8 @@ import '../actors.dart';
 ///   to [RoundRobinRouting] if omitted).
 /// - **Empty-group handling:** Applies [emptyPolicy] whenever no live routees
 ///   remain (either immediately upon creation or after the last routee stops),
-///   stopping the router under [EmptyPoolPolicy.stopRouter] or silently
-///   dropping messages under [EmptyPoolPolicy.dropMessages].
+///   stopping the router under `EmptyPoolPolicy.stopRouter` or silently
+///   dropping messages under `EmptyPoolPolicy.dropMessages`.
 Behavior<Object?> createGroupRouterBehavior<Msg>(
   ActorContext<Object?> ctx, {
   required List<ActorRef<Msg>> routees,
@@ -33,7 +33,6 @@ Behavior<Object?> createGroupRouterBehavior<Msg>(
   }
 
   machine.watchAll();
-
   return Behavior<Object?>((msg) {
     if (msg is ActorTerminated<Msg>) {
       final shouldStop = machine.onRouteeTerminated(msg.ref);
@@ -61,8 +60,8 @@ Behavior<Object?> createGroupRouterBehavior<Msg>(
 ///   slot; when a worker stops gracefully (or when [restartCrashedWorkers] is
 ///   `false`), removes it from the active pool.
 /// - **Empty-pool handling:** Applies [emptyPolicy] if no live workers remain,
-///   stopping the router under [EmptyPoolPolicy.stopRouter] or silently
-///   dropping messages under [EmptyPoolPolicy.dropMessages].
+///   stopping the router under `EmptyPoolPolicy.stopRouter` or silently
+///   dropping messages under `EmptyPoolPolicy.dropMessages`.
 ///
 /// Throws an [ArgumentError] if [poolSize] is less than `1`.
 Behavior<Object?> createPoolRouterBehavior<Msg>(
@@ -113,6 +112,7 @@ Behavior<Object?> createPoolRouterBehavior<Msg>(
 /// message independently. If no active routees are available, delivery is
 /// deferred to the router's configured [EmptyPoolPolicy].
 final class BroadcastRouting<Msg> implements RoutingStrategy<Msg> {
+  /// Creates a [BroadcastRouting] strategy instance.
   const BroadcastRouting();
 
   @override
@@ -134,8 +134,8 @@ final class BroadcastRouting<Msg> implements RoutingStrategy<Msg> {
 /// or `userId` to the same worker) as long as the active routee set remains
 /// unchanged.
 final class ConsistentHashRouting<Msg> implements RoutingStrategy<Msg> {
-  /// Callback extracting the deterministic routing key (such as an entity ID
-  /// or tenant identifier) from an incoming [message].
+  /// Callback extracting a deterministic routing key (such as an entity ID or
+  /// tenant identifier) from an incoming message of type [Msg].
   final Object? Function(Msg message) keyExtractor;
 
   /// Creates a [ConsistentHashRouting] strategy that selects target routees
@@ -176,6 +176,8 @@ enum EmptyPoolPolicy {
 final class RandomRouting<Msg> implements RoutingStrategy<Msg> {
   final Random _random;
 
+  /// Creates a [RandomRouting] strategy using an optional [random] number
+  /// generator.
   RandomRouting([Random? random]) : _random = random ?? Random();
 
   @override
@@ -208,8 +210,8 @@ final class RoundRobinRouting<Msg> implements RoutingStrategy<Msg> {
   }
 }
 
-/// Strategy contract determining which active routee(s) receive an incoming
-/// [message] in a pool or group router.
+/// Strategy contract determining which active routees receive an incoming
+/// message of type [Msg] in a pool or group router.
 ///
 /// Built-in implementations include [RoundRobinRouting], [RandomRouting],
 /// [BroadcastRouting], and [ConsistentHashRouting]. Custom strategies can
@@ -373,12 +375,13 @@ extension ActorRouterContextExtension<ParentMsg> on ActorContext<ParentMsg> {
   ///
   /// The router deduplicates [routees], monitors them via `DeathWatch`, and
   /// prunes terminated actors without respawning them:
-  /// - [strategy]: routing algorithm selecting target routees (defaults to
+  /// - [strategy]: Routing algorithm selecting target routees (defaults to
   ///   [RoundRobinRouting]).
-  /// - [emptyPolicy]: behavior applied when no live routees remain (defaults
-  ///   to [EmptyPoolPolicy.stopRouter]).
+  /// - [emptyPolicy]: Behavior applied when no live routees remain (defaults
+  ///   to `EmptyPoolPolicy.stopRouter`).
   ///
-  /// Returns a typed [ActorRef<Msg>] addressing the group router.
+  /// Returns a typed [ActorRef] for messages of type [Msg] addressing the group
+  /// router.
   ActorRef<Msg> spawnGroup<Msg>(
     String name, {
     required List<ActorRef<Msg>> routees,
@@ -400,6 +403,30 @@ extension ActorRouterContextExtension<ParentMsg> on ActorContext<ParentMsg> {
     return ActorRef.castFrom(ref);
   }
 
+  /// Spawns a child pool router named [name] owned by this actor (`self`)
+  /// that creates and manages [poolSize] child worker actors using
+  /// [workerFactory].
+  ///
+  /// The router distributes incoming messages of type [Msg] across its live
+  /// workers and watches them via `DeathWatch`:
+  /// - [poolSize]: Number of worker actors to spawn (indexed `0` through
+  ///   `poolSize - 1`).
+  /// - [workerFactory]: Factory callback creating the [Behavior] for each
+  ///   worker slot.
+  /// - [strategy]: Routing algorithm selecting target workers (defaults to
+  ///   [RoundRobinRouting]).
+  /// - [restartCrashedWorkers]: When `true` (default), automatically respawns
+  ///   workers that terminate due to an unhandled exception (`Crashed`); when
+  ///   `false`, removes crashed workers from the pool.
+  /// - [emptyPolicy]: Behavior applied when no live workers remain (defaults
+  ///   to `EmptyPoolPolicy.stopRouter`).
+  /// - [childNameBuilder]: Optional callback customizing the name assigned to
+  ///   each worker slot and restarted incarnation.
+  ///
+  /// Throws an [ArgumentError] if [poolSize] is less than `1`.
+  ///
+  /// Returns a typed [ActorRef] for messages of type [Msg] addressing the pool
+  /// router.
   ActorRef<Msg> spawnPool<Msg>(
     String name, {
     required int poolSize,
@@ -429,7 +456,24 @@ extension ActorRouterContextExtension<ParentMsg> on ActorContext<ParentMsg> {
   }
 }
 
+/// Convenience extension on [ActorSystem] for spawning root-level pool and
+/// group routers at the top level of the actor hierarchy.
 extension ActorRouterSystemExtension on ActorSystem {
+  /// Spawns a root-level group router named [name] on this [ActorSystem] that
+  /// distributes messages of type [Msg] across pre-existing [routees].
+  ///
+  /// The router deduplicates [routees], monitors them via `DeathWatch`, and
+  /// prunes terminated actors without respawning them:
+  /// - [name]: A unique name identifying the router actor within this
+  ///   [ActorSystem].
+  /// - [routees]: Target actors that will receive routed messages.
+  /// - [strategy]: Routing algorithm selecting target routees (defaults to
+  ///   [RoundRobinRouting]).
+  /// - [emptyPolicy]: Behavior applied when no live routees remain (defaults
+  ///   to `EmptyPoolPolicy.stopRouter`).
+  ///
+  /// Returns a typed [ActorRef] for messages of type [Msg] addressing the group
+  /// router.
   ActorRef<Msg> spawnGroup<Msg>(
     String name, {
     required List<ActorRef<Msg>> routees,
@@ -451,6 +495,31 @@ extension ActorRouterSystemExtension on ActorSystem {
     return ActorRef<Msg>.castFrom(ref);
   }
 
+  /// Spawns a root-level pool router named [name] on this [ActorSystem] that
+  /// creates and manages [poolSize] child worker actors using [workerFactory].
+  ///
+  /// The router distributes incoming messages of type [Msg] across its live
+  /// workers and watches them via `DeathWatch`:
+  /// - [name]: A unique name identifying the root router actor within this
+  ///   [ActorSystem].
+  /// - [poolSize]: Number of worker actors to spawn (indexed `0` through
+  ///   `poolSize - 1`).
+  /// - [workerFactory]: Factory callback creating the [Behavior] for each
+  ///   worker slot.
+  /// - [strategy]: Routing algorithm selecting target workers (defaults to
+  ///   [RoundRobinRouting]).
+  /// - [restartCrashedWorkers]: When `true` (default), automatically respawns
+  ///   workers that terminate due to an unhandled exception (`Crashed`); when
+  ///   `false`, removes crashed workers from the pool.
+  /// - [emptyPolicy]: Behavior applied when no live workers remain (defaults
+  ///   to `EmptyPoolPolicy.stopRouter`).
+  /// - [childNameBuilder]: Optional callback customizing the name assigned to
+  ///   each worker slot and restarted incarnation.
+  ///
+  /// Throws an [ArgumentError] if [poolSize] is less than `1`.
+  ///
+  /// Returns a typed [ActorRef] for messages of type [Msg] addressing the pool
+  /// router.
   ActorRef<Msg> spawnPool<Msg>(
     String name, {
     required int poolSize,

@@ -1,5 +1,6 @@
 import 'package:meta/meta.dart';
 
+import '_effective_set.dart';
 import '_time.dart';
 import 'actor_context.dart';
 import 'actor_ref.dart';
@@ -35,7 +36,7 @@ final class AskService {
     MessageEnvelope<Msg, Res> request, {
     required void Function(Res response) onDone,
     required void Function(Object error, StackTrace stackTrace) onError,
-    Duration? timeout,
+    required Duration timeout,
     AnyActorRef? parent,
   }) {
     MessageEnvelopeUtils.assertUnbound(request);
@@ -106,12 +107,14 @@ abstract base class _AskEntry<Res> {
         ),
         StackTrace.current,
       );
+
       return;
     }
 
     switch (payload) {
       case AskSuccess(:final value):
         _deliverSuccess(value);
+
       case AskFailure(:final error, :final stackTrace):
         _deliverFailure(error, stackTrace);
     }
@@ -138,7 +141,8 @@ abstract base class _AskEntry<Res> {
 
 final class _ExternalAskCoordinator {
   final ActorSystem _system;
-  final Set<_ExternalAskEntry<Object?, Object?>> _entries = {};
+  final EffectiveSet<_ExternalAskEntry<Object?, Object?>> _entries =
+      EffectiveSet();
 
   _ExternalAskCoordinator({required ActorSystem system}) : _system = system;
 
@@ -159,13 +163,17 @@ final class _ExternalAskCoordinator {
     _entries.add(entry);
     final tempActor = _system.spawn<Object?>(
       'AskTemp_${target.name}',
-      (ctx) => _buildTempBehavior(ctx, entry),
+      (ctx) {
+        return _buildTempBehavior(ctx, entry);
+      },
       idleTimeout: timeout,
     );
 
     entry.unwatchTemp = _system.onTerminated(
       tempActor,
-      (dead, reason) => _onTempTerminated(entry, reason),
+      (dead, reason) {
+        _onTempTerminated(entry, reason);
+      },
     );
 
     MessageEnvelopeUtils.bindWithReply(request, tempActor);
@@ -183,7 +191,9 @@ final class _ExternalAskCoordinator {
       },
     );
 
-    return Behavior((msg) => _onTempMessage(entry, msg));
+    return Behavior((msg) {
+      return _onTempMessage(entry, msg);
+    });
   }
 
   Behavior<Object?> _onTempMessage<Msg, Res>(
@@ -333,7 +343,8 @@ final class _ParentAskCoordinator {
       return null;
     }
 
-    if (bucket.entries.isEmpty) {
+    final entries = bucket.entries;
+    if (entries.isEmpty) {
       _buckets.remove(owner);
       bucket.unwatchOwner?.call();
     }
@@ -429,7 +440,9 @@ final class _ParentAskCoordinator {
 
     return _scheduler.schedule(
       timeout,
-      () => _onTimeout(parent, correlationId, target, timeout),
+      () {
+        _onTimeout(parent, correlationId, target, timeout);
+      },
     );
   }
 
@@ -440,8 +453,9 @@ final class _ParentAskCoordinator {
   ) {
     return _system.onTerminated(
       target,
-      (dead, reason) =>
-          _onTargetTerminated(parent, correlationId, dead, reason),
+      (dead, reason) {
+        _onTargetTerminated(parent, correlationId, dead, reason);
+      },
     );
   }
 }

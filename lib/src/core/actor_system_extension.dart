@@ -23,7 +23,7 @@ extension ActorSystemExtension on ActorSystem {
   Future<Res> askAsync<Msg, Res>(
     ActorRef<Msg> target,
     MessageEnvelope<Msg, Res> request, {
-    Duration? timeout,
+    required Duration timeout,
   }) {
     final completer = Completer<Res>();
     ask<Msg, Res>(

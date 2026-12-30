@@ -9,16 +9,23 @@ import 'persistence.dart';
 /// implementation for event-sourced actors.
 ///
 /// Persists each persistence ID's event stream in its own `.jsonl` file under
-/// [directory], encoding domain events into self-describing JSON envelopes via
-/// [registry] and appending one serialized JSON line per event.
+/// [directory] (alongside its latest state snapshot file), encoding domain
+/// events and snapshots via [registry] and appending one serialized JSON line
+/// per event.
 class JsonFileEventJournal implements EventJournal {
-  /// Directory on disk where per-entity `.jsonl` event log files are stored.
+  /// Directory on disk where per-entity `.jsonl` event logs and snapshot
+  /// files are stored.
   final Directory directory;
 
-  /// Codec registry used to serialize outgoing domain events and deserialize
-  /// persisted event envelopes during recovery replay.
+  /// Codec registry used to serialize outgoing domain events and snapshots,
+  /// and deserialize persisted records during recovery replay.
   final JsonCodecRegistry registry;
 
+  /// Creates a [JsonFileEventJournal] storing files inside [directory] and
+  /// encoding payloads with [registry].
+  ///
+  /// Automatically creates [directory] recursively on disk if it does not yet
+  /// exist.
   JsonFileEventJournal({
     required this.directory,
     required this.registry,
@@ -42,7 +49,7 @@ class JsonFileEventJournal implements EventJournal {
     for (var i = 0; i < envelopes.length; i++) {
       final env = envelopes[i];
       final causal = env.causalEvent;
-      final record = <String, dynamic>{
+      final record = <String, Object?>{
         'persistenceId': env.persistenceId,
         'sequenceNr': env.sequenceNr,
         'timestampMicros': env.timestamp.inMicroseconds,
@@ -75,8 +82,8 @@ class JsonFileEventJournal implements EventJournal {
     }
 
     final record =
-        (jsonDecode(file.readAsStringSync()) as Map).cast<String, dynamic>();
-    final dataMap = (record['data'] as Map).cast<String, dynamic>();
+        (jsonDecode(file.readAsStringSync()) as Map).cast<String, Object?>();
+    final dataMap = (record['data'] as Map).cast<String, Object?>();
     return StateSnapshot<S>(
       persistenceId: record['persistenceId'] as String,
       sequenceNr: record['sequenceNr'] as int,
@@ -103,9 +110,9 @@ class JsonFileEventJournal implements EventJournal {
         continue;
       }
 
-      final Map<String, dynamic> record;
+      final Map<String, Object?> record;
       try {
-        record = (jsonDecode(line) as Map).cast<String, dynamic>();
+        record = (jsonDecode(line) as Map).cast<String, Object?>();
       } catch (e) {
         throw FormatException(
           'Corrupt JSONL record in ${file.path} at line ${i + 1}: $e',
@@ -117,7 +124,7 @@ class JsonFileEventJournal implements EventJournal {
         continue;
       }
 
-      final dataMap = (record['data'] as Map).cast<String, dynamic>();
+      final dataMap = (record['data'] as Map).cast<String, Object?>();
       final decodedEvent = registry.decode(dataMap) as E;
       final timestamp =
           Duration(microseconds: record['timestampMicros'] as int);
@@ -152,7 +159,7 @@ class JsonFileEventJournal implements EventJournal {
   void saveSnapshot<S>(StateSnapshot<S> snapshot) {
     final targetFile = _snapshotFile(snapshot.persistenceId);
     final tempFile = File('${targetFile.path}.tmp');
-    final record = <String, dynamic>{
+    final record = <String, Object?>{
       'persistenceId': snapshot.persistenceId,
       'sequenceNr': snapshot.sequenceNr,
       'timestampMicros': snapshot.timestamp.inMicroseconds,

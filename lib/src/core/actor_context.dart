@@ -50,7 +50,7 @@ final class ActorContext<Msg> {
     MessageEnvelope<TargetMsg, Res> request, {
     required void Function(Res response) onDone,
     required void Function(Object error, StackTrace stackTrace) onError,
-    Duration? timeout,
+    required Duration timeout,
   }) {
     system.ask<TargetMsg, Res>(
       target,
@@ -184,6 +184,7 @@ final class ActorContext<Msg> {
     if (currentChildren.isEmpty) {
       return;
     }
+
     final snapshot = currentChildren.toList(growable: false);
     for (var i = 0; i < snapshot.length; i++) {
       system.stop(snapshot[i]);

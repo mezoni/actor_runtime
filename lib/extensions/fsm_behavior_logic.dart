@@ -7,24 +7,23 @@ import 'abort_controller.dart';
 import 'invoke.dart';
 import 'observable.dart';
 
-/// A declarative base class for authoring finite state machine (FSM) actor
-/// logic.
+/// Base class for implementing finite state machine (FSM) actor logic driven by
+/// incoming messages of type [Msg], managing contextual [Data] across discrete
+/// [State] values.
 ///
-/// In the Actor Model, a [Behavior] is a function that defines how an actor
-/// reacts to an incoming message and specifies the behavior for the next
-/// message. [FsmBehaviorLogic] bridges this pure message-driven model with
-/// structured state machine primitives—explicit [state] transitions via
-/// [Observable], [data] access, state lifecycle hooks (`entry`, `action`,
-/// `exit`), and state-scoped [invoke] tasks—without requiring manual `Behavior`
-/// plumbing on every transition.
+/// Processes all incoming messages in a single [process] handler with built-in
+/// state tracking and lifecycle hooks:
+/// - **Unified message handling & state switching:** Handle all [Msg] events in
+///   [process] and change [State] via [switchState] with optional `entry`,
+///   `action`, and `exit` hooks.
+/// - **External state observation:** Provides [state] as an [Observable] so
+///   external consumers can subscribe to state changes.
+/// - **State-scoped async tasks:** Run asynchronous computations via [invoke]
+///   that remain active only while the current state is active and are
+///   automatically aborted when the state changes or the actor stops.
 ///
-/// Subclasses implement [process] (typically using an exhaustive `switch` over
-/// a `sealed` [Msg] hierarchy) and trigger state changes via [switchState].
-/// Callers then materialize an instance into a runtime [Behavior] via
-/// [toBehavior] when spawning the actor.
-///
-/// State transitions are driven strictly by incoming messages; [initialState]
-/// serves solely as the starting marker before the first message arrives.
+/// As a best practice, trigger state changes via [switchState] directly inside
+/// [process] in response to incoming messages.
 abstract class FsmBehaviorLogic<Msg, Data, State> {
   /// The actor execution context providing access to [self], child spawning,
   /// timers, and runtime services.
@@ -55,7 +54,7 @@ abstract class FsmBehaviorLogic<Msg, Data, State> {
     required this.initialState,
   }) : _state = MutableObservable<State>(initialState);
 
-  /// The state-associated data object exposed by the subclass.
+  /// The contextual [Data] instance managed by the subclass.
   Data get data;
 
   /// The [ActorRef] of the actor executing this behavior logic.
@@ -71,19 +70,36 @@ abstract class FsmBehaviorLogic<Msg, Data, State> {
     return _state;
   }
 
-  /// Starts [invocation] and binds it to the lifetime of the current state.
+  /// Starts an asynchronous [invocation] bound to the lifetime of the current
+  /// state.
   ///
   /// May only be called inside the `action` callback of [switchState].
-  /// All registered invocations receive an abort signal via [AbortSignal] when
-  /// leaving the state or when the actor terminates.
+  /// Passes an [AbortSignal] to [invocation] that automatically aborts if the
+  /// machine leaves the current state or the actor terminates while the
+  /// computation is still in flight.
   ///
-  /// If the state is still active when [invocation] completes, invokes [onDone]
-  /// with the resolved value or [onError] if an error occurred. If [onError] is
-  /// omitted, any error is silently ignored.
+  /// If the state is still active when [invocation] settles:
+  /// - Calls [onDone] with the resolved value of type [T] on success.
+  /// - Calls [onTimeout] (or [onError] with a `TimeoutException` if [onTimeout]
+  ///   is omitted) if [timeout] elapses before completion.
+  /// - Calls [onError] with the error and stack trace on failure; if [onError]
+  ///   is omitted, the error is ignored.
   ///
-  /// **Callback contract:** [onDone] and [onError] execute asynchronously
-  /// outside `process(message)`. Do not call [switchState] directly inside
-  /// them—dispatch a message via [sendToSelf] instead.
+  /// **Callback contract:** [onDone], [onError], and [onTimeout] execute
+  /// asynchronously outside [process]. Do not call [switchState] directly
+  /// inside them—dispatch a message via [sendToSelf] instead so state changes
+  /// stay serialized through the actor mailbox.
+  ///
+  /// - [invocation]: Asynchronous task receiving a state-scoped [AbortSignal].
+  /// - [name]: Optional diagnostic label identifying this invocation.
+  /// - [timeout]: Optional maximum duration before aborting the task and
+  ///   triggering timeout handling.
+  /// - [onDone]: Optional callback invoked with the resolved [T] result while
+  ///   the owning state is still active.
+  /// - [onError]: Optional callback invoked if [invocation] fails while the
+  ///   owning state is still active.
+  /// - [onTimeout]: Optional callback invoked if [timeout] expires while the
+  ///   owning state is still active.
   void invoke<T>(
     Future<T> Function(AbortSignal signal) invocation, {
     String? name,
@@ -118,17 +134,36 @@ abstract class FsmBehaviorLogic<Msg, Data, State> {
   @protected
   void onStop() {}
 
-  /// Processes an incoming [message] and returns the resulting [Behavior]
-  /// directive.
+  /// The core message handler and central execution loop of the state machine.
   ///
-  /// Must return [Behavior.same()], [Behavior.ignored()],
-  /// [Behavior.unhandled()], or [Behavior.stopped()].
+  /// Every incoming [message] is dispatched here. Subclasses implement this
+  /// method to define the machine's behavior—matching on [message] and the
+  /// current `state.value`, updating [data], and triggering state changes via
+  /// [switchState].
+  ///
+  /// Returns a [Behavior] directive governing how the actor handles [message]
+  /// and proceeds:
+  /// - `Behavior.same()`: Keep the current behavior active.
+  /// - `Behavior.unhandled()`: Signal that [message] is not applicable in the
+  ///   current state.
+  /// - `Behavior.ignored()`: Acknowledge and ignore [message] without warning.
+  /// - `Behavior.stopped()`: Stop the actor, aborting active invocations and
+  ///   running the current state's `exit` hook.
   Behavior<Msg> process(Msg message);
 
-  /// Asynchronously sends [message] to [self] after [delay] (defaults to
-  /// [Duration.zero]).
+  /// Convenience helper for sending [message] to [self] after [delay]
+  /// (defaults to [Duration.zero]).
   ///
-  /// Does nothing if the behavior has already stopped.
+  /// Commonly used inside asynchronous [invoke] callbacks (`onDone`, `onError`,
+  /// `onTimeout`) to feed results back into [process] through the actor's
+  /// mailbox rather than mutating state or calling [switchState] directly from
+  /// an async callback.
+  ///
+  /// Does nothing if the machine has already stopped.
+  ///
+  /// - [message]: The message of type [Msg] to enqueue into [self]'s mailbox.
+  /// - [delay]: Optional delay before delivering [message] (defaults to
+  ///   [Duration.zero]).
   void sendToSelf(
     Msg message, {
     Duration delay = Duration.zero,
@@ -140,18 +175,26 @@ abstract class FsmBehaviorLogic<Msg, Data, State> {
     context.send(self, message, delay: delay);
   }
 
-  /// Transitions the machine to [state] and executes the state lifecycle in
-  /// order:
-  /// 1. Aborts all active invocations started in the previous state.
-  /// 2. Invokes the previous state's `exit` callback, if any.
-  /// 3. Updates [state], registers [exit], and synchronously notifies
-  ///    listeners.
-  /// 4. Invokes [entry], if provided.
-  /// 5. Invokes [action], if provided (the only scope where [invoke] is
+  /// Transitions the machine to [state] and executes the state lifecycle hooks
+  /// in deterministic order:
+  /// 1. Aborts all active [invoke] tasks started in the previous state.
+  /// 2. Runs the previous state's `exit` callback, if one was registered.
+  /// 3. Updates the reactive `state` observable to [state], stores the new
+  ///    [exit] hook, and synchronously notifies external `state` listeners.
+  /// 4. Runs [entry], if provided.
+  /// 5. Runs [action], if provided (the only scope where calling [invoke] is
   ///    permitted).
   ///
-  /// Throws a [StateError] if called outside [process], recursively during an
-  /// active transition, or after the behavior has stopped.
+  /// Throws a [StateError] if called outside [process], recursively while a
+  /// state transition is already in progress, or after the machine has stopped.
+  ///
+  /// - [state]: The target [State] to enter.
+  /// - [entry]: Optional setup callback executed immediately after entering
+  ///   [state] (typically used to initialize or reset [data] fields).
+  /// - [action]: Optional callback executed after [entry] to launch
+  ///   state-scoped side effects or asynchronous [invoke] tasks.
+  /// - [exit]: Optional cleanup callback registered for [state] and invoked
+  ///   when the machine later leaves [state] or stops.
   void switchState(
     State state, {
     void Function()? entry,
@@ -198,8 +241,13 @@ abstract class FsmBehaviorLogic<Msg, Data, State> {
     }
   }
 
-  /// Builds a runtime [Behavior] backed by [process] and wired to clean up
-  /// state resources on termination.
+  /// Builds a runtime [Behavior] bound to [context] from this state machine
+  /// logic.
+  ///
+  /// Connects incoming actor messages to [process] and registers a termination
+  /// hook on [context] so active [invoke] tasks are aborted, the current
+  /// state's `exit` hook runs, [onStop] is invoked, and the reactive [state]
+  /// observable is disposed when the actor stops.
   ///
   /// Throws a [StateError] if called more than once on the same instance.
   Behavior<Msg> toBehavior() {

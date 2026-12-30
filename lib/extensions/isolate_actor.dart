@@ -10,21 +10,36 @@ void _isolateWorkerEntry<Msg extends IMessageEnvelope>(_WorkerInit<Msg> init) {
 
 /// Exception thrown or delivered as a crash reason when a background worker
 /// [Isolate] encounters an unhandled error or exits unexpectedly.
+///
+/// Because arbitrary error objects thrown inside a worker isolate may not be
+/// transferable across isolate boundaries, failures are captured and marshaled
+/// back to the host isolate as a serializable [RemoteError] carrying [message]
+/// and [stackTrace].
 final class RemoteError implements Exception {
   /// Human-readable description of the unhandled exception or unexpected exit
   /// captured in the worker isolate.
   final String message;
 
-  /// Stack trace recorded inside the worker isolate when the failure occurred.
+  /// Stack trace recorded inside the worker isolate when the failure occurred,
+  /// or [StackTrace.empty] if none was captured.
   final StackTrace stackTrace;
 
+  /// Creates a [RemoteError] from a captured error [message] and an optional
+  /// serialized [stackTraceString].
+  ///
+  /// - [message]: Description of the failure captured in the worker isolate.
+  /// - [stackTraceString]: Raw stack trace text from the worker isolate; parsed
+  ///   via `StackTrace.fromString` when non-empty, or defaulted to
+  ///   [StackTrace.empty].
   RemoteError(this.message, [String stackTraceString = ''])
       : stackTrace = stackTraceString.isEmpty
             ? StackTrace.empty
             : StackTrace.fromString(stackTraceString);
 
   @override
-  String toString() => 'RemoteError: $message';
+  String toString() {
+    return 'RemoteError: $message';
+  }
 }
 
 final class _IsolateCompleted {
@@ -85,7 +100,7 @@ final class _IsolateProxySession<Msg extends IMessageEnvelope> {
 
   void _failProxy(Object error, StackTrace stackTrace) {
     _terminateLocal();
-    if (system.activeActors.contains(_rawProxyRef)) {
+    if (system.isAlive(_rawProxyRef)) {
       system.send(_rawProxyRef, _ProxyCrashSignal(error, stackTrace));
     }
   }
@@ -117,6 +132,7 @@ final class _IsolateProxySession<Msg extends IMessageEnvelope> {
       'Isolate "$name" exited unexpectedly without completing',
       '',
     );
+
     _failProxy(error, StackTrace.empty);
   }
 
@@ -125,6 +141,7 @@ final class _IsolateProxySession<Msg extends IMessageEnvelope> {
       spawned.kill(priority: Isolate.immediate);
       return;
     }
+
     _isolate = spawned;
   }
 
@@ -154,6 +171,7 @@ final class _IsolateProxySession<Msg extends IMessageEnvelope> {
           MessageEnvelopeUtils.setHostCorrelationId(payload, null);
           MessageEnvelopeUtils.setCorrelationId(payload, hostCorrelationId);
         }
+
         if (system.activeActors.contains(target)) {
           system.send(target, payload);
         }
@@ -170,6 +188,7 @@ final class _IsolateProxySession<Msg extends IMessageEnvelope> {
           errorText?.toString() ?? 'Isolate "$name" crashed',
           stackText?.toString() ?? '',
         );
+
         _failProxy(error, error.stackTrace);
     }
   }
@@ -222,13 +241,10 @@ final class _IsolateProxySession<Msg extends IMessageEnvelope> {
 
     _stopped = true;
     _pending.clear();
-
     _workerPort?.send(const _ShutdownIsolate());
     _workerPort = null;
-
     _isolate?.kill(priority: Isolate.immediate);
     _isolate = null;
-
     _mainPort.close();
   }
 }
@@ -357,32 +373,60 @@ final class _WorkerRuntime<Msg extends IMessageEnvelope> {
   void _spawnLifecycleWatcher() {
     final watcher = _system.spawn<ActorTerminated<Msg>>(
       'LifecycleWatcher',
-      (_) => Behavior<ActorTerminated<Msg>>(_onWorkerTerminated),
+      (_) {
+        return Behavior<ActorTerminated<Msg>>(_onWorkerTerminated);
+      },
     );
 
     _system.watch(
       watcher: watcher,
       target: _workerActor,
-      onTerminated: (signal) => signal,
+      onTerminated: (signal) {
+        return signal;
+      },
     );
   }
 
   ActorRef<Object?> _spawnReplyBridge(AnyActorRef hostReplyTo) {
     return _system.spawn<Object?>(
       'ReplyBridge',
-      (_) => Behavior<Object?>((reply) {
-        init.mainPort.send(_IsolateSend(hostReplyTo, reply));
-        return Behavior.stopped();
-      }),
+      (_) {
+        return Behavior<Object?>((reply) {
+          init.mainPort.send(_IsolateSend(hostReplyTo, reply));
+          return Behavior.stopped();
+        });
+      },
     );
   }
 }
 
-/// Convenience extension on [ActorSystem] for spawning actors backed by
-/// dedicated physical background [Isolate]s.
+/// Convenience extension on [ActorSystem] for spawning actors inside a
+/// dedicated background [Isolate].
 extension IsolateActorExtension on ActorSystem {
-  /// Spawns a root-level proxy actor named [name] on this [ActorSystem] that
-  /// executes [factory] inside a dedicated physical worker [Isolate].
+  /// Spawns an actor created by [factory] inside a dedicated background
+  /// [Isolate] and returns a proxy [ActorRef] bound to it.
+  ///
+  /// Under the hood, an isolated [ActorSystem] is bootstrapped inside the
+  /// worker [Isolate] to host the actor. The spawned actor operates with full
+  /// actor capabilities—maintaining state across messages and spawning its own
+  /// child actors within that isolate—without blocking the host event loop.
+  ///
+  /// - **Bidirectional bridge:** Messages and replies (`send`, `ask`,
+  ///   `askAsync`) are routed transparently in both directions across the
+  ///   isolate boundary via a lightweight proxy.
+  /// - **Unified lifecycle:** Stopping the returned [ActorRef] via `stop` (or
+  ///   terminating the host [ActorSystem]) shuts down the remote actor and
+  ///   tears down the background [Isolate]; if the remote actor or isolate
+  ///   crashes, the proxy fails with a [RemoteError].
+  ///
+  /// - [name]: A unique name identifying the actor in both the host proxy and
+  ///   the isolated [ActorSystem].
+  /// - [factory]: A top-level or static [BehaviorFactory] that initializes the
+  ///   actor inside the background [Isolate] (must be sendable across
+  ///   isolates).
+  ///
+  /// Returns an [ActorRef] for communicating with and managing the
+  /// isolate-hosted actor.
   ActorRef<Msg> spawnInIsolate<Msg extends IMessageEnvelope>(
     String name,
     BehaviorFactory<Msg> factory,

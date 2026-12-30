@@ -90,7 +90,7 @@ Future<void> _runWorkerFacadeExample(ActorSystem system) async {
   });
 
   final done = Completer<void>();
-  final worker = system.spawnIsolateWorker<int, int>(
+  final worker = system.spawnIsolateWorker(
     'MathIsolateWorker',
     3000000,
     timeout: const Duration(seconds: 5),
