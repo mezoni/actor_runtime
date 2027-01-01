@@ -21,7 +21,7 @@ import 'abort_controller.dart';
 /// - [onDone]: Optional callback invoked on the actor thread when an active,
 ///   non-superseded [task] completes with [Res] for [Arg].
 /// - [onError]: Optional callback invoked when an active [task] throws an
-///   unhandled [error] with [stackTrace] for [Arg].
+///   unhandled `error` with `stackTrace] for [Arg].
 /// - [onDropped]: Optional callback invoked whenever a triggered [Arg] is
 ///   rejected by [strategy] (such as concurrent triggers under `drop` or
 ///   buffer overflow under `enqueue`).
@@ -479,7 +479,7 @@ extension TaskCoordinatorContextExtension<Msg> on ActorContext<Msg> {
   /// - [onDone]: Optional callback invoked on the coordinator's actor thread
   ///   when an active, non-superseded [task] completes with [Res] for [Arg].
   /// - [onError]: Optional callback invoked when an active [task] throws an
-  ///   unhandled [error] with [stackTrace] for [Arg].
+  ///   unhandled `error` with `stackTrace` for [Arg].
   /// - [onDropped]: Optional callback invoked whenever a triggered [Arg] is
   ///   rejected by [strategy] (such as concurrent triggers under `drop` or
   ///   buffer overflow under `enqueue`).
@@ -536,7 +536,7 @@ extension TaskCoordinatorSystemExtension on ActorSystem {
   /// - [onDone]: Optional callback invoked on the coordinator's actor thread
   ///   when an active, non-superseded [task] completes with [Res] for [Arg].
   /// - [onError]: Optional callback invoked when an active [task] throws an
-  ///   unhandled [error] with [stackTrace] for [Arg].
+  ///   unhandled `error` with `stackTrace` for [Arg].
   /// - [onDropped]: Optional callback invoked whenever a triggered [Arg] is
   ///   rejected by [strategy] (such as concurrent triggers under `drop` or
   ///   buffer overflow under `enqueue`).
