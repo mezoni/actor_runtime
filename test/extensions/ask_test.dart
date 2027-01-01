@@ -20,7 +20,8 @@ void main() {
       final worker = kit.system.spawn<_TestReq>(
         'Worker',
         (ctx) => Behavior((msg) {
-          msg.reply(ctx, 'ok:${msg.cmd}');
+          final env = ctx.envelope;
+          env.reply(msg, 'ok:${msg.cmd}');
           return Behavior.same();
         }),
       );
@@ -92,45 +93,43 @@ void main() {
       expect(kit.system.activeActorCount, 0);
     });
 
-    test('4. system.ask: rejects reusing an already bound MessageEnvelope', () {
+    test('4. system.ask: rejects replying twice on the same Envelope', () {
+      Object? secondReplyError;
       final worker = kit.system.spawn<_TestReq>(
         'Worker',
         (ctx) => Behavior((msg) {
-          msg.reply(ctx, 'ok');
+          final env = ctx.envelope;
+          env.reply(msg, 'ok');
+          try {
+            env.reply(msg, 'duplicate');
+          } catch (e) {
+            secondReplyError = e;
+          }
           return Behavior.same();
         }),
       );
 
-      final reusedReq = _TestReq('once');
+      final replies = <String>[];
       kit.system.ask<_TestReq, String>(
         worker,
-        reusedReq,
+        _TestReq('once'),
         timeout: const Duration(seconds: 5),
-        onDone: (_) {},
+        onDone: replies.add,
         onError: (_, __) {},
       );
       kit.flush();
 
-      expect(
-        () => kit.system.ask<_TestReq, String>(
-          worker,
-          reusedReq,
-          timeout: const Duration(seconds: 5),
-          onDone: (_) {},
-          onError: (_, __) {},
-        ),
-        throwsStateError,
-      );
-      kit.flush();
-
+      expect(replies, ['ok']);
+      expect(secondReplyError, isA<StateError>());
       expect(kit.system.activeActorCount, 1);
     });
 
     test('5. system.ask: fails with StateError on unexpected reply type', () {
-      final rogue = kit.system.spawn<AnyMessageEnvelope>(
+      final rogue = kit.system.spawn<Ask<Object, Object?>>(
         'Rogue',
         (ctx) => Behavior((msg) {
-          msg.reply(ctx, 42);
+          final env = ctx.envelope;
+          env.reply(msg, 42);
           return Behavior.same();
         }),
       );
@@ -138,7 +137,7 @@ void main() {
       Object? capturedError;
       var doneCount = 0;
 
-      kit.system.ask<AnyMessageEnvelope, String>(
+      kit.system.ask<Ask<Object, Object?>, String>(
         rogue,
         _TestReq('wrong_type'),
         timeout: const Duration(seconds: 5),
@@ -164,8 +163,9 @@ void main() {
       final worker = kit.system.spawn<_TestReq>(
         'Worker',
         (ctx) => Behavior((msg) {
+          final env = ctx.envelope;
           if (msg.cmd == 'ok') {
-            msg.reply(ctx, 'future_ok');
+            env.reply(msg, 'future_ok');
           }
           return Behavior.same();
         }),
@@ -193,7 +193,8 @@ void main() {
         'Worker',
         (ctx) => Behavior((msg) {
           if (msg.cmd == 'fast') {
-            msg.reply(ctx, 'child_ok');
+            final env = ctx.envelope;
+            env.reply(msg, 'child_ok');
           }
           return Behavior.same();
         }),
@@ -241,7 +242,8 @@ void main() {
       final worker = kit.system.spawn<_TestReq>(
         'Worker',
         (ctx) => Behavior((msg) {
-          msg.reply(ctx, 'reply:${msg.cmd}');
+          final env = ctx.envelope;
+          env.reply(msg, 'reply:${msg.cmd}');
           return Behavior.same();
         }),
       );
@@ -273,11 +275,11 @@ void main() {
     });
 
     test('9. ActorContext.ask: fails fast if target is already stopped', () {
-      final worker = kit.system.spawn<_TestReq>(
+      final worker = kit.system.spawn<Object?>(
         'StoppedWorker',
         (ctx) => Behavior((_) => Behavior.stopped()),
       );
-      kit.system.send(worker, _TestReq('die'));
+      kit.system.send(worker, 'die');
       kit.flush();
       expect(kit.system.activeActorCount, 0);
 
@@ -288,7 +290,7 @@ void main() {
         'Parent',
         (ctx) => Behavior((msg) {
           if (msg == 'ask') {
-            ctx.ask<_TestReq, String>(
+            ctx.ask<Object?, String>(
               worker,
               _TestReq('ping'),
               timeout: const Duration(seconds: 5),
@@ -309,18 +311,18 @@ void main() {
     });
 
     test(
-        '10. ActorContext.ask: rejects reusing an already bound MessageEnvelope',
+        '10. ActorContext.ask: allows reusing the same immutable Ask message across multiple calls',
         () {
       final worker = kit.system.spawn<_TestReq>(
         'Worker',
         (ctx) => Behavior((msg) {
-          msg.reply(ctx, 'ok');
+          ctx.envelope.reply(msg, 'ok:${msg.cmd}');
           return Behavior.same();
         }),
       );
 
-      final reused = _TestReq('once');
-      Object? caught;
+      final reused = _TestReq('shared');
+      final replies = <String>[];
 
       final parent = kit.system.spawn<String>(
         'Parent',
@@ -330,20 +332,16 @@ void main() {
               worker,
               reused,
               timeout: const Duration(seconds: 5),
-              onDone: (_) {},
+              onDone: replies.add,
               onError: (_, __) {},
             );
-            try {
-              ctx.ask<_TestReq, String>(
-                worker,
-                reused,
-                timeout: const Duration(seconds: 5),
-                onDone: (_) {},
-                onError: (_, __) {},
-              );
-            } catch (e) {
-              caught = e;
-            }
+            ctx.ask<_TestReq, String>(
+              worker,
+              reused,
+              timeout: const Duration(seconds: 5),
+              onDone: replies.add,
+              onError: (_, __) {},
+            );
           }
           return Behavior.same();
         }),
@@ -352,24 +350,24 @@ void main() {
       kit.system.send(parent, 'run');
       kit.flush();
 
-      expect(caught, isA<StateError>());
+      expect(replies, ['ok:shared', 'ok:shared']);
       expect(kit.system.activeActorCount, 2);
     });
 
     test(
         '11. ActorContext.ask: correlates out-of-order concurrent replies without temp actors',
         () {
-      final saved = <_TestReq>[];
-      final worker = kit.system.spawn<_TestReq>(
+      final saved = <(Envelope, _TestReq)>[];
+      final worker = kit.system.spawn<Object?>(
         'DelayedWorker',
         (ctx) => Behavior((msg) {
-          if (msg.cmd == 'flush_reverse') {
-            for (final req in saved.reversed) {
-              req.reply(ctx, 'reply:${req.cmd}');
+          if (msg == 'flush_reverse') {
+            for (final (env, req) in saved.reversed) {
+              env.reply(req, 'reply:${req.cmd}');
             }
             saved.clear();
-          } else {
-            saved.add(msg);
+          } else if (msg is _TestReq) {
+            saved.add((ctx.envelope, msg));
           }
           return Behavior.same();
         }),
@@ -382,7 +380,7 @@ void main() {
         (ctx) => Behavior((msg) {
           if (msg == 'start') {
             for (final name in ['a', 'b', 'c']) {
-              ctx.ask<_TestReq, String>(
+              ctx.ask<Object?, String>(
                 worker,
                 _TestReq(name),
                 timeout: const Duration(seconds: 5),
@@ -393,7 +391,7 @@ void main() {
               );
             }
             expect(kit.system.activeActorCount, 2);
-            ctx.send(worker, _TestReq('flush_reverse'));
+            ctx.send(worker, 'flush_reverse');
           }
           return Behavior.same();
         }),
@@ -410,7 +408,8 @@ void main() {
       final worker = kit.system.spawn<_TestReq>(
         'Worker',
         (ctx) => Behavior((msg) {
-          msg.reply(ctx, '${msg.cmd}_done');
+          final env = ctx.envelope;
+          env.reply(msg, '${msg.cmd}_done');
           return Behavior.same();
         }),
       );
@@ -457,10 +456,12 @@ void main() {
         '13. ActorContext.ask: fails with TimeoutException and swallows late reply without leaking into Behavior',
         () {
       _TestReq? capturedReq;
+      Envelope? capturedEnvelope;
       final worker = kit.system.spawn<_TestReq>(
         'SlowWorker',
         (ctx) => Behavior((msg) {
           capturedReq = msg;
+          capturedEnvelope = ctx.envelope;
           return Behavior.same();
         }),
       );
@@ -490,6 +491,7 @@ void main() {
       kit.system.send(parent, 'start');
       kit.flush();
       expect(capturedReq, isNotNull);
+      expect(capturedEnvelope, isNotNull);
 
       // Timeout fires
       kit.advanceTime(const Duration(milliseconds: 200));
@@ -498,11 +500,7 @@ void main() {
 
       // Late reply arrives in the mailbox after timeout:
       // tryHandleResponse must swallow it without leaking into Behavior
-      MessageEnvelopeUtils.setResponse(
-        capturedReq!,
-        const AskSuccess('too_late'),
-      );
-      kit.system.send(parent, capturedReq);
+      capturedEnvelope!.reply(capturedReq!, 'too_late');
       kit.flush();
 
       expect(doneCount, 0);
@@ -556,9 +554,11 @@ void main() {
       final rogue = kit.system.spawn<_TestReq>(
         'RogueWorker',
         (ctx) => Behavior((msg) {
-          final replyTo = MessageEnvelopeUtils.getReplyTo(msg);
-          MessageEnvelopeUtils.setResponse(msg, const AskSuccess(42));
-          ctx.system.send(replyTo, msg);
+          final envelope = ctx.envelope;
+          final replyTo = EnvelopeAccessor.getSender(envelope)!;
+          EnvelopeAccessor.completeSuccess(envelope, 42);
+          EnvelopeAccessor.setContext(envelope, null);
+          ctx.system.sendEnvelope(replyTo, envelope);
           return Behavior.same();
         }),
       );
@@ -602,24 +602,26 @@ void main() {
     // =========================================================================
 
     test(
-        '16. BEFORE: replyError throws StateError when envelope is unbound or sent without reply',
+        '16. BEFORE: replyError throws StateError when envelope is unbound or has no sender',
         () {
-      final unbound = _TestReq('unbound');
-      final noReply = _TestReq('no_reply');
+      final unboundReq = _TestReq('unbound');
+      final unboundEnv = Envelope(payload: unboundReq);
+      final noReplyReq = _TestReq('no_reply');
       Object? unboundError;
       Object? noReplyError;
 
       final worker = kit.system.spawn<_TestReq>(
         'Worker',
         (ctx) => Behavior((msg) {
+          final env = ctx.envelope;
           try {
-            msg.replyError(ctx, StateError('boom'));
+            env.replyError(msg, StateError('boom'));
           } catch (e) {
             noReplyError = e;
           }
 
           try {
-            unbound.replyError(ctx, StateError('boom'));
+            unboundEnv.replyError(unboundReq, StateError('boom'));
           } catch (e) {
             unboundError = e;
           }
@@ -628,7 +630,14 @@ void main() {
         }),
       );
 
-      kit.system.send(worker, noReply);
+      // Sending an Ask message via send() is rejected immediately
+      expect(
+        () => kit.system.send(worker, _TestReq('forbidden')),
+        throwsArgumentError,
+      );
+
+      // Deliver an envelope without a sender directly to verify replyError guard
+      kit.system.sendEnvelope(worker, Envelope(payload: noReplyReq));
       kit.flush();
 
       expect(noReplyError, isA<StateError>());
@@ -644,10 +653,11 @@ void main() {
       final worker = kit.system.spawn<_TestReq>(
         'FailingWorker',
         (ctx) => Behavior((msg) {
+          final env = ctx.envelope;
           if (msg.cmd == 'explicit_trace') {
-            msg.replyError(ctx, domainError, explicitTrace);
+            env.replyError(msg, domainError, explicitTrace);
           } else {
-            msg.replyError(ctx, domainError);
+            env.replyError(msg, domainError);
           }
           return Behavior.same();
         }),
@@ -694,7 +704,8 @@ void main() {
       final worker = kit.system.spawn<_TestReq>(
         'AccountWorker',
         (ctx) => Behavior((msg) {
-          msg.replyError(ctx, domainError);
+          final env = ctx.envelope;
+          env.replyError(msg, domainError);
           return Behavior.same();
         }),
       );
@@ -739,9 +750,10 @@ void main() {
       final worker = kit.system.spawn<_TestReq>(
         'DoubleReplyWorker',
         (ctx) => Behavior((msg) {
-          msg.replyError(ctx, StateError('first failure'));
+          final env = ctx.envelope;
+          env.replyError(msg, StateError('first failure'));
           try {
-            msg.reply(ctx, 'second response');
+            env.reply(msg, 'second response');
           } catch (e) {
             duplicateError = e;
           }
@@ -770,12 +782,12 @@ void main() {
         '20. AFTER: late replyError after timeout is swallowed without overwriting TimeoutException or leaking into Behavior',
         () {
       _TestReq? capturedReq;
-      ActorContext<_TestReq>? workerCtx;
+      Envelope? capturedEnvelope;
 
       final worker = kit.system.spawn<_TestReq>(
         'SlowErrorWorker',
         (ctx) => Behavior((msg) {
-          workerCtx = ctx;
+          capturedEnvelope = ctx.envelope;
           capturedReq = msg;
           return Behavior.same();
         }),
@@ -806,6 +818,7 @@ void main() {
       kit.system.send(parent, 'start');
       kit.flush();
       expect(capturedReq, isNotNull);
+      expect(capturedEnvelope, isNotNull);
 
       // Timeout fires first
       kit.advanceTime(const Duration(milliseconds: 200));
@@ -813,7 +826,7 @@ void main() {
       expect(errors.single, isA<TimeoutException>());
 
       // Worker sends replyError after timeout has already expired
-      capturedReq!.replyError(workerCtx!, StateError('late failure'));
+      capturedEnvelope!.replyError(capturedReq!, StateError('late failure'));
       kit.flush();
 
       expect(doneCount, 0);
@@ -824,7 +837,7 @@ void main() {
   });
 }
 
-final class _TestReq with MessageEnvelope<_TestReq, String> {
+final class _TestReq implements Ask<_TestReq, String> {
   final String cmd;
 
   _TestReq(this.cmd);

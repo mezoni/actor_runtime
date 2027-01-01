@@ -90,7 +90,9 @@ void main() {
 
         final echoActor = serverKit.system.spawn<_EchoReq>('RemoteEcho', (ctx) {
           return Behavior((msg) {
-            msg.reply(ctx, 'remote:${msg.text}');
+            final env = ctx.envelope;
+            env.reply(msg, 'remote:${msg.text}');
+
             return Behavior.same();
           });
         });
@@ -184,13 +186,18 @@ void main() {
         );
         watcher.watch(unreachableRef);
 
-        clientKit.system.send(
-          unreachableRef,
-          _EchoReq('ping'),
+        final expectation = expectLater(
+          clientKit.system.askAsync<_EchoReq, String>(
+            unreachableRef,
+            _EchoReq('ping'),
+            timeout: Duration(seconds: 5),
+          ),
+          throwsStateError,
         );
 
         await pumpEventQueue();
         await pumpNetwork();
+        await expectation;
 
         watcher.expectTerminated(unreachableRef);
         expect(clientKit.system.activeActors.contains(unreachableRef), isFalse);
@@ -378,7 +385,8 @@ void main() {
         final echoActor = slowServerSystem.spawn<_EchoReq>(
           'SlowEcho',
           (ctx) => Behavior((msg) {
-            msg.reply(ctx, 'delayed:${msg.text}');
+            final env = ctx.envelope;
+            env.reply(msg, 'delayed:${msg.text}');
             return Behavior.same();
           }),
         );
@@ -452,11 +460,12 @@ void main() {
         final validatorActor =
             serverKit.system.spawn<_EchoReq>('ValidatorService', (ctx) {
           return Behavior((msg) {
+            final env = ctx.envelope;
             if (msg.text.trim().isEmpty) {
-              msg.replyError(ctx, ArgumentError('Text must not be empty'));
+              env.replyError(msg, ArgumentError('Text must not be empty'));
               return Behavior.same();
             }
-            msg.reply(ctx, 'ok:${msg.text}');
+            env.reply(msg, 'ok:${msg.text}');
             return Behavior.same();
           });
         });
@@ -514,14 +523,15 @@ void main() {
         final serviceActor =
             serverKit.system.spawn<_MixedMsg>('MixedService', (ctx) {
           return Behavior((msg) {
+            final env = ctx.envelope;
             switch (msg) {
               case _VoidPing():
-                msg.reply(ctx, null);
+                env.reply(msg, null);
               case _MixedEchoReq(:final text):
                 if (text == 'fail') {
-                  msg.replyError(ctx, StateError('Rejected over network'));
+                  env.replyError(msg, StateError('Rejected over network'));
                 } else {
-                  msg.reply(ctx, 'echo:$text');
+                  env.reply(msg, 'echo:$text');
                 }
             }
             return Behavior.same();
@@ -581,20 +591,19 @@ void main() {
   });
 }
 
-final class _EchoReq with MessageEnvelope<_EchoReq, String> {
+final class _EchoReq implements Ask<_EchoReq, String> {
   final String text;
 
   _EchoReq(this.text);
 }
 
-sealed class _MixedMsg implements IMessageEnvelope {}
+sealed class _MixedMsg {}
 
-final class _VoidPing extends _MixedMsg with MessageEnvelope<_MixedMsg, void> {
+final class _VoidPing extends _MixedMsg implements Ask<_MixedMsg, void> {
   _VoidPing();
 }
 
-final class _MixedEchoReq extends _MixedMsg
-    with MessageEnvelope<_MixedMsg, String> {
+final class _MixedEchoReq extends _MixedMsg implements Ask<_MixedMsg, String> {
   final String text;
 
   _MixedEchoReq(this.text);

@@ -5,6 +5,7 @@ import '_internal.dart';
 import '_time.dart';
 import 'actor_event.dart';
 import 'actor_ref.dart';
+import 'envelope.dart';
 import 'scheduler.dart';
 
 /// Internal service handling asynchronous message scheduling, delivery, and
@@ -36,21 +37,22 @@ final class EventDispatcherService {
     return _currentEvent;
   }
 
-  /// Synchronously delivers [message] to [target] within the current scheduler
+  /// Synchronously delivers [envelope] to [target] within the current scheduler
   /// turn, recording causal `<T, M, A, P>` metadata and resetting [target]'s
   /// idle watchdog.
   ///
   /// If [target] has already stopped, logs a dead-letter notice and drops the
-  /// message without throwing.
-  void deliverNow<Msg>(
-    ActorRef<Msg> target,
-    Msg message, {
+  /// letter without throwing.
+  void deliverNow(
+    AnyActorRef target,
+    Envelope envelope, {
     int? activatorEventId,
   }) {
+    final effectiveMessage = EnvelopeAccessor.getMessage(envelope);
     final cell = _lifecycleService.cellOf(target);
     if (cell == null) {
       _onLog?.call(
-        '[DeadLetter] ${message.runtimeType} for $target dropped (reason: actor stopped).',
+        '[DeadLetter] ${effectiveMessage.runtimeType} for $target dropped (reason: actor stopped).',
       );
 
       return;
@@ -60,7 +62,7 @@ final class EventDispatcherService {
     final event = ActorEvent(
       id: ++_eventCounter,
       target: target,
-      message: message,
+      message: effectiveMessage,
       activatorId: activatorEventId,
       precursorId: cell.lastEventId,
     );
@@ -83,7 +85,7 @@ final class EventDispatcherService {
     _currentEventSpawnCounter = 0;
     try {
       cell.processMessage(
-        message,
+        envelope,
         onTerminate: (reason) {
           _lifecycleService.terminate(target, reason);
         },
@@ -100,19 +102,20 @@ final class EventDispatcherService {
     return _currentEventSpawnCounter++;
   }
 
-  /// Schedules a single delayed [message] delivery bound to [target]'s cell
+  /// Schedules a single delayed [envelope] delivery bound to [target]'s cell
   /// lifecycle, capturing [activatorEventId] or the active [currentEvent] ID.
   ///
   /// If [target] has already terminated, logs a dead letter and returns an
   /// immediately cancelled [Timer].
-  Timer scheduleOnce<Msg>(
-    ActorRef<Msg> target,
-    Msg message,
+  Timer scheduleOnce(
+    AnyActorRef target,
+    Envelope envelope,
     Duration delay, {
     int? activatorEventId,
   }) {
     final cell = _lifecycleService.cellOf(target);
     if (cell == null) {
+      final message = EnvelopeAccessor.getMessage(envelope);
       _onLog?.call(
         '[DeadLetter] Scheduled ${message.runtimeType} for $target dropped (reason: actor stopped).',
       );
@@ -120,37 +123,37 @@ final class EventDispatcherService {
       return _scheduler.schedule(Duration.zero, voidCallback)..cancel();
     }
 
-    return cell.scheduleOnce<Msg>(
-      message,
+    return cell.scheduleOnce(
+      envelope,
       delay,
       activatorEventId: activatorEventId ?? _currentEvent?.id,
-      onDeliver: (msg, activatorId) {
+      onDeliver: (deliveredLetter, activatorId) {
         deliverNow(
           target,
-          msg,
+          deliveredLetter,
           activatorEventId: activatorId,
         );
       },
     );
   }
 
-  /// Enqueues [message] for asynchronous delivery to [target] via [scheduler]
+  /// Enqueues [envelope] for asynchronous delivery to [target] via [scheduler]
   /// after [delay] (defaults to [Duration.zero]), preserving [activatorEventId]
   /// or capturing the active [currentEvent] ID.
   ///
   /// If [delay] is greater than [Duration.zero], delegates to [scheduleOnce]
   /// so the timer is bound to [target]'s lifecycle and cancelled automatically
   /// upon termination.
-  void send<Msg>(
-    ActorRef<Msg> target,
-    Msg message, {
+  void send(
+    AnyActorRef target,
+    Envelope envelope, {
     Duration delay = Duration.zero,
     int? activatorEventId,
   }) {
     if (delay > Duration.zero) {
       scheduleOnce(
         target,
-        message,
+        envelope,
         delay,
         activatorEventId: activatorEventId,
       );
@@ -159,6 +162,7 @@ final class EventDispatcherService {
     }
 
     if (!_lifecycleService.isAlive(target)) {
+      final message = EnvelopeAccessor.getMessage(envelope);
       _onLog?.call(
         '[DeadLetter] ${message.runtimeType} for $target dropped (reason: actor stopped).',
       );
@@ -170,7 +174,7 @@ final class EventDispatcherService {
     _scheduler.schedule(Duration.zero, () {
       deliverNow(
         target,
-        message,
+        envelope,
         activatorEventId: effectiveActivator,
       );
     });

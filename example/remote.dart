@@ -6,9 +6,9 @@ import 'package:actor_runtime/extensions/json_codec_registry.dart';
 import 'package:actor_runtime/extensions/remote.dart';
 import 'package:actor_runtime/extensions/websocket_transport.dart';
 
-sealed class GreeterMsg implements IMessageEnvelope {}
+sealed class GreeterMsg {}
 
-final class Greet extends GreeterMsg with MessageEnvelope<GreeterMsg, String> {
+final class Greet extends GreeterMsg implements Ask<GreeterMsg, String> {
   final String name;
   final Duration delay;
 
@@ -18,8 +18,7 @@ final class Greet extends GreeterMsg with MessageEnvelope<GreeterMsg, String> {
   });
 }
 
-final class _SendDelayedReply extends GreeterMsg
-    with MessageEnvelope<GreeterMsg, void> {
+final class _SendDelayedReply extends GreeterMsg {
   final String text;
   final Greet request;
 
@@ -65,22 +64,23 @@ Future<void> _runScenario({
 
   final greeter = serverSystem.spawn<GreeterMsg>('Greeter', (ctx) {
     return Behavior((msg) {
+      final env = ctx.envelope;
       switch (msg) {
         case Greet(:final name, :final delay):
           final text = 'Hello, $name! (from $bound)';
           if (name.trim().isEmpty) {
-            msg.replyError(ctx, ArgumentError('Name must not be empty'));
+            env.replyError(msg, ArgumentError('Name must not be empty'));
             return Behavior.same();
           }
           if (delay > Duration.zero) {
             ctx.scheduleSelf(_SendDelayedReply(text, msg), delay);
           } else {
-            msg.reply(ctx, text);
+            env.reply(msg, text);
           }
           return Behavior.same();
 
         case _SendDelayedReply(:final text, :final request):
-          request.reply(ctx, text);
+          env.reply(request, text);
           return Behavior.same();
       }
     });

@@ -40,10 +40,11 @@ int countPrimes(int maxNumber) {
 
 Behavior<HeavyMathMsg> createHeavyMathActor(ActorContext<HeavyMathMsg> ctx) {
   return Behavior<HeavyMathMsg>((msg) {
+    final env = ctx.envelope;
     switch (msg) {
       case ComputePrimeCount(:final maxNumber):
         final count = countPrimes(maxNumber);
-        msg.reply(ctx, count);
+        env.reply(msg, count);
     }
     return Behavior.same();
   });
@@ -85,7 +86,7 @@ Future<void> _runActorIsolateExample(ActorSystem system) async {
 Future<void> _runWorkerFacadeExample(ActorSystem system) async {
   print('\n--- IsolateWorker Facade (spawnIsolateWorker + execute) ---');
 
-  final heartbeat = Timer.periodic(const Duration(milliseconds: 75), (t) {
+  final heartbeat = Timer.periodic(const Duration(milliseconds: 150), (t) {
     print('[Main Thread] Heartbeat #${t.tick} (UI responsive)');
   });
 
@@ -112,10 +113,10 @@ Future<void> _runWorkerFacadeExample(ActorSystem system) async {
 }
 
 final class ComputePrimeCount extends HeavyMathMsg
-    with MessageEnvelope<HeavyMathMsg, int> {
+    implements Ask<HeavyMathMsg, int> {
   final int maxNumber;
 
   ComputePrimeCount(this.maxNumber);
 }
 
-sealed class HeavyMathMsg implements IMessageEnvelope {}
+sealed class HeavyMathMsg {}

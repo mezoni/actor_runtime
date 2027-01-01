@@ -3,9 +3,9 @@ import 'dart:async';
 import 'package:actor_runtime/actors.dart';
 import 'package:actor_runtime/extensions/supervision.dart';
 
-sealed class DbMsg implements IMessageEnvelope {}
+sealed class DbMsg {}
 
-final class QueryUser extends DbMsg with MessageEnvelope<DbMsg, String> {
+final class QueryUser extends DbMsg implements Ask<DbMsg, String> {
   final String userId;
 
   QueryUser(this.userId);
@@ -32,12 +32,13 @@ Future<void> main() async {
       print('[DbWorker #$instanceId] Booted (healthy=$dbConnectionHealthy)');
 
       return Behavior((msg) {
+        final env = ctx.envelope;
         switch (msg) {
           case QueryUser(:final userId):
             if (!dbConnectionHealthy) {
               throw StateError('DB socket refused on attempt #$instanceId');
             }
-            msg.reply(ctx, 'Profile($userId) from worker #$instanceId');
+            env.reply(msg, 'Profile($userId) from worker #$instanceId');
             return Behavior.same();
         }
       });

@@ -4,26 +4,23 @@ import 'package:actor_runtime/actors.dart';
 import 'package:actor_runtime/extensions/persistence.dart';
 import 'package:actor_runtime/extensions/supervision.dart';
 
-sealed class AccountCmd implements IMessageEnvelope {}
+sealed class AccountCmd {}
 
-final class Deposit extends AccountCmd with MessageEnvelope<AccountCmd, void> {
+final class Deposit extends AccountCmd {
   final int amount;
 
   Deposit(this.amount);
 }
 
-final class Withdraw extends AccountCmd
-    with MessageEnvelope<AccountCmd, String> {
+final class Withdraw extends AccountCmd implements Ask<AccountCmd, String> {
   final int amount;
 
   Withdraw(this.amount);
 }
 
-final class SimulateCrash extends AccountCmd
-    with MessageEnvelope<AccountCmd, void> {}
+final class SimulateCrash extends AccountCmd {}
 
-final class GetBalance extends AccountCmd
-    with MessageEnvelope<AccountCmd, int> {}
+final class GetBalance extends AccountCmd implements Ask<AccountCmd, int> {}
 
 sealed class AccountEvent {}
 
@@ -69,6 +66,7 @@ Behavior<AccountCmd> createBankAccount(
           '[Account:$accountId] Recovered state -> balance = ${state.balance}');
     },
     commandHandler: (ctx, state, cmd) {
+      final env = ctx.envelope;
       switch (cmd) {
         case Deposit(:final amount):
           return Effect.persist(Deposited(amount));
@@ -76,13 +74,13 @@ Behavior<AccountCmd> createBankAccount(
         case Withdraw(:final amount):
           if (state.balance < amount) {
             return Effect.none(
-              thenRun: (_) => cmd.reply(ctx, 'Rejected: insufficient funds'),
+              thenRun: (_) => env.reply(cmd, 'Rejected: insufficient funds'),
             );
           }
           return Effect.persist(
             Withdrawn(amount),
             thenRun: (newState) =>
-                cmd.reply(ctx, 'Approved: new balance = ${newState.balance}'),
+                env.reply(cmd, 'Approved: new balance = ${newState.balance}'),
           );
 
         case SimulateCrash():
@@ -90,7 +88,7 @@ Behavior<AccountCmd> createBankAccount(
 
         case GetBalance():
           return Effect.none(
-            thenRun: (s) => cmd.reply(ctx, s.balance),
+            thenRun: (s) => env.reply(cmd, s.balance),
           );
       }
     },

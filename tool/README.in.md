@@ -90,7 +90,7 @@ Tracking both the causal activator (`A`) and local precursor (`P`) allows recons
 
 The `ActorSystem` kernel delegates cross-cutting runtime responsibilities to dedicated internal services:
 
-- **`ActorLifecycleService`:** Manages actor creation, hierarchical parent-child registration and graceful shutdowns.
+- **`ActorLifecycleService`:** Manages actor creation, hierarchical parent-child registration and graceful shutdowns
 - **`DeathWatchService`:** Tracks lifecycle subscriptions (`watch`) and dispatches termination signals (`ActorTerminated`) when watched actors stop.
 - **`EventDispatcherService`:** Coordinates mailbox scheduling, message routing, dead-letter handling, and emission of causal `ActorEvent` records.
 - **`AskService`:** Coordinates request-reply lifecycles (`ask` / `askAsync`), correlation IDs, `Scheduler` timeouts, and `DeathWatch` failure propagation—intercepting actor-to-actor replies directly in `ActorCell` while managing temporary responder actors for external callers.
@@ -173,8 +173,8 @@ This example demonstrates how `TaskCoordinator` eliminates race conditions, stal
 This example demonstrates running cancellable asynchronous operations inside a functional actor (`loader`) without blocking its mailbox or leaking in-flight tasks when deadlines expire or the actor stops:
 
 - **Cooperative Cancellation & Actor Lifecycle (`AbortController` & `ctx.onStop`):** A single `AbortController` is created during actor setup and wired to `ctx.onStop(actorAbort.abort)`. Every `Invoke` receives `actorAbort.signal`, ensuring all in-flight asynchronous operations are immediately aborted if the actor terminates before completion.
-- **Per-Invocation Deadlines & Outcome Piping (`Invoke`):** Rather than manually managing `Timer` instances, tracking abort flags, or guarding against late completions, each `LoadProfile` command delegates execution to `Invoke<String, String>` backed by `ctx.scheduler.schedule`. `Invoke` propagates an inner `AbortSignal` into `_fetch` and pipes the outcome back to the actor's mailbox via `ctx.send(ctx.self, ...)` across `onDone`, `onError`, and `onTimeout` (aborting the inner signal with a `TimeoutException` when `timeout` expires).
-- **Single-Outcome Guarantee:** Once an invocation completes, fails, times out, or is aborted by its parent signal, all remaining timers and signal listeners are cleaned up automatically and any late completion is suppressed.
+- **Per-Invocation Deadlines & Result Piping (`Invoke`):** Rather than manually managing `Timer` instances, tracking abort flags, or guarding against late completions, each `LoadProfile` command delegates execution to `Invoke<String, String>` backed by `ctx.scheduler.schedule`. `Invoke` propagates an inner `AbortSignal` into `_fetch` and pipes the result back to the actor's mailbox via `ctx.send(ctx.self, ...)` across `onDone`, `onError`, and `onTimeout` (aborting the inner signal with a `TimeoutException` when `timeout` expires).
+- **Single-Result Guarantee:** Once an invocation completes, fails, times out, or is aborted by its parent signal, all remaining timers and signal listeners are cleaned up automatically and any late completion is suppressed.
 
 {{example:example/invoke.dart}}
 
@@ -364,7 +364,7 @@ When a business workflow spans multiple actors or external services (such as res
   - **`InMemoryTransport` (`lib/extensions/in_memory_transport.dart`):** Pure-Dart virtual transport backed by `InMemoryNetwork` for fast, deterministic multi-node tests (`ActorTestKit`) and Web/Wasm environments without OS port contention.
   - **Custom Transports:** Implement `RemoteTransport` and `RemoteSession` to plug in raw TCP, gRPC streams, or browser WebSockets without changing any actor or routing code.
 - **Expose & Connect (`listen`, `expose`, & `remoteRef`):** Bind an `ActorNode` to any transport endpoint, publish local actors under named string paths (`node.expose('greeter', ref)`), and obtain typed proxy references from any peer (`node.remoteRef(endpoint, 'greeter')`).
-- **Automatic Request-Reply & Error Bridging:** Messages mixing in `MessageEnvelope` automatically wire ephemeral `DeathWatch`-bound reply bridges (`RemoteReplyBridge` / `InboundReplyBridge`) that serialize `AskSuccess` and `AskFailure` outcomes across the wire—propagating both `null`/`void` responses and `msg.replyError(...)` failures (surfaced on the caller as `ActorException`), as well as caller-side `timeout` cancellation.
+- **Automatic Request-Reply & Error Bridging:** Messages mixing in `MessageEnvelope` automatically wire ephemeral `DeathWatch`-bound reply bridges (`RemoteReplyBridge` / `InboundReplyBridge`) that serialize `AskSuccess` and `AskFailure` results across the wire—propagating both `null`/`void` responses and `msg.replyError(...)` failures (surfaced on the caller as `ActorException`), as well as caller-side `timeout` cancellation.
 - **Type-Safe JSON Serialization (`lib/extensions/json_codec_registry.dart`):** Register `TypeSerializer` adapters in `JsonCodecRegistry` once to encode and decode domain messages across nodes (with built-in support for `null`, Dart primitives, `Duration`, `DateTime`, and `AskReply`, shared with `JsonFileEventJournal` for persistent event logs).
 
 {{example:example/remote.dart}}

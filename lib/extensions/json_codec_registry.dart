@@ -159,17 +159,17 @@ class JsonCodecRegistry {
         fromJson: (json) => DateTime.parse(json['value'] as String),
       ),
     );
-    register<AskSuccess>(
-      TypeSerializer<AskSuccess>(
+    register<AskReplySuccess>(
+      TypeSerializer<AskReplySuccess>(
         typeKey: '#_AskSuccess',
         toJson: (v) => {'value': encode(v.value)},
-        fromJson: (json) => AskSuccess(
+        fromJson: (json) => AskReplySuccess(
           decode((json['value'] as Map).cast<String, Object?>()),
         ),
       ),
     );
-    register<AskFailure>(
-      TypeSerializer<AskFailure>(
+    register<AskReplyFailure>(
+      TypeSerializer<AskReplyFailure>(
         typeKey: '#_AskFailure',
         toJson: (v) => {
           'error': v.error.toString(),
@@ -181,7 +181,7 @@ class JsonCodecRegistry {
           final trace = traceText.isEmpty
               ? StackTrace.empty
               : StackTrace.fromString(traceText);
-          return AskFailure(ActorException(errorText), trace);
+          return AskReplyFailure(ActorException(errorText), trace);
         },
       ),
     );

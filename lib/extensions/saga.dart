@@ -88,7 +88,7 @@ final class SagaCompensated<TContext> extends SagaResult<TContext> {
   final Map<String, Object> compensationErrors;
 
   /// Creates a [SagaCompensated] result describing the failed step, rollback
-  /// outcome, and any errors encountered during compensation.
+  /// result, and any errors encountered during compensation.
   const SagaCompensated({
     required this.failedStep,
     required this.error,
@@ -99,7 +99,7 @@ final class SagaCompensated<TContext> extends SagaResult<TContext> {
   });
 }
 
-/// Outcome indicating that all saga steps completed successfully with the
+/// Result indicating that all saga steps completed successfully with the
 /// final accumulated [data].
 final class SagaCompleted<TContext> extends SagaResult<TContext> {
   /// Final context value returned by the last step in the saga, or the
@@ -110,11 +110,11 @@ final class SagaCompleted<TContext> extends SagaResult<TContext> {
   SagaCompleted(this.data);
 }
 
-/// Outcome returned when a Saga finishes execution, carrying either the final
+/// Result returned when a Saga finishes execution, carrying either the final
 /// accumulated context or details about the failure and rollback.
 ///
 /// Exhaustively pattern-match on this sealed hierarchy to handle both
-/// terminal outcomes:
+/// terminal results:
 /// - [SagaCompleted]: All steps succeeded and produced the final [TContext].
 /// - [SagaCompensated]: A step failed and previously completed steps were
 ///   rolled back in reverse order.
@@ -346,7 +346,7 @@ extension ActorSagaContextExtension<Msg> on ActorContext<Msg> {
   /// The child coordinator executes [steps] sequentially starting from
   /// [initialData], rolling back completed steps in reverse order if any step
   /// fails. Once the saga finishes (with either [SagaCompleted] or
-  /// [SagaCompensated]), the outcome is converted using [onResult] and
+  /// [SagaCompensated]), the result is converted using [onResult] and
   /// dispatched to the parent actor's mailbox before the child stops itself.
   ///
   /// Returns the [ActorRef] of the spawned child coordinator, allowing the

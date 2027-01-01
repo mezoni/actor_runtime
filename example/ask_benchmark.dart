@@ -132,7 +132,7 @@ Future<int> _runPingPong(ActorSystem system, int count) async {
 sealed class _TimeAskMsg {}
 
 final class _AskTimeReq extends _TimeAskMsg
-    with MessageEnvelope<_TimeAskMsg, Duration> {}
+    implements Ask<_TimeAskMsg, Duration> {}
 
 sealed class _CallerMsg {}
 
@@ -145,8 +145,10 @@ Future<int> _runActorAsk(ActorSystem system, int count) async {
     'AskResponder',
     (ctx) => Behavior((msg) {
       if (msg is _AskTimeReq) {
-        msg.reply(ctx, ctx.scheduler.now);
+        final env = ctx.envelope;
+        env.reply(msg, ctx.scheduler.now);
       }
+
       return Behavior.same();
     }),
   );
@@ -160,7 +162,7 @@ Future<int> _runActorAsk(ActorSystem system, int count) async {
           ctx.ask<_TimeAskMsg, Duration>(
             responder,
             _AskTimeReq(),
-            timeout: const Duration(seconds: 5),
+            timeout: const Duration(seconds: 500000000000),
             onDone: (_) {
               remaining--;
               if (remaining > 0) {
@@ -202,7 +204,8 @@ Future<int> _runExternalAsk(ActorSystem system, int count) async {
     'ExtAskResponder',
     (ctx) => Behavior((msg) {
       if (msg is _AskTimeReq) {
-        msg.reply(ctx, ctx.scheduler.now);
+        final env = ctx.envelope;
+        env.reply(msg, ctx.scheduler.now);
       }
       return Behavior.same();
     }),

@@ -91,12 +91,13 @@ Behavior<HeavyMathMsg> createHeavyMathActor(ActorContext<HeavyMathMsg> ctx) {
   }
 
   return Behavior<HeavyMathMsg>((msg) {
+    final env = ctx.envelope;
     switch (msg) {
       case ComputePrimeCount(:final maxNumber):
         requestCount++;
         final cached = cache[maxNumber];
         if (cached != null) {
-          msg.reply(ctx, cached);
+          env.reply(msg, cached);
           return Behavior.same();
         }
 
@@ -106,13 +107,13 @@ Behavior<HeavyMathMsg> createHeavyMathActor(ActorContext<HeavyMathMsg> ctx) {
         }
 
         cache[maxNumber] = count;
-        msg.reply(ctx, count);
+        env.reply(msg, count);
         return Behavior.same();
 
       case GetCacheSummary():
         final summary =
             'totalRequests=$requestCount, cachedKeys=${cache.keys.toList()}';
-        msg.reply(ctx, summary);
+        env.reply(msg, summary);
         return Behavior.same();
 
       case ClearCache():
@@ -125,12 +126,11 @@ Behavior<HeavyMathMsg> createHeavyMathActor(ActorContext<HeavyMathMsg> ctx) {
 }
 
 /// Fire-and-forget command (`tell`): resets actor state without a reply.
-final class ClearCache extends HeavyMathMsg
-    with MessageEnvelope<HeavyMathMsg, void> {}
+final class ClearCache extends HeavyMathMsg {}
 
 /// Request returning an [int] (number of primes).
 final class ComputePrimeCount extends HeavyMathMsg
-    with MessageEnvelope<HeavyMathMsg, int> {
+    implements Ask<HeavyMathMsg, int> {
   final int maxNumber;
 
   ComputePrimeCount(this.maxNumber);
@@ -138,6 +138,6 @@ final class ComputePrimeCount extends HeavyMathMsg
 
 /// Request returning a [String] (human-readable cache summary).
 final class GetCacheSummary extends HeavyMathMsg
-    with MessageEnvelope<HeavyMathMsg, String> {}
+    implements Ask<HeavyMathMsg, String> {}
 
-sealed class HeavyMathMsg implements IMessageEnvelope {}
+sealed class HeavyMathMsg {}

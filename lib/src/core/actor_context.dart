@@ -5,8 +5,9 @@ import 'package:meta/meta.dart';
 import 'actor_event.dart';
 import 'actor_ref.dart';
 import 'actor_system.dart';
+import 'ask.dart';
 import 'behavior.dart';
-import 'message_envelope.dart';
+import 'envelope.dart';
 import 'scheduler.dart';
 import 'termination.dart';
 
@@ -16,9 +17,16 @@ final class ActorContext<Msg> {
 
   final ActorSystem system;
 
+  /// Metadata envelope of the message currently being processed.
+  Envelope envelope;
+
   List<void Function()>? _stopListeners;
 
-  ActorContext(this.self, this.system);
+  ActorContext({
+    required this.self,
+    required this.system,
+    required this.envelope,
+  });
 
   /// Returns an unmodifiable view of currently active child actors.
   Set<AnyActorRef> get children {
@@ -40,25 +48,33 @@ final class ActorContext<Msg> {
   /// reply of type [Res], invoking [onDone] upon receiving the response or
   /// [onError] if the request fails.
   ///
-  /// Spawns a temporary child responder actor (`ActorRef<Res>`) owned by [self]
-  /// as an intermediary to receive the reply, automatically aborting the
-  /// request if [self] stops. Reports a [TimeoutException] to [onError] if
+  /// Correlates replies directly inside this actor's mailbox without spawning
+  /// temporary responder actors. Reports a [TimeoutException] to [onError] if
   /// [target] does not reply within [timeout], or a [StateError] if [target]
   /// terminates before replying.
   void ask<TargetMsg, Res>(
     ActorRef<TargetMsg> target,
-    MessageEnvelope<TargetMsg, Res> request, {
+    Ask<TargetMsg, Res> request, {
     required void Function(Res response) onDone,
     required void Function(Object error, StackTrace stackTrace) onError,
     required Duration timeout,
   }) {
-    system.ask<TargetMsg, Res>(
+    system.ask(
       target,
       request,
       parent: self,
       timeout: timeout,
       onDone: onDone,
       onError: onError,
+    );
+  }
+
+  @internal
+  ActorContext<Msg> clone() {
+    return ActorContext(
+      self: self,
+      system: system,
+      envelope: envelope,
     );
   }
 
@@ -112,7 +128,20 @@ final class ActorContext<Msg> {
   /// and automatically cancels the returned [Timer] if this actor terminates
   /// before [delay] elapses.
   Timer scheduleSelf(Msg message, Duration delay) {
-    return system.scheduleOnce(self, message, delay);
+    if (message is Ask) {
+      throw ArgumentError.value(
+        message,
+        'message',
+        'Ask messages cannot be sent via scheduleSelf(); use ask() instead.',
+      );
+    }
+
+    final envelope = Envelope(payload: message, sender: self);
+    return system.scheduleLetter(
+      self,
+      envelope,
+      delay,
+    );
   }
 
   /// Asynchronously sends [message] to [target] after [delay] (defaults to
@@ -127,7 +156,20 @@ final class ActorContext<Msg> {
     T message, {
     Duration delay = Duration.zero,
   }) {
-    system.send(target, message, delay: delay);
+    if (message is Ask) {
+      throw ArgumentError.value(
+        message,
+        'message',
+        'Ask messages cannot be sent via send(); use ask() instead.',
+      );
+    }
+
+    final envelope = Envelope(payload: message, sender: self);
+    system.sendEnvelope(
+      target,
+      envelope,
+      delay: delay,
+    );
   }
 
   /// Asynchronously sends each message in [messages] to [target] in iteration
@@ -141,7 +183,20 @@ final class ActorContext<Msg> {
     Duration delay = Duration.zero,
   }) {
     for (final message in messages) {
-      system.send(target, message, delay: delay);
+      if (message is Ask) {
+        throw ArgumentError.value(
+          message,
+          'message',
+          'Ask messages cannot be sent via sendAll()',
+        );
+      }
+
+      final envelope = Envelope(payload: message, sender: self);
+      system.sendEnvelope(
+        target,
+        envelope,
+        delay: delay,
+      );
     }
   }
 

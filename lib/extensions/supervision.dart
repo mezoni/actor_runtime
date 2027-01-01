@@ -53,7 +53,6 @@ Behavior<Object?> createSupervisedBehavior<Msg>(
   );
 
   machine.spawnChild();
-
   late final Behavior<Object?> runningState;
   late final Behavior<Object?> restartingState;
   restartingState = Behavior<Object?>((rawMsg) {
@@ -66,7 +65,7 @@ Behavior<Object?> createSupervisedBehavior<Msg>(
       return Behavior.same();
     }
 
-    machine.stashMessage(rawMsg as Msg);
+    machine.stashEnvelope(ctx.envelope);
     return Behavior.same();
   });
 
@@ -85,7 +84,7 @@ Behavior<Object?> createSupervisedBehavior<Msg>(
       };
     }
 
-    machine.forwardToChild(rawMsg as Msg);
+    machine.forwardToChild(ctx.envelope);
     return Behavior.same();
   });
 
@@ -298,7 +297,7 @@ final class _SupervisorMachine<Msg> {
   final Behavior<Msg> Function(ActorContext<Msg> ctx) childFactory;
   final SupervisionStrategy strategy;
   final Random random;
-  final StashBuffer<Msg> _stash;
+  final StashBuffer<Envelope> _stash;
   final ChildNameBuilder childNameBuilder;
 
   final List<Duration> _recentCrashTimes = [];
@@ -316,16 +315,18 @@ final class _SupervisorMachine<Msg> {
     required int stashCapacity,
     required this.random,
     required this.childNameBuilder,
-  }) : _stash = StashBuffer<Msg>(capacity: stashCapacity);
+  }) : _stash = StashBuffer<Envelope>(capacity: stashCapacity);
 
   void completeBackoffRestart() {
     _restartTimer = null;
     spawnChild();
-    ctx.sendAll(_activeChild, _stash.drain());
+    for (final envelope in _stash.drain()) {
+      ctx.system.sendEnvelope(_activeChild, envelope);
+    }
   }
 
-  void forwardToChild(Msg msg) {
-    ctx.send(_activeChild, msg);
+  void forwardToChild(Envelope envelope) {
+    ctx.system.sendEnvelope(_activeChild, envelope);
   }
 
   _SupervisorDecision onChildTerminated(ActorTerminated<Msg> signal) {
@@ -364,8 +365,9 @@ final class _SupervisorMachine<Msg> {
     }
   }
 
-  void stashMessage(Msg msg) {
-    _stash.enqueue(msg);
+  void stashEnvelope(Envelope envelope) {
+    EnvelopeAccessor.setContext(envelope, null);
+    _stash.enqueue(envelope);
   }
 
   void _cancelBackoffReset() {
@@ -397,7 +399,12 @@ final class _SupervisorMachine<Msg> {
   void _dispose() {
     _cancelRestartTimer();
     _cancelBackoffReset();
-    _stash.clear();
+    for (final env in _stash.drain()) {
+      final payload = EnvelopeAccessor.getPayload(env);
+      ctx.system.log(
+        '[DeadLetter] $payload for ${ctx.self} dropped (reason: supervisor stopped).',
+      );
+    }
   }
 
   bool _exceedsRestartWindow(RestartStrategy cfg) {
@@ -414,7 +421,6 @@ final class _SupervisorMachine<Msg> {
 
   _SupervisorDecision _handleCrash(Object error, StackTrace stackTrace) {
     _cancelBackoffReset();
-
     switch (strategy) {
       case StopStrategy():
         ctx.system.log(
@@ -428,6 +434,7 @@ final class _SupervisorMachine<Msg> {
         ctx.system.log(
           '[Supervisor] ${ctx.self} escalating child crash: $error',
         );
+
         _dispose();
         Error.throwWithStackTrace(error, stackTrace);
 

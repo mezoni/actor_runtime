@@ -7,6 +7,7 @@ import '_time.dart';
 import 'actor_context.dart';
 import 'actor_ref.dart';
 import 'behavior.dart';
+import 'envelope.dart';
 import 'scheduler.dart';
 import 'termination.dart';
 
@@ -111,20 +112,34 @@ final class ActorCell {
     _fireStopHooks();
   }
 
-  /// Evaluates a single incoming [message] against the current [behavior] and
+  /// Evaluates a single incoming [envelope] against the current [behavior] and
   /// applies the resulting state transition or termination signal.
   ///
-  /// Catches any uncaught exception thrown by the behavior and converts it into
-  /// a [Crashed] termination signal via [onTerminate].
+  /// Intercepts ask responses (`!letter.isRequest`) before invoking the
+  /// actor's behavior. Catches any uncaught exception thrown by the behavior
+  /// and converts it into a [Crashed] termination signal via [onTerminate].
+
+  /// Evaluates a single incoming [envelope] against the current [behavior] and
+  /// applies the resulting state transition or termination signal.
+  ///
+  /// Intercepts correlated ask responses (`!letter.isRequest`) before invoking
+  /// the actor's behavior. Catches any uncaught exception thrown by the
+  /// behavior and converts it into a [Crashed] termination signal via
+  /// [onTerminate].
   void processMessage(
-    Object? message, {
+    Envelope envelope, {
     required void Function(TerminationReason reason) onTerminate,
   }) {
-    if (askService.tryHandleResponse(self, message)) {
+    final isRequest = EnvelopeAccessor.getIsRequest(envelope);
+    if (!isRequest && askService.tryHandleResponse(self, envelope)) {
       return;
     }
 
+    final message = EnvelopeAccessor.getMessage(envelope);
+    final previousLetter = context.envelope;
+    context.envelope = envelope;
     final current = behavior;
+    EnvelopeAccessor.setContext(envelope, context);
     try {
       final next = current.invokeDynamic(message);
       if (!lifecycleService.isAlive(self)) {
@@ -149,6 +164,8 @@ final class ActorCell {
       }
     } on Object catch (error, stackTrace) {
       onTerminate(Crashed(error, stackTrace));
+    } finally {
+      context.envelope = previousLetter;
     }
   }
 
@@ -177,18 +194,18 @@ final class ActorCell {
 
   /// Schedules a single-shot delayed delivery bound to this cell's lifecycle,
   /// tracking the [Timer] so it is automatically cancelled upon [dispose].
-  Timer scheduleOnce<Msg>(
-    Msg message,
+  Timer scheduleOnce(
+    Envelope letter,
     Duration delay, {
     int? activatorEventId,
-    required void Function(Msg message, int? activatorEventId) onDeliver,
+    required void Function(Envelope letter, int? activatorEventId) onDeliver,
   }) {
     late final Timer timer;
     var completed = false;
     timer = scheduler.schedule(delay, () {
       completed = true;
       _timers?.remove(timer);
-      onDeliver(message, activatorEventId);
+      onDeliver(letter, activatorEventId);
     });
 
     if (!completed && !_isDisposed) {

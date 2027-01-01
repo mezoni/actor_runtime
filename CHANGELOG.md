@@ -7,6 +7,20 @@
 - **Extension API Documentation (`lib/extensions/`):** Documented public APIs across persistence (`persistence.dart`, `event_upcasting.dart`, `json_file_journal.dart`), fault tolerance (`circuit_breaker.dart`, `supervision.dart`, `saga.dart`), routing (`routers.dart`), remoting (`remote.dart`, `remote_transport.dart`, `in_memory_transport.dart`, `websocket_transport.dart`, `json_codec_registry.dart`), and causal tracing (`causal_tracer.dart`, `causal_formatters.dart`).
 - **Event Upcasting Unit Test Suite (`test/extensions/event_upcasting_test.dart`):** Added unit tests covering `TypedEventUpcaster` (`single`, `drop`, `1-to-N` event splitting, and guard predicates), multi-hop `EventUpcasterChain` pipelines, non-mutating `UpcastingEventJournal` replay, and end-to-end `spawnEventSourced` actor recovery from legacy event schemas.
 - **Event Upcasting Unit Test Suite (`test/extensions/event_upcasting_test.dart`):** Added unit tests covering `TypedEventUpcaster` (`single`, `drop`, `1-to-N` event splitting, and guard predicates), multi-hop `EventUpcasterChain` pipelines, non-mutating `UpcastingEventJournal` replay, and end-to-end `spawnEventSourced` actor recovery from legacy event schemas.
+- **Transport `Envelope` & `Ask` Contract**: Introduced immutable `Ask` request markers and runtime-managed `Envelope` delivery metadata via `ActorContext.envelope` (`envelope.reply(...)` and `envelope.replyError(...)`).
+- **Single-Reply Guard**: Added validation in `Envelope` so calling `reply()` or `replyError()` more than once on the same envelope throws a `StateError`.
+- **Strict `Ask` Dispatch Check**: Added guards in `send()`, `sendAll()`, and `scheduleSelf()` that immediately throw an `ArgumentError` if an `Ask` message is dispatched without `ask()`.
+
+## Changed
+
+- **Envelope-Free Isolate Proxy Routing (`lib/extensions/isolate_actor.dart`, `Letter`):** Removed `IMessageEnvelope` constraints and in-place `replyTo` rebinding from `spawnInIsolate<Msg>` and `_IsolateProxySession`; the isolate proxy now extracts `sender` and `correlationId` directly from `ctx.envelope`, bridges replies via a lightweight guest `ReplyBridge`, and delivers `AskReply` responses back to the host via `system.sendEnvelope`—allowing any sendable message type to cross isolate boundaries without envelope mixins.
+- **Decoupled Request Messages**: Removed mutable `MessageEnvelope` state from user message objects, allowing immutable `Ask` instances to be safely reused across multiple concurrent requests.
+- **Transparent Proxy Forwarding**: Updated `supervision`, `isolate_actor`, and `remote` (`ActorNode`) to forward and stash `Envelope` instances directly instead of re-wrapping payloads via `send()`.
+
+### Fixed
+
+- **Circuit Breaker Reply Lifecycle**: Fixed reply routing in `CircuitBreaker` by binding response callbacks at request arrival rather than replying to internal `_CallSucceeded` / `_CallFailed` state-transition envelopes, and removed `Ask` markers from fire-and-forget commands (`ResetCircuitBreaker`, `_AttemptHalfOpen`).
+- **Supervisor Stash Cleanup**: Drained remaining stashed envelopes to dead letters when a supervisor terminates permanently.
 
 ## 0.1.8
 

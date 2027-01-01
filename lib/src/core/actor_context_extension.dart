@@ -3,8 +3,8 @@ import 'dart:async';
 import 'actor_context.dart';
 import 'actor_ref.dart';
 import 'actor_system_extension.dart';
+import 'ask.dart';
 import 'behavior.dart';
-import 'message_envelope.dart';
 
 extension ActorContextExtension<Msg> on ActorContext<Msg> {
   /// Sends [request] to [target] and returns a [Future] that completes with the
@@ -18,12 +18,12 @@ extension ActorContextExtension<Msg> on ActorContext<Msg> {
   /// **Actor concurrency warning:** Do not `await` the returned [Future]
   /// directly inside an actor's [Behavior] handler, as suspending across turns
   /// breaks single-threaded state isolation and can cause race conditions.
-  /// Inside a [Behavior], prefer [ask] (which maps outcomes back into [Msg]),
+  /// Inside a [Behavior], prefer [ask] (which maps results back into [Msg]),
   /// or attach callbacks via `unawaited(ctx.askAsync(...).then(...))` without
   /// mutating actor state outside message turns.
   Future<Res> askAsync<TargetMsg, Res>(
     ActorRef<TargetMsg> target,
-    MessageEnvelope<TargetMsg, Res> request, {
+    Ask<TargetMsg, Res> request, {
     required Duration timeout,
   }) {
     final completer = Completer<Res>();
@@ -72,7 +72,7 @@ extension ActorContextExtension<Msg> on ActorContext<Msg> {
   ///
   /// **Mapper contract:** [onDone] and [onError] execute outside the actor's
   /// message-processing context when [future] completes. They must be pure,
-  /// non-throwing functions that only wrap the outcome into a [Msg]. Handle all
+  /// non-throwing functions that only wrap the result into a [Msg]. Handle all
   /// business logic, state mutations, or error escalations inside the actor's
   /// [Behavior] when the resulting message arrives.
   void pipeToSelf<T>(

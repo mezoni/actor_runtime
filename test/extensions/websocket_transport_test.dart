@@ -98,7 +98,8 @@ void main() {
           );
           final echo = serverSystem.spawn<_WsPing>('Echo', (ctx) {
             return Behavior((msg) {
-              msg.reply(ctx, 'ws:${msg.payload}');
+              final env = ctx.envelope;
+              env.reply(msg, 'ws:${msg.payload}');
               return Behavior.same();
             });
           });
@@ -205,7 +206,7 @@ void main() {
   });
 }
 
-final class _WsPing with MessageEnvelope<_WsPing, String> {
+final class _WsPing implements Ask<_WsPing, String> {
   final String payload;
 
   _WsPing(this.payload);

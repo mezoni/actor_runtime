@@ -1,3 +1,5 @@
+import 'package:meta/meta.dart';
+
 import '_actor_lifecycle_service.dart';
 import '_ask_service.dart';
 import '_death_watch_service.dart';
@@ -6,8 +8,9 @@ import '_time.dart';
 import 'actor_context.dart';
 import 'actor_event.dart';
 import 'actor_ref.dart';
+import 'ask.dart';
 import 'behavior.dart';
-import 'message_envelope.dart';
+import 'envelope.dart';
 import 'scheduler.dart';
 import 'termination.dart';
 
@@ -86,7 +89,7 @@ final class ActorSystem {
   /// so time-dependent logic remains deterministic under virtual test clocks.
   Duration get now => scheduler.now;
 
-  /// Sends a [request] message of type [Msg] to [target] and expects a reply
+  /// Sends a [message] message of type [Msg] to [target] and expects a reply
   /// of type [Res], invoking [onDone] upon receiving the response or [onError]
   /// if the request fails.
   ///
@@ -96,7 +99,7 @@ final class ActorSystem {
   /// [timeout], or a [StateError] if [target] terminates before replying.
   void ask<Msg, Res>(
     ActorRef<Msg> target,
-    MessageEnvelope<Msg, Res> request, {
+    Ask<Msg, Res> message, {
     required void Function(Res response) onDone,
     required void Function(Object error, StackTrace stackTrace) onError,
     required Duration timeout,
@@ -104,7 +107,7 @@ final class ActorSystem {
   }) {
     _askService.ask<Msg, Res>(
       target,
-      request,
+      message,
       timeout: timeout,
       onDone: onDone,
       onError: onError,
@@ -147,6 +150,14 @@ final class ActorSystem {
     );
   }
 
+  Timer scheduleLetter<Msg>(
+    ActorRef<Msg> target,
+    Envelope letter,
+    Duration delay,
+  ) {
+    return _dispatcher.scheduleOnce(target, letter, delay);
+  }
+
   /// Schedules a single [message] to be delivered to [target] after [delay].
   ///
   /// The returned [Timer] is bound to [target]'s lifecycle and is automatically
@@ -158,7 +169,16 @@ final class ActorSystem {
     Msg message,
     Duration delay,
   ) {
-    return _dispatcher.scheduleOnce(target, message, delay);
+    if (message is Ask) {
+      throw ArgumentError.value(
+        message,
+        'message',
+        'Ask messages cannot be sent via scheduleOnce(); use ask() instead.',
+      );
+    }
+
+    final letter = Envelope(payload: message);
+    return _dispatcher.scheduleOnce(target, letter, delay);
   }
 
   /// Asynchronously sends [message] to [target] after [delay] (defaults to
@@ -175,15 +195,51 @@ final class ActorSystem {
     Duration delay = Duration.zero,
     int? activatorEventId,
   }) {
-    if (message is MessageEnvelope &&
-        MessageEnvelopeUtils.getContract(message) ==
-            MessagingContract.unbound) {
-      MessageEnvelopeUtils.bindNoReply(message);
+    if (message is Ask) {
+      throw ArgumentError.value(
+        message,
+        'message',
+        'Ask messages cannot be sent via send(); use ask() instead.',
+      );
     }
 
+    final envelope = Envelope(payload: message);
     _dispatcher.send(
       target,
-      message,
+      envelope,
+      delay: delay,
+      activatorEventId: activatorEventId,
+    );
+  }
+
+  /// Asynchronously sends each message in [messages] to [target] in iteration
+  /// order after [delay] (defaults to [Duration.zero]).
+  ///
+  /// Preserves the causal activator event ID of the currently executing message
+  /// and guarantees that all messages arrive at [target] in exact FIFO order.
+  ///
+  /// Throws an [ArgumentError] if any element in [messages] is an [Ask]
+  /// request; use [ask] for request-reply interactions.
+  void sendAll<T>(
+    ActorRef<T> target,
+    Iterable<T> messages, {
+    Duration delay = Duration.zero,
+  }) {
+    for (final message in messages) {
+      send(target, message, delay: delay);
+    }
+  }
+
+  @internal
+  void sendEnvelope<Msg>(
+    ActorRef<Msg> target,
+    Envelope envelope, {
+    Duration delay = Duration.zero,
+    int? activatorEventId,
+  }) {
+    _dispatcher.send(
+      target,
+      envelope,
       delay: delay,
       activatorEventId: activatorEventId,
     );
@@ -203,7 +259,11 @@ final class ActorSystem {
   }) {
     return _lifecycle.spawn(
       name: name,
-      createContext: (ref) => ActorContext<Msg>(ref, this),
+      createContext: (ref) => ActorContext<Msg>(
+        self: ref,
+        system: this,
+        envelope: Envelope(payload: null),
+      ),
       factory: factory,
       idleTimeout: idleTimeout,
     );
@@ -227,7 +287,11 @@ final class ActorSystem {
     return _lifecycle.spawnChild(
       parent: parent,
       name: name,
-      createContext: (ref) => ActorContext<Msg>(ref, this),
+      createContext: (ref) => ActorContext<Msg>(
+        self: ref,
+        system: this,
+        envelope: Envelope(payload: null),
+      ),
       factory: factory,
       creationEventId: _dispatcher.currentEvent?.id,
       nextSpawnIndex: _dispatcher.nextSpawnIndex,

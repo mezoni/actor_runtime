@@ -35,30 +35,11 @@ final class IsolateWorker {
   }
 }
 
-sealed class _WorkerProtocol<Req, Res> implements IMessageEnvelope {}
-
-final class _WorkerRequest<Req, Res> extends _WorkerProtocol<Req, Res>
-    with MessageEnvelope<_WorkerProtocol<Req, Res>, _WorkerOutcome<Res>> {
+final class _WorkerRequest<Req, Res>
+    implements Ask<_WorkerRequest<Req, Res>, Res> {
   final Req payload;
 
   _WorkerRequest(this.payload);
-}
-
-sealed class _WorkerOutcome<T> {
-  const _WorkerOutcome();
-}
-
-final class _WorkerSuccess<T> extends _WorkerOutcome<T> {
-  final T value;
-
-  _WorkerSuccess(this.value);
-}
-
-final class _WorkerFailure<T> extends _WorkerOutcome<T> {
-  final Object error;
-  final StackTrace stackTrace;
-
-  _WorkerFailure(this.error, this.stackTrace);
 }
 
 /// Convenience extension on [ActorSystem] for offloading single-execution
@@ -67,11 +48,11 @@ extension IsolateWorkerExtension on ActorSystem {
   /// Spawns a background [IsolateWorker] named [name] that immediately executes
   /// [task] with [input] inside a dedicated [Isolate].
   ///
-  /// Coordinates execution, outcome routing, and automatic cleanup:
+  /// Coordinates execution, result routing, and automatic cleanup:
   /// - **Non-blocking execution:** Runs [task] (supporting both synchronous
   ///   values and `Future<Res>`) on a separate worker [Isolate] so the host
   ///   event loop remains responsive.
-  /// - **Outcome delivery:** Invokes [onDone] with the computed [Res] on
+  /// - **Result delivery:** Invokes [onDone] with the computed [Res] on
   ///   success, or [onError] if [task] throws, exceeds [timeout], or is
   ///   aborted via `IsolateWorker.stop`.
   /// - **Automatic teardown:** Terminates the supervising actor and kills its
@@ -103,63 +84,54 @@ extension IsolateWorkerExtension on ActorSystem {
     required void Function(Object error, StackTrace stackTrace) onError,
     required Duration timeout,
   }) {
-    final ref = spawnInIsolate<_WorkerProtocol<Req, Res>>(
+    final ref = spawnInIsolate<_WorkerRequest<Req, Res>>(
       name,
       _buildWorkerBehavior<Req, Res>(task),
     );
 
-    ask<_WorkerProtocol<Req, Res>, _WorkerOutcome<Res>>(
+    ask<_WorkerRequest<Req, Res>, Res>(
       ref,
       _WorkerRequest<Req, Res>(input),
       timeout: timeout,
-      onDone: (outcome) {
-        switch (outcome) {
-          case _WorkerSuccess<Res>(:final value):
-            onDone(value);
-          case _WorkerFailure<Res>(:final error, :final stackTrace):
-            onError(error, stackTrace);
-        }
-      },
+      onDone: onDone,
       onError: onError,
     );
 
     return IsolateWorker._(this, ref);
   }
 
-  static BehaviorFactory<_WorkerProtocol<Req, Res>>
+  static BehaviorFactory<_WorkerRequest<Req, Res>>
       _buildWorkerBehavior<Req, Res>(
     FutureOr<Res> Function(Req message) task,
   ) {
     return (ctx) {
-      return Behavior<_WorkerProtocol<Req, Res>>((msg) {
-        switch (msg) {
-          case _WorkerRequest<Req, Res>(:final payload):
-            try {
-              final outcome = task(payload);
-              if (outcome is Future<Res>) {
-                unawaited(
-                  outcome.then(
-                    (value) {
-                      msg.reply(ctx, _WorkerSuccess<Res>(value));
-                      ctx.stop(ctx.self);
-                    },
-                    onError: (Object err, StackTrace st) {
-                      msg.reply(ctx, _WorkerFailure<Res>(err, st));
-                      ctx.stop(ctx.self);
-                    },
-                  ),
-                );
+      return Behavior<_WorkerRequest<Req, Res>>((msg) {
+        final env = ctx.envelope;
+        try {
+          final result = task(msg.payload);
+          if (result is Future<Res>) {
+            unawaited(
+              result.then(
+                (value) {
+                  env.reply(msg, value);
+                  ctx.stop(ctx.self);
+                },
+                onError: (Object error, StackTrace stackTrace) {
+                  env.replyError(msg, error, stackTrace);
+                  ctx.stop(ctx.self);
+                },
+              ),
+            );
 
-                return Behavior.same();
-              }
+            return Behavior.same();
+          }
 
-              msg.reply(ctx, _WorkerSuccess<Res>(outcome));
-            } catch (error, stackTrace) {
-              msg.reply(ctx, _WorkerFailure<Res>(error, stackTrace));
-            }
-
-            return Behavior.stopped();
+          env.reply(msg, result);
+        } catch (error, stackTrace) {
+          env.replyError(msg, error, stackTrace);
         }
+
+        return Behavior.stopped();
       });
     };
   }

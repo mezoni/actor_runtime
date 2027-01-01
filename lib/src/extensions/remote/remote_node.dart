@@ -93,7 +93,7 @@ class ActorNode {
   /// The returned reference is location-transparent and supports standard
   /// `send`, `ask`, and `askAsync` operations over [transport], encoding
   /// outbound messages via [registry] and automatically wiring ephemeral reply
-  /// bridges for [MessageEnvelope] requests.
+  /// bridges for ask requests.
   ///
   /// Throws a [StateError] if this node is already closed, or an
   /// [ArgumentError] if [endpoint] or [remotePath] is empty.
@@ -110,6 +110,7 @@ class ActorNode {
         return Behavior<Object?>(
           (rawMsg) {
             return _onProxyMessage<Msg>(
+              ctx: ctx,
               rawProxy: rawProxy,
               peer: peer,
               remotePath: remotePath,
@@ -172,7 +173,7 @@ class ActorNode {
     Object err,
     StackTrace st,
   ) {
-    if (system.activeActors.contains(rawProxy)) {
+    if (system.isAlive(rawProxy)) {
       system.send(rawProxy, _FailRemoteProxy(err, st));
     }
   }
@@ -202,7 +203,12 @@ class ActorNode {
         replyPath: replyPath,
         targetActor: targetActor,
       );
-      system.send(targetActor, decodedMessage);
+
+      if (decodedMessage is Envelope) {
+        system.sendEnvelope(targetActor, decodedMessage);
+      } else {
+        system.send(targetActor, decodedMessage);
+      }
     } catch (e, st) {
       system.log('[RemoteError] Failed to dispatch incoming frame: $e\n$st');
     }
@@ -237,19 +243,19 @@ class ActorNode {
       return Behavior.stopped();
     }
 
-    if (replyPayload is! AnyMessageEnvelope ||
-        !MessageEnvelopeUtils.hasResponse(replyPayload)) {
-      return Behavior.stopped();
+    if (replyPayload is! AskReply) {
+      throw StateError(
+        'InboundReplyBridge received unexpected payload of type ${replyPayload.runtimeType}.',
+      );
     }
 
-    final askReply = MessageEnvelopeUtils.getResponse(replyPayload);
-    _sendInboundReplyFrame(session, replyPath, askReply);
+    _sendInboundReplyFrame(session, replyPath, replyPayload);
     return Behavior.stopped();
   }
 
   Behavior<Object?> _onOutboundBridgeMessage({
     required ActorContext<Object?> bCtx,
-    required AnyMessageEnvelope requestEnvelope,
+    required Envelope requestEnvelope,
     required AnyActorRef localReplyRef,
     required Object? incoming,
   }) {
@@ -258,15 +264,18 @@ class ActorNode {
     }
 
     if (incoming is! AskReply) {
-      return Behavior.stopped();
+      throw StateError(
+        'RemoteReplyBridge received unexpected payload of type ${incoming.runtimeType}.',
+      );
     }
 
-    MessageEnvelopeUtils.setResponse(requestEnvelope, incoming);
-    bCtx.send(localReplyRef, requestEnvelope);
+    EnvelopeAccessor.setResponse(requestEnvelope, incoming);
+    bCtx.system.sendEnvelope(localReplyRef, requestEnvelope);
     return Behavior.stopped();
   }
 
   Behavior<Object?> _onProxyMessage<Msg>({
+    required ActorContext<Object?> ctx,
     required ActorRef<Object?> rawProxy,
     required _OutboundPeer peer,
     required String remotePath,
@@ -277,17 +286,11 @@ class ActorNode {
     }
 
     final msg = rawMsg as Msg;
-    final replyPath = switch (msg) {
-      final AnyMessageEnvelope env => switch (
-            MessageEnvelopeUtils.getContract(env)) {
-          MessagingContract.withReply => _registerOutboundReplyBridge(env),
-          MessagingContract.noReply => null,
-          MessagingContract.unbound => throw StateError(
-              'Message ${msg.runtimeType} has unbound contract.',
-            ),
-        },
-      _ => null,
-    };
+    final incomingEnvelope = ctx.envelope;
+    final localReplyRef = EnvelopeAccessor.getSender(incomingEnvelope);
+    final replyPath = localReplyRef != null
+        ? _registerOutboundReplyBridge(incomingEnvelope, localReplyRef)
+        : null;
 
     final envelope = <String, Object?>{
       'target': remotePath,
@@ -305,51 +308,10 @@ class ActorNode {
     return Behavior.same();
   }
 
-  Object? _prepareInboundMessage(
-    RemoteSession session, {
-    required Map<String, Object?> messageMap,
-    required String? replyPath,
-    required AnyActorRef targetActor,
-  }) {
-    final decoded = registry.decode(messageMap);
-    if (replyPath != null && decoded is AnyMessageEnvelope) {
-      final replyBridge = _spawnInboundReplyBridge(
-        session,
-        replyPath: replyPath,
-        targetActor: targetActor,
-      );
-      MessageEnvelopeUtils.bindWithReply(decoded, replyBridge);
-    }
-    return decoded;
-  }
-
-  void _registerExposedPath(String path, AnyActorRef actor) {
-    _exposedActors[path] = actor;
-    system.onTerminated(actor, (_, __) {
-      unexpose(path);
-    });
-  }
-
-  void _registerInboundSession(RemoteSession session) {
-    if (_closed) {
-      unawaited(session.close());
-      return;
-    }
-
-    _inboundSessions.add(session);
-    session.attach(
-      onFrame: _handleIncomingFrame,
-      onClosed: () {
-        _unregisterInboundSession(session);
-      },
-      onError: (_, __) {
-        _unregisterInboundSession(session);
-      },
-    );
-  }
-
-  String _registerOutboundReplyBridge(AnyMessageEnvelope requestEnvelope) {
-    final localReplyRef = MessageEnvelopeUtils.getReplyTo(requestEnvelope);
+  String _registerOutboundReplyBridge(
+    Envelope requestEnvelope,
+    AnyActorRef localReplyRef,
+  ) {
     final replyPath = '_reply_${++_replyCounter}';
     final bridge = _spawnOwnedActor(
       'RemoteReplyBridge#$replyPath',
@@ -379,6 +341,52 @@ class ActorNode {
 
     _exposedActors[replyPath] = bridge;
     return replyPath;
+  }
+
+  Object? _prepareInboundMessage(
+    RemoteSession session, {
+    required Map<String, Object?> messageMap,
+    required String? replyPath,
+    required AnyActorRef targetActor,
+  }) {
+    final decoded = registry.decode(messageMap);
+    if (replyPath != null) {
+      final replyBridge = _spawnInboundReplyBridge(
+        session,
+        replyPath: replyPath,
+        targetActor: targetActor,
+      );
+      return Envelope(
+        payload: decoded,
+        sender: replyBridge,
+      );
+    }
+    return decoded;
+  }
+
+  void _registerExposedPath(String path, AnyActorRef actor) {
+    _exposedActors[path] = actor;
+    system.onTerminated(actor, (_, __) {
+      unexpose(path);
+    });
+  }
+
+  void _registerInboundSession(RemoteSession session) {
+    if (_closed) {
+      unawaited(session.close());
+      return;
+    }
+
+    _inboundSessions.add(session);
+    session.attach(
+      onFrame: _handleIncomingFrame,
+      onClosed: () {
+        _unregisterInboundSession(session);
+      },
+      onError: (_, __) {
+        _unregisterInboundSession(session);
+      },
+    );
   }
 
   void _removePeer(String endpoint) {
@@ -494,7 +502,7 @@ class ActorNode {
         'An actor is already exposed at "$path".',
       );
     }
-    if (!system.activeActors.contains(actor)) {
+    if (!system.isAlive(actor)) {
       throw StateError('Cannot expose terminated actor $actor at "$path".');
     }
   }

@@ -4,10 +4,10 @@ import 'package:actor_runtime/actors.dart';
 
 // 1. Message protocols.
 
-sealed class AirlineMsg implements IMessageEnvelope {}
+sealed class AirlineMsg {}
 
 final class CheckSeatsRequest extends AirlineMsg
-    with MessageEnvelope<AirlineMsg, SeatsAvailabilityReply> {
+    implements Ask<AirlineMsg, SeatsAvailabilityReply> {
   final String flightNumber;
 
   CheckSeatsRequest({required this.flightNumber});
@@ -59,6 +59,7 @@ Behavior<AirlineMsg> airlineBehavior(
   Map<String, int> seatsByFlight,
 ) {
   return Behavior((msg) {
+    final env = ctx.envelope;
     switch (msg) {
       case CheckSeatsRequest(:final flightNumber):
         final seats = seatsByFlight[flightNumber] ?? 0;
@@ -67,7 +68,7 @@ Behavior<AirlineMsg> airlineBehavior(
           '[Airline] Flight $flightNumber: seats=$seats -> available=$available',
         );
 
-        msg.reply(ctx, SeatsAvailabilityReply(available: available));
+        env.reply(msg, SeatsAvailabilityReply(available: available));
 
         if (available) {
           final updatedSeats = Map<String, int>.of(seatsByFlight)

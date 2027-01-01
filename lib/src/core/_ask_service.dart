@@ -5,25 +5,26 @@ import '_time.dart';
 import 'actor_context.dart';
 import 'actor_ref.dart';
 import 'actor_system.dart';
+import 'ask.dart';
 import 'behavior.dart';
-import 'message_envelope.dart';
+import 'envelope.dart';
 import 'scheduler.dart';
 import 'termination.dart';
 
 /// Coordinates request-reply lifecycles (`ask` / `askAsync`), correlation IDs,
 /// [Scheduler] timeouts, and `DeathWatch` failure propagation—intercepting
-/// actor-to-actor replies directly in [ActorCell] while managing temporary
+/// actor-to-actor replies directly in `ActorCell` while managing temporary
 /// responder actors for external callers.
 @internal
 final class AskService {
-  final _ParentAskCoordinator _parentCoordinator;
-  final _ExternalAskCoordinator _externalCoordinator;
+  final _ParentCoordinator _parentCoordinator;
+  final _ExternalCoordinator _externalCoordinator;
 
   AskService({required ActorSystem system})
-      : _parentCoordinator = _ParentAskCoordinator(system: system),
-        _externalCoordinator = _ExternalAskCoordinator(system: system);
+      : _parentCoordinator = _ParentCoordinator(system: system),
+        _externalCoordinator = _ExternalCoordinator(system: system);
 
-  /// Dispatches a typed [request] to [target] and invokes [onDone] upon a
+  /// Dispatches a typed [message] to [target] and invokes [onDone] upon a
   /// matching reply of type [Res], or [onError] if the request times out,
   /// receives an unexpected payload type, or aborts due to actor termination.
   ///
@@ -33,18 +34,18 @@ final class AskService {
   /// receive the reply.
   void ask<Msg, Res>(
     ActorRef<Msg> target,
-    MessageEnvelope<Msg, Res> request, {
+    Ask<Msg, Res> message, {
     required void Function(Res response) onDone,
     required void Function(Object error, StackTrace stackTrace) onError,
     required Duration timeout,
     AnyActorRef? parent,
   }) {
-    MessageEnvelopeUtils.assertUnbound(request);
+    final envelope = Envelope(payload: message);
     if (parent != null) {
       _parentCoordinator.ask(
         parent: parent,
         target: target,
-        request: request,
+        envelope: envelope,
         onDone: onDone,
         onError: onError,
         timeout: timeout,
@@ -55,7 +56,7 @@ final class AskService {
 
     _externalCoordinator.ask(
       target: target,
-      request: request,
+      envelope: envelope,
       onDone: onDone,
       onError: onError,
       timeout: timeout,
@@ -65,23 +66,46 @@ final class AskService {
   /// Inspects an incoming mailbox [message] for [owner] and completes the
   /// corresponding pending request if [message] carries a bound response.
   ///
-  /// Returns `true` if [message] was recognized as a correlated ask response
-  /// (including late arrivals after timeout) so [ActorCell] can bypass
+  /// Returns `true` if [envelope] was recognized as a correlated request-response
+  /// reply (including late arrivals after timeout) so [ActorCell] can bypass
   /// normal [Behavior] dispatch; returns `false` otherwise.
-  bool tryHandleResponse(AnyActorRef owner, Object? message) {
-    if (message is! AnyMessageEnvelope) {
+
+  /// Inspects an incoming mailbox [envelope] for [owner] and completes the
+  /// corresponding pending request if [envelope] carries a correlated reply.
+  ///
+  /// Returns `true` if [envelope] was recognized as a correlated request-response
+  /// reply (including late arrivals after timeout) so [ActorCell] can bypass
+  /// normal [Behavior] dispatch; returns `false` otherwise.
+
+  /// Inspects an incoming mailbox [envelope] for [owner] and completes the
+  /// corresponding pending request if [envelope] carries a correlated reply.
+  ///
+  /// Returns `true` if [envelope] was recognized as a correlated request
+  /// response reply (including late arrivals after timeout) so `ActorCell` can
+  /// bypass/ normal [Behavior] dispatch; returns `false` otherwise.
+  bool tryHandleResponse(AnyActorRef owner, Envelope envelope) {
+    final isRequest = EnvelopeAccessor.getIsRequest(envelope);
+    if (isRequest) {
       return false;
     }
 
-    final correlationId = MessageEnvelopeUtils.getCorrelationId(message);
-    if (correlationId == null || !MessageEnvelopeUtils.hasResponse(message)) {
+    final sender = EnvelopeAccessor.getSender(envelope);
+    if (sender == null) {
+      throw StateError(
+        'Ask reply arrived at $owner without a sender.',
+      );
+    }
+
+    final correlationId = EnvelopeAccessor.getCorrelationId(envelope);
+    final reply = EnvelopeAccessor.getReply(envelope);
+    if (correlationId == null || reply == null) {
       return false;
     }
 
     _parentCoordinator.handleResponse(
       owner,
       correlationId,
-      MessageEnvelopeUtils.getResponse(message),
+      reply,
     );
 
     return true;
@@ -112,10 +136,10 @@ abstract base class _AskEntry<Res> {
     }
 
     switch (payload) {
-      case AskSuccess(:final value):
+      case AskReplySuccess(:final value):
         _deliverSuccess(value);
 
-      case AskFailure(:final error, :final stackTrace):
+      case AskReplyFailure(:final error, :final stackTrace):
         _deliverFailure(error, stackTrace);
     }
   }
@@ -139,21 +163,21 @@ abstract base class _AskEntry<Res> {
   }
 }
 
-final class _ExternalAskCoordinator {
+final class _ExternalCoordinator {
   final ActorSystem _system;
-  final EffectiveSet<_ExternalAskEntry<Object?, Object?>> _entries =
+  final EffectiveSet<_ExternalEntry<Object?, Object?>> _entries =
       EffectiveSet();
 
-  _ExternalAskCoordinator({required ActorSystem system}) : _system = system;
+  _ExternalCoordinator({required ActorSystem system}) : _system = system;
 
   void ask<Msg, Res>({
     required ActorRef<Msg> target,
-    required MessageEnvelope<Msg, Res> request,
+    required Envelope envelope,
     required void Function(Res response) onDone,
     required void Function(Object error, StackTrace stackTrace) onError,
     required Duration? timeout,
   }) {
-    final entry = _ExternalAskEntry<Msg, Res>(
+    final entry = _ExternalEntry<Msg, Res>(
       target: target,
       onDone: onDone,
       onError: onError,
@@ -176,13 +200,13 @@ final class _ExternalAskCoordinator {
       },
     );
 
-    MessageEnvelopeUtils.bindWithReply(request, tempActor);
-    _system.send(target, request as Msg);
+    EnvelopeAccessor.setSender(envelope, tempActor);
+    _system.sendEnvelope(target, envelope);
   }
 
   Behavior<Object?> _buildTempBehavior<Msg, Res>(
     ActorContext<Object?> tempCtx,
-    _ExternalAskEntry<Msg, Res> entry,
+    _ExternalEntry<Msg, Res> entry,
   ) {
     tempCtx.watch<Msg>(
       target: entry.typedTarget,
@@ -197,7 +221,7 @@ final class _ExternalAskCoordinator {
   }
 
   Behavior<Object?> _onTempMessage<Msg, Res>(
-    _ExternalAskEntry<Msg, Res> entry,
+    _ExternalEntry<Msg, Res> entry,
     Object? msg,
   ) {
     if (!_entries.remove(entry)) {
@@ -216,7 +240,7 @@ final class _ExternalAskCoordinator {
       return Behavior.stopped();
     }
 
-    if (msg is! AnyMessageEnvelope || !MessageEnvelopeUtils.hasResponse(msg)) {
+    if (msg is! AskReply) {
       entry.onError(
         StateError(
           'Expected bound response envelope from ${entry.target}, but received ${msg.runtimeType}: $msg',
@@ -227,12 +251,12 @@ final class _ExternalAskCoordinator {
       return Behavior.stopped();
     }
 
-    entry.deliverPayload(MessageEnvelopeUtils.getResponse(msg));
+    entry.deliverPayload(msg);
     return Behavior.stopped();
   }
 
   void _onTempTerminated<Msg, Res>(
-    _ExternalAskEntry<Msg, Res> entry,
+    _ExternalEntry<Msg, Res> entry,
     TerminationReason reason,
   ) {
     if (!_entries.remove(entry)) {
@@ -257,13 +281,13 @@ final class _ExternalAskCoordinator {
   }
 }
 
-final class _ExternalAskEntry<Msg, Res> extends _AskEntry<Res> {
+final class _ExternalEntry<Msg, Res> extends _AskEntry<Res> {
   final ActorRef<Msg> typedTarget;
   final Duration? timeout;
 
   void Function()? unwatchTemp;
 
-  _ExternalAskEntry({
+  _ExternalEntry({
     required ActorRef<Msg> target,
     required super.onDone,
     required super.onError,
@@ -283,21 +307,32 @@ final class _OwnerBucket {
   void Function()? unwatchOwner;
 }
 
-final class _ParentAskCoordinator {
+final class _ParentAskEntry<Res> extends _AskEntry<Res> {
+  Timer? timer;
+  void Function()? unwatchTarget;
+
+  _ParentAskEntry({
+    required super.target,
+    required super.onDone,
+    required super.onError,
+  });
+}
+
+final class _ParentCoordinator {
   final ActorSystem _system;
   final Scheduler _scheduler;
 
   int _nextCorrelationId = 0;
   final Map<AnyActorRef, _OwnerBucket> _buckets = {};
 
-  _ParentAskCoordinator({required ActorSystem system})
+  _ParentCoordinator({required ActorSystem system})
       : _system = system,
         _scheduler = system.scheduler;
 
   void ask<Msg, Res>({
     required AnyActorRef parent,
     required ActorRef<Msg> target,
-    required MessageEnvelope<Msg, Res> request,
+    required Envelope envelope,
     required void Function(Res response) onDone,
     required void Function(Object error, StackTrace stackTrace) onError,
     required Duration? timeout,
@@ -313,16 +348,16 @@ final class _ParentAskCoordinator {
     bucket.entries[correlationId] = entry;
     entry.unwatchTarget = _watchTarget(parent, correlationId, target);
     entry.timer = _scheduleTimeout(parent, correlationId, target, timeout);
-    MessageEnvelopeUtils.bindWithReply(
-      request,
-      parent,
-      correlationId: correlationId,
-    );
-
-    _system.send(target, request as Msg);
+    EnvelopeAccessor.setSender(envelope, parent);
+    EnvelopeAccessor.setCorrelationId(envelope, correlationId);
+    _system.sendEnvelope(target, envelope);
   }
 
-  void handleResponse(AnyActorRef owner, int correlationId, AskReply payload) {
+  void handleResponse(
+    AnyActorRef owner,
+    int correlationId,
+    AskReply payload,
+  ) {
     final entry = _consumeEntry(owner, correlationId);
     if (entry == null) {
       return;
@@ -458,15 +493,4 @@ final class _ParentAskCoordinator {
       },
     );
   }
-}
-
-final class _ParentAskEntry<Res> extends _AskEntry<Res> {
-  Timer? timer;
-  void Function()? unwatchTarget;
-
-  _ParentAskEntry({
-    required super.target,
-    required super.onDone,
-    required super.onError,
-  });
 }

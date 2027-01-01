@@ -376,20 +376,21 @@ Behavior<_CounterMsg> _counterActor(
   int total = 0,
 ]) {
   return Behavior<_CounterMsg>((msg) {
+    final env = ctx.envelope;
     switch (msg) {
       case _Add(:final delta):
         return _counterActor(ctx, total + delta);
 
       case _GetTotal():
-        msg.reply(ctx, total);
+        env.reply(msg, total);
         return Behavior.same();
 
       case _GetLabel():
-        msg.reply(ctx, 'total=$total');
+        env.reply(msg, 'total=$total');
         return Behavior.same();
 
       case _GetIsolateHash():
-        msg.reply(ctx, Isolate.current.hashCode);
+        env.reply(msg, Isolate.current.hashCode);
         return Behavior.same();
 
       case _CrashTyped():
@@ -417,18 +418,20 @@ Behavior<_CounterMsg> _counterActor(
 
       case _SubtractWithLimit(:final amount):
         if (total < amount) {
-          msg.replyError(
-            ctx,
+          env.replyError(
+            msg,
             ArgumentError.value(amount, 'amount', 'Insufficient total'),
           );
           return Behavior.same();
         }
+
         final next = total - amount;
-        msg.reply(ctx, next);
+        env.reply(msg, next);
+
         return _counterActor(ctx, next);
 
       case _PingVoid():
-        msg.reply(ctx, null);
+        env.reply(msg, null);
         return Behavior.same();
     }
   });
@@ -458,42 +461,34 @@ Future<TerminationReason> _watchUntilTerminated(
   return completer.future.timeout(const Duration(seconds: 5));
 }
 
-final class _Add extends _CounterMsg with MessageEnvelope<_CounterMsg, void> {
+final class _Add extends _CounterMsg {
   final int delta;
   _Add(this.delta);
 }
 
-sealed class _CounterMsg implements IMessageEnvelope {}
+sealed class _CounterMsg {}
 
-final class _CrashAsync extends _CounterMsg
-    with MessageEnvelope<_CounterMsg, void> {}
+final class _CrashAsync extends _CounterMsg {}
 
-final class _CrashTyped extends _CounterMsg
-    with MessageEnvelope<_CounterMsg, void> {}
+final class _CrashTyped extends _CounterMsg {}
 
-final class _CrashUnsendable extends _CounterMsg
-    with MessageEnvelope<_CounterMsg, void> {}
+final class _CrashUnsendable extends _CounterMsg {}
 
 final class _GetIsolateHash extends _CounterMsg
-    with MessageEnvelope<_CounterMsg, int> {}
+    implements Ask<_CounterMsg, int> {}
 
-final class _GetLabel extends _CounterMsg
-    with MessageEnvelope<_CounterMsg, String> {}
+final class _GetLabel extends _CounterMsg implements Ask<_CounterMsg, String> {}
 
-final class _GetTotal extends _CounterMsg
-    with MessageEnvelope<_CounterMsg, int> {}
+final class _GetTotal extends _CounterMsg implements Ask<_CounterMsg, int> {}
 
-final class _KillIsolate extends _CounterMsg
-    with MessageEnvelope<_CounterMsg, void> {}
+final class _KillIsolate extends _CounterMsg {}
 
-final class _PingVoid extends _CounterMsg
-    with MessageEnvelope<_CounterMsg, void> {}
+final class _PingVoid extends _CounterMsg implements Ask<_CounterMsg, void> {}
 
-final class _StopSelf extends _CounterMsg
-    with MessageEnvelope<_CounterMsg, void> {}
+final class _StopSelf extends _CounterMsg {}
 
 final class _SubtractWithLimit extends _CounterMsg
-    with MessageEnvelope<_CounterMsg, int> {
+    implements Ask<_CounterMsg, int> {
   final int amount;
   _SubtractWithLimit(this.amount);
 }

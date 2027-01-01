@@ -186,7 +186,9 @@ final class TaskCoordinator<Arg, Res> {
   TaskCoordinator._(this._system, this._ref);
 
   /// The underlying [ActorRef] backing this coordinator actor.
-  ActorRef<Object?> get ref => _ref;
+  ActorRef<Object?> get ref {
+    return _ref;
+  }
 
   /// Cancels any pending debounce timer, clears queued tasks, and aborts the
   /// currently running task's `AbortController` without stopping the
@@ -427,8 +429,12 @@ final class _TaskCoordinatorMachine<Arg, Res> {
     _activeAbort = controller;
     ctx.pipeToSelf(
       task(arg, controller.signal),
-      onDone: (res) => _TaskSucceeded<Arg, Res>(generation, arg, res),
-      onError: (err, st) => _TaskFailed(generation, arg, err, st),
+      onDone: (res) {
+        return _TaskSucceeded<Arg, Res>(generation, arg, res);
+      },
+      onError: (err, st) {
+        return _TaskFailed(generation, arg, err, st);
+      },
     );
   }
 }
@@ -493,15 +499,17 @@ extension TaskCoordinatorContextExtension<Msg> on ActorContext<Msg> {
   }) {
     final ref = spawn<Object?>(
       name,
-      (ctx) => createTaskCoordinatorBehavior<Arg, Res>(
-        ctx,
-        task: task,
-        strategy: strategy,
-        onDone: onDone,
-        onError: onError,
-        onDropped: onDropped,
-        debounce: debounce,
-      ),
+      (ctx) {
+        return createTaskCoordinatorBehavior<Arg, Res>(
+          ctx,
+          task: task,
+          strategy: strategy,
+          onDone: onDone,
+          onError: onError,
+          onDropped: onDropped,
+          debounce: debounce,
+        );
+      },
     );
 
     return TaskCoordinator<Arg, Res>._(system, ref);
@@ -548,15 +556,17 @@ extension TaskCoordinatorSystemExtension on ActorSystem {
   }) {
     final ref = spawn<Object?>(
       name,
-      (ctx) => createTaskCoordinatorBehavior<Arg, Res>(
-        ctx,
-        task: task,
-        strategy: strategy,
-        onDone: onDone,
-        onError: onError,
-        onDropped: onDropped,
-        debounce: debounce,
-      ),
+      (ctx) {
+        return createTaskCoordinatorBehavior<Arg, Res>(
+          ctx,
+          task: task,
+          strategy: strategy,
+          onDone: onDone,
+          onError: onError,
+          onDropped: onDropped,
+          debounce: debounce,
+        );
+      },
     );
 
     return TaskCoordinator<Arg, Res>._(this, ref);

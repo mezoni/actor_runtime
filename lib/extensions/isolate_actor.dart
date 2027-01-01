@@ -4,7 +4,7 @@ import 'dart:isolate';
 
 import '../actors.dart';
 
-void _isolateWorkerEntry<Msg extends IMessageEnvelope>(_WorkerInit<Msg> init) {
+void _isolateWorkerEntry<Msg>(_WorkerInit<Msg> init) {
   _WorkerRuntime<Msg>(init).start();
 }
 
@@ -53,7 +53,7 @@ final class _IsolateCrashed {
   _IsolateCrashed(this.error, this.stackTrace);
 }
 
-final class _IsolateProxySession<Msg extends IMessageEnvelope> {
+final class _IsolateProxySession<Msg> {
   final ActorSystem system;
   final String name;
   final BehaviorFactory<Msg> factory;
@@ -80,7 +80,7 @@ final class _IsolateProxySession<Msg extends IMessageEnvelope> {
       name,
       (ctx) {
         ctx.onStop(_terminateLocal);
-        return Behavior<Object?>(_onProxyMessage);
+        return Behavior<Object?>((rawMsg) => _onProxyMessage(ctx, rawMsg));
       },
     );
 
@@ -164,17 +164,16 @@ final class _IsolateProxySession<Msg extends IMessageEnvelope> {
         _workerPort = workerPort;
         _scheduleFlush();
 
-      case _IsolateSend(:final target, :final payload):
-        if (payload is AnyMessageEnvelope) {
-          final hostCorrelationId =
-              MessageEnvelopeUtils.getHostCorrelationId(payload);
-          MessageEnvelopeUtils.setHostCorrelationId(payload, null);
-          MessageEnvelopeUtils.setCorrelationId(payload, hostCorrelationId);
-        }
+      case _IsolateSend(:final target, :final hostCorrelationId, :final reply):
+        final responseEnvelope = Envelope(
+          payload: null,
+          sender: _rawProxyRef,
+          correlationId: hostCorrelationId,
+        );
 
-        if (system.activeActors.contains(target)) {
-          system.send(target, payload);
-        }
+        EnvelopeAccessor.setIsRequest(responseEnvelope, false);
+        EnvelopeAccessor.setReply(responseEnvelope, reply);
+        system.sendEnvelope(target, responseEnvelope);
 
       case _IsolateCompleted():
         _terminateLocal();
@@ -193,20 +192,22 @@ final class _IsolateProxySession<Msg extends IMessageEnvelope> {
     }
   }
 
-  Behavior<Object?> _onProxyMessage(Object? rawMsg) {
+  Behavior<Object?> _onProxyMessage(ActorContext<Object?> ctx, Object? rawMsg) {
     if (rawMsg is _ProxyCrashSignal) {
       Error.throwWithStackTrace(rawMsg.error, rawMsg.stackTrace);
     }
 
     final msg = rawMsg as Msg;
-    final env = msg.getMessageEnvelope();
-    if (MessageEnvelopeUtils.getContract(env) == MessagingContract.unbound) {
-      throw StateError(
-        'Message ${msg.runtimeType} has unbound contract.',
-      );
-    }
-
-    _enqueueEnvelope(_RemoteEnvelope<Msg>(msg));
+    final env = ctx.envelope;
+    final sender = EnvelopeAccessor.getSender(env);
+    final correlationId = EnvelopeAccessor.getCorrelationId(env);
+    _enqueueEnvelope(
+      _RemoteEnvelope<Msg>(
+        msg,
+        hostReplyTo: sender,
+        hostCorrelationId: correlationId,
+      ),
+    );
     return Behavior.same();
   }
 
@@ -230,7 +231,10 @@ final class _IsolateProxySession<Msg extends IMessageEnvelope> {
         ),
         onError: _mainPort.sendPort,
         onExit: _mainPort.sendPort,
-      ).then(_onIsolateSpawned, onError: _onIsolateSpawnFailed),
+      ).then(
+        _onIsolateSpawned,
+        onError: _onIsolateSpawnFailed,
+      ),
     );
   }
 
@@ -257,9 +261,10 @@ final class _IsolateReady {
 
 final class _IsolateSend {
   final AnyActorRef target;
-  final Object? payload;
+  final int? hostCorrelationId;
+  final AskReply reply;
 
-  _IsolateSend(this.target, this.payload);
+  _IsolateSend(this.target, this.hostCorrelationId, this.reply);
 }
 
 final class _ProxyCrashSignal {
@@ -271,15 +276,21 @@ final class _ProxyCrashSignal {
 
 final class _RemoteEnvelope<Msg> {
   final Msg payload;
+  final AnyActorRef? hostReplyTo;
+  final int? hostCorrelationId;
 
-  _RemoteEnvelope(this.payload);
+  _RemoteEnvelope(
+    this.payload, {
+    this.hostReplyTo,
+    this.hostCorrelationId,
+  });
 }
 
 final class _ShutdownIsolate {
   const _ShutdownIsolate();
 }
 
-final class _WorkerInit<Msg extends IMessageEnvelope> {
+final class _WorkerInit<Msg> {
   final String name;
   final BehaviorFactory<Msg> factory;
   final SendPort mainPort;
@@ -291,7 +302,7 @@ final class _WorkerInit<Msg extends IMessageEnvelope> {
   });
 }
 
-final class _WorkerRuntime<Msg extends IMessageEnvelope> {
+final class _WorkerRuntime<Msg> {
   final _WorkerInit<Msg> init;
   final ReceivePort _receivePort = ReceivePort();
   final ActorSystem _system = ActorSystem();
@@ -320,19 +331,20 @@ final class _WorkerRuntime<Msg extends IMessageEnvelope> {
 
   void _dispatchEnvelope(_RemoteEnvelope<Object?> envelope) {
     final payload = envelope.payload as Msg;
-    final env = payload.getMessageEnvelope();
-    if (MessageEnvelopeUtils.getContract(env) != MessagingContract.withReply) {
+    final hostReplyTo = envelope.hostReplyTo;
+    if (hostReplyTo == null) {
       _system.send(_workerActor, payload);
       return;
     }
 
-    final hostReplyTo = MessageEnvelopeUtils.getReplyTo(env);
-    final hostCorrelationId = MessageEnvelopeUtils.getCorrelationId(env);
-    final bridge = _spawnReplyBridge(hostReplyTo);
-    MessageEnvelopeUtils.rebindReplyTo(env, bridge);
-    MessageEnvelopeUtils.setHostCorrelationId(env, hostCorrelationId);
-    MessageEnvelopeUtils.setCorrelationId(env, null);
-    _system.send(_workerActor, payload);
+    final bridge = _spawnReplyBridge(hostReplyTo, envelope.hostCorrelationId);
+    _system.sendEnvelope(
+      _workerActor,
+      Envelope(
+        payload: payload,
+        sender: bridge,
+      ),
+    );
   }
 
   void _onControlMessage(Object? raw) {
@@ -387,12 +399,17 @@ final class _WorkerRuntime<Msg extends IMessageEnvelope> {
     );
   }
 
-  ActorRef<Object?> _spawnReplyBridge(AnyActorRef hostReplyTo) {
+  ActorRef<Object?> _spawnReplyBridge(
+    AnyActorRef hostReplyTo,
+    int? hostCorrelationId,
+  ) {
     return _system.spawn<Object?>(
       'ReplyBridge',
       (_) {
         return Behavior<Object?>((reply) {
-          init.mainPort.send(_IsolateSend(hostReplyTo, reply));
+          init.mainPort.send(
+            _IsolateSend(hostReplyTo, hostCorrelationId, reply as AskReply),
+          );
           return Behavior.stopped();
         });
       },
@@ -427,7 +444,7 @@ extension IsolateActorExtension on ActorSystem {
   ///
   /// Returns an [ActorRef] for communicating with and managing the
   /// isolate-hosted actor.
-  ActorRef<Msg> spawnInIsolate<Msg extends IMessageEnvelope>(
+  ActorRef<Msg> spawnInIsolate<Msg>(
     String name,
     BehaviorFactory<Msg> factory,
   ) {

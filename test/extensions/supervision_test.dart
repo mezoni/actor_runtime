@@ -24,10 +24,11 @@ void main() {
         (ctx) {
           final myGen = ++generation;
           return Behavior((msg) {
+            final env = ctx.envelope;
             if (msg.cmd == 'boom') {
               throw StateError('Crash in gen $myGen');
             }
-            msg.reply(ctx, 'gen$myGen:${msg.cmd}');
+            env.reply(msg, 'gen$myGen:${msg.cmd}');
             return Behavior.same();
           });
         },
@@ -456,10 +457,51 @@ void main() {
       kit.advanceTime(const Duration(seconds: 6));
       expect(kit.logs.where((l) => l.contains('[DeadLetter]')), isEmpty);
     });
+
+    test(
+        '10. During (Backoff): crashes supervisor with StateError when stashCapacity is exceeded',
+        () {
+      final kit = ActorTestKit();
+      addTearDown(kit.disposeAndVerify);
+
+      final watcher = kit.createProbe<String>('Watcher');
+      final service = kit.system.spawnSupervised<String>(
+        'BoundedService',
+        stashCapacity: 2,
+        strategy: const BackoffRestartStrategy(
+          minBackoff: Duration(seconds: 1),
+          maxBackoff: Duration(seconds: 5),
+        ),
+        (ctx) => Behavior((msg) {
+          if (msg == 'boom') {
+            throw StateError('crash');
+          }
+          return Behavior.same();
+        }),
+      );
+
+      watcher.watch(service);
+
+      // Crash the child so the supervisor enters the backoff restarting state.
+      kit.system.send(service, 'boom');
+      kit.flush();
+
+      // First 2 messages fit within stashCapacity (2).
+      kit.system.send(service, 'msg_1');
+      kit.system.send(service, 'msg_2');
+      kit.flush();
+
+      // 3rd message exceeds stashCapacity and crashes the supervisor.
+      kit.system.send(service, 'msg_3');
+      kit.flush();
+
+      watcher.expectTerminated(service);
+      expect(kit.system.activeActors.contains(service), isFalse);
+    });
   });
 }
 
-final class _CmdReq with MessageEnvelope<_CmdReq, String> {
+final class _CmdReq implements Ask<_CmdReq, String> {
   final String cmd;
 
   _CmdReq(this.cmd);
