@@ -29,9 +29,12 @@ class ActorTestKit {
             VirtualTimeScheduler(maxTasksPerAdvance: maxTasksPerAdvance) {
     system = ActorSystem(
       scheduler: scheduler,
-      onLog: logs.add,
       onEvent: events.add,
     );
+
+    system.logger.listen((record) {
+      logs.add(record.toString());
+    });
   }
 
   /// Advances virtual time by [duration], synchronously executing all scheduled

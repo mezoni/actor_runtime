@@ -4,7 +4,8 @@ import 'package:actor_runtime/actors.dart';
 import 'package:actor_runtime/extensions/task_coordinator.dart';
 
 Future<void> main() async {
-  final system = ActorSystem(onLog: print);
+  final system = ActorSystem();
+  system.logger.listen(print);
 
   await _runSearchSwitchLatest(system);
   await _runPaymentDropMutex(system);

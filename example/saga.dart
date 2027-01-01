@@ -18,7 +18,8 @@ final class CheckoutData {
 }
 
 Future<void> main() async {
-  final system = ActorSystem(onLog: (l) => print('  $l'));
+  final system = ActorSystem();
+  system.logger.listen((log) => print('  $log'));
 
   final result = await system.runSaga<CheckoutData>(
     'CheckoutSaga',

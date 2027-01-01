@@ -6,6 +6,7 @@ import '_death_watch_service.dart';
 import 'actor_context.dart';
 import 'actor_ref.dart';
 import 'behavior.dart';
+import 'logger.dart';
 import 'scheduler.dart';
 import 'termination.dart';
 
@@ -16,7 +17,7 @@ final class ActorLifecycleService {
   final Scheduler _scheduler;
   final DeathWatchService _deathWatch;
   final AskService _askService;
-  final void Function(String log)? _onLog;
+  final Logger _logger;
   final Map<AnyActorRef, ActorCell> _cells = {};
   int _rootSpawnCounter = 0;
 
@@ -25,11 +26,11 @@ final class ActorLifecycleService {
     required Scheduler scheduler,
     required DeathWatchService deathWatch,
     required AskService askService,
-    void Function(String log)? onLog,
+    required Logger logger,
   })  : _scheduler = scheduler,
         _deathWatch = deathWatch,
         _askService = askService,
-        _onLog = onLog;
+        _logger = logger;
 
   /// Total number of currently active actors tracked by the runtime.
   int get activeActorCount {
@@ -128,11 +129,22 @@ final class ActorLifecycleService {
       terminate(child, const ForcefullyStopped(StopCause.parentStopped));
     }
 
-    _onLog?.call('[System] Actor $target terminated ($reason).');
+    _logger.logInfo(
+      'System',
+      'Actor $target terminated ($reason).',
+      tag: 'Termination',
+    );
+
     try {
       cell.dispose();
     } on Object catch (error, stackTrace) {
-      _onLog?.call('[System] Error in onStop for $target: $error\n$stackTrace');
+      _logger.logError(
+        'System',
+        'Error in onStop for $target',
+        tag: 'Termination',
+        error: error,
+        stackTrace: stackTrace,
+      );
     } finally {
       _deathWatch.notifyTerminated(target, reason);
     }
@@ -214,7 +226,7 @@ final class ActorLifecycleService {
       behavior: Behavior.stopped(),
       askService: _askService,
       lifecycleService: this,
-      onLog: _onLog,
+      logger: _logger,
       parent: parent,
       lastEventId: creationEventId,
       idleTimeout: idleTimeout,

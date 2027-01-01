@@ -51,8 +51,10 @@ Future<void> _runScenario({
 }) async {
   print('=== $label ===');
   final registry = _buildRegistry();
-  final serverSystem = ActorSystem(onLog: (msg) => print('[Server] $msg'));
-  final clientSystem = ActorSystem(onLog: (msg) => print('[Client] $msg'));
+  final serverSystem = ActorSystem();
+  final clientSystem = ActorSystem();
+  serverSystem.logger.listen((msg) => print('[Server] $msg'));
+  clientSystem.logger.listen((msg) => print('[Client] $msg'));
 
   final serverNode = ActorNode(
     system: serverSystem,

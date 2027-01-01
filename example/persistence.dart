@@ -103,7 +103,8 @@ Behavior<AccountCmd> createBankAccount(
 
 Future<void> main() async {
   final journal = InMemoryEventJournal();
-  final system = ActorSystem(onLog: (log) => print('  $log'));
+  final system = ActorSystem();
+  system.logger.listen((log) => print('  $log'));
 
   // Wrap the Event-Sourced actor in a Supervisor so crashes trigger automatic recovery
   final account = system.spawnSupervised<AccountCmd>(

@@ -250,8 +250,10 @@ final class _GroupRouterMachine<Msg> {
 
   void route(Msg message) {
     if (_active.isEmpty) {
-      ctx.system.log(
-        '[Router] ${ctx.self} dropped ${message.runtimeType} (reason: group is empty).',
+      ctx.logger.logInfo(
+        'Router',
+        '${message.runtimeType} for ${ctx.self} dropped (reason: group is empty).',
+        tag: 'DeadLetter',
       );
 
       return;
@@ -325,8 +327,10 @@ final class _PoolRouterMachine<Msg> {
 
   void route(Msg message) {
     if (_activeWorkers.isEmpty) {
-      ctx.system.log(
-        '[Router] ${ctx.self} dropped ${message.runtimeType} (reason: no active workers).',
+      ctx.logger.logInfo(
+        'Router',
+        '${ctx.self} dropped ${message.runtimeType} (reason: no active workers).',
+        tag: 'EmptyPool',
       );
 
       return;

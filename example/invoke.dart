@@ -74,7 +74,7 @@ Future<String> _fetch(
 Behavior<ProfileMsg> profileLoaderBehavior(ActorContext<ProfileMsg> ctx) {
   final actorAbort = AbortController();
   ctx.onStop(actorAbort.abort);
-
+  final logger = ctx.logger;
   return Behavior((msg) {
     switch (msg) {
       case LoadProfile(
@@ -83,7 +83,10 @@ Behavior<ProfileMsg> profileLoaderBehavior(ActorContext<ProfileMsg> ctx) {
           :final timeout,
           :final throwError,
         ):
-        ctx.system.log('[Loader] Starting fetch for "$userId"...');
+        logger.logInfo(
+          'Loader',
+          'Starting fetch for "$userId"...',
+        );
 
         Invoke<String, String>(
           name: 'fetch:$userId',
@@ -105,22 +108,23 @@ Behavior<ProfileMsg> profileLoaderBehavior(ActorContext<ProfileMsg> ctx) {
         return Behavior.same();
 
       case _ProfileLoaded(:final data):
-        ctx.system.log('[Loader] Success -> $data');
+        logger.logInfo('Loader', 'Success -> $data');
         return Behavior.same();
 
       case _ProfileTimedOut(:final userId):
-        ctx.system.log('[Loader] Timeout for "$userId"');
+        logger.logInfo('Loader', 'Timeout for "$userId"');
         return Behavior.same();
 
       case _ProfileFailed(:final error):
-        ctx.system.log('[Loader] Failed -> $error');
+        logger.logInfo('Loader', 'Failed -> $error');
         return Behavior.same();
     }
   });
 }
 
 Future<void> main() async {
-  final system = ActorSystem(onLog: print);
+  final system = ActorSystem();
+  system.logger.listen(print);
   final loader = system.spawn<ProfileMsg>('loader', profileLoaderBehavior);
 
   // 1. Fast request -> completes normally via onDone.

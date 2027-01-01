@@ -267,8 +267,11 @@ void main() {
     test('all onStop listeners execute and errors are logged when one throws',
         () {
       final logs = <String>[];
-      final system = ActorSystem(onLog: logs.add);
+      final system = ActorSystem();
       final events = <String>[];
+      system.logger.listen((record) {
+        logs.add(record.toString());
+      });
 
       final ref = system.spawn<String>('failing_stop_hooks', (ctx) {
         ctx.onStop(() => events.add('first'));

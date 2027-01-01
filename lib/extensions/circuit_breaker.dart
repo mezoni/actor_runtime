@@ -517,8 +517,10 @@ final class _CircuitBreakerMachine {
         _trialInFlight = false;
     }
 
-    ctx.system
-        .log('[CircuitBreaker] ${ctx.self}: ${prev.name} -> ${next.name}');
+    ctx.logger.logInfo(
+      'CircuitBreaker',
+      '${ctx.self}: ${prev.name} -> ${next.name}',
+    );
     onStateChange?.call(prev, next);
   }
 

@@ -401,8 +401,10 @@ final class _SupervisorMachine<Msg> {
     _cancelBackoffReset();
     for (final env in _stash.drain()) {
       final payload = EnvelopeAccessor.getPayload(env);
-      ctx.system.log(
-        '[DeadLetter] $payload for ${ctx.self} dropped (reason: supervisor stopped).',
+      ctx.logger.logInfo(
+        'Supervisor',
+        '${payload.runtimeType} for ${ctx.self} dropped (reason: supervisor stopped).',
+        tag: 'DeadLetter',
       );
     }
   }
@@ -423,16 +425,24 @@ final class _SupervisorMachine<Msg> {
     _cancelBackoffReset();
     switch (strategy) {
       case StopStrategy():
-        ctx.system.log(
-          '[Supervisor] ${ctx.self} stopping after child crash: $error',
+        ctx.logger.logError(
+          'Supervisor',
+          '${ctx.self} stopping after child crash.',
+          tag: 'Crash',
+          error: error,
+          stackTrace: stackTrace,
         );
 
         _dispose();
         return _SupervisorDecision.stopSupervisor;
 
       case EscalateStrategy():
-        ctx.system.log(
-          '[Supervisor] ${ctx.self} escalating child crash: $error',
+        ctx.logger.logError(
+          'Supervisor',
+          '${ctx.self} escalating child crash.',
+          tag: 'Escalate',
+          error: error,
+          stackTrace: stackTrace,
         );
 
         _dispose();
@@ -441,16 +451,24 @@ final class _SupervisorMachine<Msg> {
       case RestartStrategy():
         final cfg = strategy as RestartStrategy;
         if (_exceedsRestartWindow(cfg)) {
-          ctx.system.log(
-            '[Supervisor] ${ctx.self} exceeded maxRestarts (${cfg.maxRestarts}); stopping.',
+          ctx.logger.logError(
+            'Supervisor',
+            '${ctx.self} exceeded maxRestarts (${cfg.maxRestarts}); stopping.',
+            tag: 'MaxRestarts',
+            error: error,
+            stackTrace: stackTrace,
           );
 
           _dispose();
           return _SupervisorDecision.stopSupervisor;
         }
 
-        ctx.system.log(
-          '[Supervisor] ${ctx.self} restarting $childName immediately after crash: $error',
+        ctx.logger.logWarning(
+          'Supervisor',
+          '${ctx.self} restarting $childName immediately after crash.',
+          tag: 'Restart',
+          error: error,
+          stackTrace: stackTrace,
         );
 
         spawnChild();
@@ -460,8 +478,12 @@ final class _SupervisorMachine<Msg> {
         final cfg = strategy as BackoffRestartStrategy;
         final maxAttempts = cfg.maxRestarts;
         if (maxAttempts != null && _backoffAttempt >= maxAttempts) {
-          ctx.system.log(
-            '[Supervisor] ${ctx.self} exceeded backoff maxRestarts ($maxAttempts); stopping.',
+          ctx.logger.logError(
+            'Supervisor',
+            '${ctx.self} exceeded backoff maxRestarts ($maxAttempts); stopping.',
+            tag: 'MaxRestarts',
+            error: error,
+            stackTrace: stackTrace,
           );
           _dispose();
           return _SupervisorDecision.stopSupervisor;
@@ -469,8 +491,12 @@ final class _SupervisorMachine<Msg> {
 
         final delay = _computeBackoffDelay(cfg);
         _backoffAttempt++;
-        ctx.system.log(
-          '[Supervisor] ${ctx.self} scheduling restart #$_backoffAttempt for $childName in $delay ($error)',
+        ctx.logger.logWarning(
+          'Supervisor',
+          '${ctx.self} scheduling restart #$_backoffAttempt for $childName in $delay.',
+          tag: 'BackoffRestart',
+          error: error,
+          stackTrace: stackTrace,
         );
 
         _scheduleRestart(delay);

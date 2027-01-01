@@ -6,7 +6,8 @@ import 'package:actor_runtime/extensions/abort_controller.dart';
 import 'package:actor_runtime/extensions/isolate_worker.dart';
 
 Future<void> main() async {
-  final system = ActorSystem(onLog: (log) => print('  $log'));
+  final system = ActorSystem();
+  system.logger.listen((log) => print('  $log'));
 
   await _runComputeExample();
   print('\n--------------------------------------------------\n');

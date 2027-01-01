@@ -162,7 +162,7 @@ Future<int> _runActorAsk(ActorSystem system, int count) async {
           ctx.ask<_TimeAskMsg, Duration>(
             responder,
             _AskTimeReq(),
-            timeout: const Duration(seconds: 500000000000),
+            timeout: const Duration(seconds: 5),
             onDone: (_) {
               remaining--;
               if (remaining > 0) {

@@ -8,7 +8,8 @@ import 'package:actor_runtime/extensions/fsm_behavior_logic.dart';
 /// Demonstrates authoring an actor with [FsmBehaviorLogic] for state-scoped
 /// lifecycle hooks, `invoke`, cancellation, and timeouts.
 Future<void> main() async {
-  final system = ActorSystem(onLog: print);
+  final system = ActorSystem();
+  system.logger.listen(print);
   final fsm = Fsm.spawn<SessionMsg, SessionData, SessionState>(
     system,
     'session_sm',
@@ -132,7 +133,10 @@ final class SessionStateMachine
 
   @override
   void onStop() {
-    context.system.log('[SessionFSM] FSM stopped.');
+    context.system.logger.logInfo(
+      'SessionFSM',
+      'FSM stopped.',
+    );
   }
 
   @override

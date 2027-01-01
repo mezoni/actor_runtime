@@ -63,15 +63,27 @@ extension ActorSystemExtension on ActorSystem {
       (value) {
         try {
           send(target, onData(value), activatorEventId: capturedActivatorId);
-        } catch (e) {
-          log('[PipeStreamError] Exception in onData mapper for $target: $e');
+        } catch (e, s) {
+          logger.logError(
+            'System',
+            'Exception in onData mapper for $target: $e',
+            tag: 'PipeStreamError',
+            error: e,
+            stackTrace: s,
+          );
         }
       },
       onError: (Object err, StackTrace st) {
         try {
           send(target, onError(err, st), activatorEventId: capturedActivatorId);
-        } catch (e) {
-          log('[PipeStreamError] Exception in onError mapper for $target: $e');
+        } catch (e, s) {
+          logger.logError(
+            'System',
+            'Exception in onError mapper for $target: $e',
+            tag: 'PipeStreamError',
+            error: e,
+            stackTrace: s,
+          );
         }
       },
       onDone: onDone == null
@@ -79,8 +91,14 @@ extension ActorSystemExtension on ActorSystem {
           : () {
               try {
                 send(target, onDone(), activatorEventId: capturedActivatorId);
-              } catch (e) {
-                log('[PipeStreamError] Exception in onDone mapper for $target: $e');
+              } catch (e, s) {
+                logger.logError(
+                  'System',
+                  'Exception in onDone mapper for $target: $e',
+                  tag: 'PipeStreamError',
+                  error: e,
+                  stackTrace: s,
+                );
               }
             },
     );
@@ -105,15 +123,27 @@ extension ActorSystemExtension on ActorSystem {
       (value) {
         try {
           send(target, onDone(value), activatorEventId: capturedActivatorId);
-        } catch (e) {
-          log('[PipeError] Exception in onDone mapper for $target: $e');
+        } catch (e, s) {
+          logger.logError(
+            'System',
+            'Exception in onDone mapper for $target: $e',
+            tag: 'PipeError',
+            error: e,
+            stackTrace: s,
+          );
         }
       },
       onError: (Object err, StackTrace st) {
         try {
           send(target, onError(err, st), activatorEventId: capturedActivatorId);
-        } catch (e) {
-          log('[PipeError] Exception in onError mapper for $target: $e');
+        } catch (e, s) {
+          logger.logError(
+            'System',
+            'Exception in onError mapper for $target: $e',
+            tag: 'PipeError',
+            error: e,
+            stackTrace: s,
+          );
         }
       },
     ));

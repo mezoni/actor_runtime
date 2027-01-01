@@ -188,12 +188,14 @@ class ActorNode {
       final targetPath = frame['target'] as String;
       final messageMap = (frame['message'] as Map).cast<String, Object?>();
       final replyPath = frame['replyPath'] as String?;
-
       final targetActor = _exposedActors[targetPath];
       if (targetActor == null) {
-        system.log(
-          '[RemoteDeadLetter] No local actor exposed at "$targetPath".',
+        system.logger.logInfo(
+          'RemoteNode',
+          'No local actor exposed at "$targetPath".',
+          tag: 'RemoteDeadLetter',
         );
+
         return;
       }
 
@@ -209,8 +211,14 @@ class ActorNode {
       } else {
         system.send(targetActor, decodedMessage);
       }
-    } catch (e, st) {
-      system.log('[RemoteError] Failed to dispatch incoming frame: $e\n$st');
+    } catch (e, s) {
+      system.logger.logError(
+        'RemoteNode',
+        'Failed to dispatch incoming frame: $e',
+        tag: 'RemoteError',
+        error: e,
+        stackTrace: s,
+      );
     }
   }
 

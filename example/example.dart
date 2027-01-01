@@ -42,6 +42,7 @@ Behavior<AirlineMsg> airlineBehavior(
   ActorContext<AirlineMsg> ctx,
   Map<String, int> seatsByFlight,
 ) {
+  final logger = ctx.logger;
   return Behavior((msg) {
     switch (msg) {
       case CheckSeatsRequest(
@@ -51,8 +52,9 @@ Behavior<AirlineMsg> airlineBehavior(
         ):
         final seats = seatsByFlight[flightNumber] ?? 0;
         final available = seats > 0;
-        ctx.system.log(
-          '[Airline] Flight $flightNumber ($correlationId): seats=$seats -> available=$available',
+        logger.logInfo(
+          'Airline',
+          'Flight $flightNumber ($correlationId): seats=$seats -> available=$available',
         );
 
         ctx.send(
@@ -80,12 +82,15 @@ Behavior<OrderMsg> orderServiceBehavior(
   required ActorRef<AirlineMsg> airline,
   Map<String, String> pendingOrders = const {},
 }) {
+  final logger = ctx.logger;
   return Behavior((msg) {
     switch (msg) {
       case CreateOrder(:final orderId, :final flightNumber):
         final correlationId = 'req-$orderId';
-        ctx.system
-            .log('[Orders] Checking flight $flightNumber ($correlationId)...');
+        logger.logInfo(
+          'Orders',
+          'Checking flight $flightNumber ($correlationId)...',
+        );
 
         ctx.send(
           airline,
@@ -109,7 +114,10 @@ Behavior<OrderMsg> orderServiceBehavior(
         }
 
         final status = available ? 'CONFIRMED' : 'REJECTED (no seats)';
-        ctx.system.log('[Orders] Order $correlationId for $flight -> $status');
+        logger.logInfo(
+          'Orders',
+          'Order $correlationId for $flight -> $status',
+        );
 
         final updated = Map<String, String>.of(pendingOrders)
           ..remove(correlationId);
@@ -125,7 +133,8 @@ Behavior<OrderMsg> orderServiceBehavior(
 /// Demonstrates the Request-Reply pattern using `replyTo` and `correlationId`
 /// between two functional actors.
 Future<void> main() async {
-  final system = ActorSystem(onLog: print);
+  final system = ActorSystem();
+  system.logger.listen(print);
 
   final airline = system.spawn<AirlineMsg>(
     'airline_service',

@@ -12,7 +12,8 @@ final class QueryUser extends DbMsg implements Ask<DbMsg, String> {
 }
 
 Future<void> main() async {
-  final system = ActorSystem(onLog: (log) => print('  $log'));
+  final system = ActorSystem();
+  system.logger.listen((log) => print('  $log'));
 
   var dbConnectionHealthy = false;
   var bootCount = 0;

@@ -169,9 +169,12 @@ void main() {
         () {
       final brokenSystem = ActorSystem(
         scheduler: kit.scheduler,
-        onLog: kit.logs.add,
         onEvent: (_) => throw StateError('tracer failed'),
       );
+
+      brokenSystem.logger.listen((record) {
+        kit.logs.add(record.toString());
+      });
 
       var delivered = false;
       final actor = brokenSystem.spawn<String>('actor', (_) {

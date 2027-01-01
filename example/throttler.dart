@@ -4,7 +4,8 @@ import 'package:actor_runtime/actors.dart';
 import 'package:actor_runtime/extensions/throttler.dart';
 
 Future<void> main() async {
-  final system = ActorSystem(onLog: (log) => print('  $log'));
+  final system = ActorSystem();
+  system.logger.listen((log) => print('  $log'));
 
   // Target worker simulating an SMS/Push gateway with a strict rate limit
   final notificationWorker = system.spawn<String>('NotificationGateway', (ctx) {

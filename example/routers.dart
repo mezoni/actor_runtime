@@ -14,7 +14,8 @@ final class ProcessOrder extends TaskMsg {
 final class ReloadConfig extends TaskMsg {}
 
 Future<void> main() async {
-  final system = ActorSystem(onLog: (log) => print('  $log'));
+  final system = ActorSystem();
+  system.logger.listen((log) => print('  $log'));
 
   // 1. ConsistentHash Pool: orders from the same customer ALWAYS go to the same worker
   final orderPool = system.spawnPool<TaskMsg>(

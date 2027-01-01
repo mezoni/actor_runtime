@@ -209,14 +209,16 @@ Behavior<AirlineMsg> airlineBehavior(
   ActorContext<AirlineMsg> ctx,
   Map<String, int> seatsByFlight,
 ) {
+  final logger = ctx.logger;
   return Behavior((msg) {
     final env = ctx.envelope;
     switch (msg) {
       case CheckSeatsRequest(:final flightNumber):
         final seats = seatsByFlight[flightNumber] ?? 0;
         final available = seats > 0;
-        ctx.system.log(
-          '[Airline] Flight $flightNumber: seats=$seats -> available=$available',
+        logger.logInfo(
+          'Airline',
+          'Flight $flightNumber: seats=$seats -> available=$available',
         );
 
         env.reply(msg, SeatsAvailabilityReply(available: available));
@@ -237,11 +239,14 @@ Behavior<OrderMsg> orderServiceBehavior(
   ActorContext<OrderMsg> ctx, {
   required ActorRef<AirlineMsg> airline,
 }) {
+  final logger = ctx.logger;
   return Behavior((msg) {
     switch (msg) {
       case CreateOrder(:final orderId, :final flightNumber):
-        ctx.system
-            .log('[Orders] Checking flight $flightNumber for $orderId...');
+        logger.logInfo(
+          'Orders',
+          'Checking flight $flightNumber for $orderId...',
+        );
 
         ctx.ask(
           airline,
@@ -268,12 +273,16 @@ Behavior<OrderMsg> orderServiceBehavior(
 
       case _OrderChecked(:final orderId, :final flightNumber, :final available):
         final status = available ? 'CONFIRMED' : 'REJECTED (no seats)';
-        ctx.system.log('[Orders] Order $orderId for $flightNumber -> $status');
+        logger.logInfo(
+          'Orders',
+          'Order $orderId for $flightNumber -> $status',
+        );
         return Behavior.same();
 
       case _OrderCheckFailed(:final orderId, :final flightNumber, :final error):
-        ctx.system.log(
-          '[Orders] Order $orderId for $flightNumber -> FAILED ($error)',
+        logger.logInfo(
+          'Orders',
+          'Order $orderId for $flightNumber -> FAILED ($error)',
         );
         return Behavior.same();
     }
@@ -283,7 +292,8 @@ Behavior<OrderMsg> orderServiceBehavior(
 /// Demonstrates the Request-Reply pattern using [MessageEnvelope] and
 /// [ActorContext.ask] between two functional actors.
 Future<void> main() async {
-  final system = ActorSystem(onLog: print);
+  final system = ActorSystem();
+  system.logger.listen(print);
 
   final airline = system.spawn<AirlineMsg>(
     'airline_service',
@@ -316,8 +326,8 @@ Output:
 [Orders] Order abc-123 for SU-100 -> CONFIRMED
 [Orders] Order def-456 for SU-100 -> REJECTED (no seats)
 [Orders] Order xyz-789 for SU-200 -> REJECTED (no seats)
-[System] Actor airline_service<NIL, 0> terminated (ForcefullyStopped(manual)).
-[System] Actor order_service<NIL, 1> terminated (ForcefullyStopped(manual)).
+[System][Termination] Actor airline_service<NIL, 0> terminated (ForcefullyStopped(manual)).
+[System][Termination] Actor order_service<NIL, 1> terminated (ForcefullyStopped(manual)).
 ```
 
 ### Request-Reply Performance Benchmark (`Ping-Pong` vs `ActorContext.ask` vs `system.ask`)
@@ -495,7 +505,7 @@ Future<int> _runActorAsk(ActorSystem system, int count) async {
           ctx.ask<_TimeAskMsg, Duration>(
             responder,
             _AskTimeReq(),
-            timeout: const Duration(seconds: 500000000000),
+            timeout: const Duration(seconds: 5),
             onDone: (_) {
               remaining--;
               if (remaining > 0) {
@@ -596,30 +606,30 @@ Output:
 Cycles: 5 x 10000 requests
 
 Cycle 1:
-  Ping-Pong:              172.45 ms (17245 ns/op,  57.99 K op/sec)
-  ActorContext.ask:        64.64 ms ( 6464 ns/op, 154.70 K op/sec)
-  system.ask (tempActor): 102.25 ms (10225 ns/op,  97.80 K op/sec)
+  Ping-Pong:              171.51 ms (17151 ns/op,  58.31 K op/sec)
+  ActorContext.ask:        62.47 ms ( 6247 ns/op, 160.08 K op/sec)
+  system.ask (tempActor): 104.52 ms (10452 ns/op,  95.68 K op/sec)
 Cycle 2:
-  Ping-Pong:              173.59 ms (17359 ns/op,  57.61 K op/sec)
-  ActorContext.ask:        43.81 ms ( 4381 ns/op, 228.27 K op/sec)
-  system.ask (tempActor):  56.69 ms ( 5669 ns/op, 176.41 K op/sec)
+  Ping-Pong:              162.86 ms (16286 ns/op,  61.40 K op/sec)
+  ActorContext.ask:        42.41 ms ( 4242 ns/op, 235.77 K op/sec)
+  system.ask (tempActor):  63.84 ms ( 6384 ns/op, 156.64 K op/sec)
 Cycle 3:
-  Ping-Pong:              161.26 ms (16126 ns/op,  62.01 K op/sec)
-  ActorContext.ask:        43.37 ms ( 4337 ns/op, 230.60 K op/sec)
-  system.ask (tempActor):  57.68 ms ( 5768 ns/op, 173.38 K op/sec)
+  Ping-Pong:              162.10 ms (16210 ns/op,  61.69 K op/sec)
+  ActorContext.ask:        40.20 ms ( 4021 ns/op, 248.73 K op/sec)
+  system.ask (tempActor):  62.24 ms ( 6224 ns/op, 160.68 K op/sec)
 Cycle 4:
-  Ping-Pong:              161.55 ms (16155 ns/op,  61.90 K op/sec)
-  ActorContext.ask:        42.04 ms ( 4204 ns/op, 237.87 K op/sec)
-  system.ask (tempActor):  53.96 ms ( 5396 ns/op, 185.32 K op/sec)
+  Ping-Pong:              165.98 ms (16598 ns/op,  60.25 K op/sec)
+  ActorContext.ask:        38.73 ms ( 3873 ns/op, 258.20 K op/sec)
+  system.ask (tempActor):  56.78 ms ( 5678 ns/op, 176.12 K op/sec)
 Cycle 5:
-  Ping-Pong:              163.94 ms (16394 ns/op,  61.00 K op/sec)
-  ActorContext.ask:        41.41 ms ( 4141 ns/op, 241.49 K op/sec)
-  system.ask (tempActor):  53.92 ms ( 5392 ns/op, 185.47 K op/sec)
+  Ping-Pong:              165.14 ms (16514 ns/op,  60.56 K op/sec)
+  ActorContext.ask:        39.97 ms ( 3997 ns/op, 250.19 K op/sec)
+  system.ask (tempActor):  57.75 ms ( 5775 ns/op, 173.17 K op/sec)
 
 --- Summary (Average over 5 cycles) ---
-Ping-Pong (send):            166.56 ms (16656 ns/op,  60.04 K op/sec) (1.00x baseline)
-ActorContext.ask (in-cell):   47.05 ms ( 4705 ns/op, 212.53 K op/sec) (0.28x vs ping-pong)
-system.ask (tempActor):       64.90 ms ( 6490 ns/op, 154.09 K op/sec) (1.38x slower than ActorContext.ask)
+Ping-Pong (send):            165.52 ms (16552 ns/op,  60.42 K op/sec) (1.00x baseline)
+ActorContext.ask (in-cell):   44.76 ms ( 4476 ns/op, 223.43 K op/sec) (0.27x vs ping-pong)
+system.ask (tempActor):       69.03 ms ( 6903 ns/op, 144.88 K op/sec) (1.54x slower than ActorContext.ask)
 ```
 
 ### Concurrent Task Coordination (`TaskCoordinator`)
@@ -639,7 +649,8 @@ import 'package:actor_runtime/actors.dart';
 import 'package:actor_runtime/extensions/task_coordinator.dart';
 
 Future<void> main() async {
-  final system = ActorSystem(onLog: print);
+  final system = ActorSystem();
+  system.logger.listen(print);
 
   await _runSearchSwitchLatest(system);
   await _runPaymentDropMutex(system);
@@ -845,7 +856,7 @@ Output:
   [API] Request ("da") started (takes 40ms)
   [API] Request ("da") completed
   [UI] Screen updated for "da": [da_1, da_2]
-[System] Actor SearchCoordinator<NIL, 0> terminated (ForcefullyStopped(manual)).
+[System][Termination] Actor SearchCoordinator<NIL, 0> terminated (ForcefullyStopped(manual)).
 
 --- 2. TaskCoordinatorStrategy.drop (Payment Mutex) ---
 [User] Taps "Pay" (tap #1)
@@ -859,8 +870,8 @@ Output:
 [User] Taps "Pay" for new order ORDER-43
   [Gateway] Charging ORDER-43 (takes 40ms)...
   [UI] Payment succeeded for ORDER-43 -> RECEIPT-ORDER-43
-[System] Actor PaymentCoordinator<NIL, 1> terminated (ForcefullyStopped(manual)).
-[System] Actor NextPaymentCoordinator<NIL, 2> terminated (ForcefullyStopped(manual)).
+[System][Termination] Actor PaymentCoordinator<NIL, 1> terminated (ForcefullyStopped(manual)).
+[System][Termination] Actor NextPaymentCoordinator<NIL, 2> terminated (ForcefullyStopped(manual)).
 
 --- 3. TaskCoordinatorStrategy.enqueue (Bounded Queue + dropNew) ---
 [App] Enqueues "step-1", "step-2", "step-3", "step-4" (capacity=2)
@@ -874,7 +885,7 @@ Output:
   [Worker] Started "step-3" (takes 30ms)
   [Worker] Finished "step-3"
   [UI] Confirmed "step-3" -> synced(step-3)
-[System] Actor SyncCoordinator<NIL, 3> terminated (ForcefullyStopped(manual)).
+[System][Termination] Actor SyncCoordinator<NIL, 3> terminated (ForcefullyStopped(manual)).
 ```
 
 ### Cancellable Async Invocations with `Invoke` and `AbortController`
@@ -964,7 +975,7 @@ Future<String> _fetch(
 Behavior<ProfileMsg> profileLoaderBehavior(ActorContext<ProfileMsg> ctx) {
   final actorAbort = AbortController();
   ctx.onStop(actorAbort.abort);
-
+  final logger = ctx.logger;
   return Behavior((msg) {
     switch (msg) {
       case LoadProfile(
@@ -973,7 +984,10 @@ Behavior<ProfileMsg> profileLoaderBehavior(ActorContext<ProfileMsg> ctx) {
           :final timeout,
           :final throwError,
         ):
-        ctx.system.log('[Loader] Starting fetch for "$userId"...');
+        logger.logInfo(
+          'Loader',
+          'Starting fetch for "$userId"...',
+        );
 
         Invoke<String, String>(
           name: 'fetch:$userId',
@@ -995,22 +1009,23 @@ Behavior<ProfileMsg> profileLoaderBehavior(ActorContext<ProfileMsg> ctx) {
         return Behavior.same();
 
       case _ProfileLoaded(:final data):
-        ctx.system.log('[Loader] Success -> $data');
+        logger.logInfo('Loader', 'Success -> $data');
         return Behavior.same();
 
       case _ProfileTimedOut(:final userId):
-        ctx.system.log('[Loader] Timeout for "$userId"');
+        logger.logInfo('Loader', 'Timeout for "$userId"');
         return Behavior.same();
 
       case _ProfileFailed(:final error):
-        ctx.system.log('[Loader] Failed -> $error');
+        logger.logInfo('Loader', 'Failed -> $error');
         return Behavior.same();
     }
   });
 }
 
 Future<void> main() async {
-  final system = ActorSystem(onLog: print);
+  final system = ActorSystem();
+  system.logger.listen(print);
   final loader = system.spawn<ProfileMsg>('loader', profileLoaderBehavior);
 
   // 1. Fast request -> completes normally via onDone.
@@ -1073,7 +1088,7 @@ Output:
 [_fetch] Aborted request for "user_3" -> TimeoutException after 0:00:00.050000: Invocation "fetch:user_3" timed out
 [Loader] Timeout for "user_3"
 [Loader] Starting fetch for "user_4"...
-[System] Actor loader<NIL, 0> terminated (ForcefullyStopped(manual)).
+[System][Termination] Actor loader<NIL, 0> terminated (ForcefullyStopped(manual)).
 [_fetch] Aborted request for "user_4" -> AbortException
 ```
 
@@ -1130,13 +1145,19 @@ enum SessionPhase { disconnected, connecting, authenticated }
 Behavior<SessionMsg> createSessionBehavior(ActorContext<SessionMsg> ctx) {
   final fsm = BehaviorState(
     SessionPhase.disconnected,
-    onExit: () => ctx.system.log('[Session] Leaving disconnected state.'),
+    onExit: () => ctx.logger.logInfo(
+      'Session',
+      'Leaving disconnected state.',
+    ),
   );
 
   ctx.onStop(() {
     final lastPhase = fsm.state;
     fsm.dispose();
-    ctx.system.log('[Session] Closed in phase: ${lastPhase.name}.');
+    ctx.logger.logInfo(
+      'Session',
+      'Closed in phase: ${lastPhase.name}.',
+    );
   });
 
   return disconnectedState(ctx, fsm);
@@ -1150,7 +1171,10 @@ Behavior<SessionMsg> disconnectedState(
   return Behavior((msg) {
     switch (msg) {
       case Connect(:final token):
-        ctx.system.log('[Session] Connecting with token "$token"...');
+        ctx.logger.logInfo(
+          'Session',
+          'Connecting with token "$token"...',
+        );
 
         final authWorker = ctx.spawn<String>('auth_worker', (workerCtx) {
           return Behavior((t) {
@@ -1166,7 +1190,10 @@ Behavior<SessionMsg> disconnectedState(
         ctx.send(authWorker, token);
         fsm.switchState(
           SessionPhase.connecting,
-          onExit: () => ctx.system.log('[Session] Leaving connecting state.'),
+          onExit: () => ctx.logger.logInfo(
+            'Session',
+            'Leaving connecting state.',
+          ),
         );
         return connectingState(ctx, fsm);
 
@@ -1184,18 +1211,27 @@ Behavior<SessionMsg> connectingState(
   ActorContext<SessionMsg> ctx,
   BehaviorState<SessionPhase> fsm,
 ) {
+  final logger = ctx.logger;
   return Behavior((msg) {
     switch (msg) {
       case _AuthSucceeded(:final userId):
-        ctx.system.log('[Session] Authenticated as $userId.');
+        logger.logInfo(
+          'Session',
+          'Authenticated as $userId.',
+        );
         return authenticatedState(ctx, fsm, userId: userId);
 
       case _AuthFailed(:final reason):
-        ctx.system
-            .log('[Session] Auth failed ($reason). Returning to disconnected.');
+        ctx.logger.logInfo(
+          'Session',
+          'Auth failed ($reason). Returning to disconnected.',
+        );
         fsm.switchState(
           SessionPhase.disconnected,
-          onExit: () => ctx.system.log('[Session] Leaving disconnected state.'),
+          onExit: () => ctx.logger.logInfo(
+            'Session',
+            'Leaving disconnected state.',
+          ),
         );
         return disconnectedState(ctx, fsm);
 
@@ -1227,7 +1263,10 @@ Behavior<SessionMsg> authenticatedState(
     SessionPhase.authenticated,
     onExit: () {
       idleTimer.cancel();
-      ctx.system.log('[Session] Cancelled idle timer for $userId.');
+      ctx.logger.logInfo(
+        'Session',
+        'Cancelled idle timer for $userId.',
+      );
     },
   );
 
@@ -1241,10 +1280,16 @@ Behavior<SessionMsg> authenticatedState(
         return Behavior.same();
 
       case _InactivityTimeout():
-        ctx.system.log('[Session] Idle timeout for $userId. Disconnecting.');
+        ctx.logger.logInfo(
+          'Session',
+          'Idle timeout for $userId. Disconnecting.',
+        );
         fsm.switchState(
           SessionPhase.disconnected,
-          onExit: () => ctx.system.log('[Session] Leaving disconnected state.'),
+          onExit: () => ctx.logger.logInfo(
+            'Session',
+            'Leaving disconnected state.',
+          ),
         );
         return disconnectedState(ctx, fsm);
 
@@ -1261,7 +1306,8 @@ Behavior<SessionMsg> authenticatedState(
 /// workers, [BehaviorState] exit hooks, [ActorContext.onStop], and self-scheduled
 /// timers.
 Future<void> main() async {
-  final system = ActorSystem(onLog: print);
+  final system = ActorSystem();
+  system.logger.listen(print);
 
   final session = system.spawn<SessionMsg>(
     'session',
@@ -1302,25 +1348,25 @@ Future<void> main() async {
 Output:
 
 ```txt
-[Unhandled] SendCommand was not handled by session<NIL, 0> in its current state.
+[System][Unhandled] SendCommand was not handled by session<NIL, 0> in its current state.
 [Session] Connecting with token "wrong_token"...
 [Session] Leaving disconnected state.
-[System] Actor auth_worker<evt#2, 0> terminated (StoppedGracefully).
+[System][Termination] Actor auth_worker<evt#2, 0> terminated (StoppedGracefully).
 [Session] Auth failed (invalid token). Returning to disconnected.
 [Session] Leaving connecting state.
 [Session] Connecting with token "secret_token"...
 [Session] Leaving disconnected state.
-[System] Actor auth_worker<evt#5, 0> terminated (StoppedGracefully).
+[System][Termination] Actor auth_worker<evt#5, 0> terminated (StoppedGracefully).
 [Session] Authenticated as user_42.
 [Session] Leaving connecting state.
 Client received -> ACK[user_42 #1]: fetch_profile
 Client received -> ACK[user_42 #2]: update_status
 [Session] Idle timeout for user_42. Disconnecting.
 [Session] Cancelled idle timer for user_42.
-[System] Actor session<NIL, 0> terminated (ForcefullyStopped(manual)).
+[System][Termination] Actor session<NIL, 0> terminated (ForcefullyStopped(manual)).
 [Session] Leaving disconnected state.
 [Session] Closed in phase: disconnected.
-[System] Actor client<NIL, 1> terminated (ForcefullyStopped(manual)).
+[System][Termination] Actor client<NIL, 1> terminated (ForcefullyStopped(manual)).
 ```
 
 ### Session Lifecycle: Declarative FSM (`FsmBehaviorLogic`)
@@ -1344,7 +1390,8 @@ import 'package:actor_runtime/extensions/fsm_behavior_logic.dart';
 /// Demonstrates authoring an actor with [FsmBehaviorLogic] for state-scoped
 /// lifecycle hooks, `invoke`, cancellation, and timeouts.
 Future<void> main() async {
-  final system = ActorSystem(onLog: print);
+  final system = ActorSystem();
+  system.logger.listen(print);
   final fsm = Fsm.spawn<SessionMsg, SessionData, SessionState>(
     system,
     'session_sm',
@@ -1468,7 +1515,10 @@ final class SessionStateMachine
 
   @override
   void onStop() {
-    context.system.log('[SessionFSM] FSM stopped.');
+    context.system.logger.logInfo(
+      'SessionFSM',
+      'FSM stopped.',
+    );
   }
 
   @override
@@ -1560,12 +1610,12 @@ Output:
 
 ```txt
 [Client] State: SessionState.signingIn | userId: null | error: null
-[Unhandled] SignIn was not handled by session_sm<NIL, 0> in its current state.
+[System][Unhandled] SignIn was not handled by session_sm<NIL, 0> in its current state.
 [Client] State: SessionState.connected | userId: user_41 | error: null
 [Client] State: SessionState.disconnected | userId: null | error: null
 [Client] State: SessionState.signingUp | userId: null | error: null
 [Client] State: SessionState.disconnected | userId: null | error: Error while signing up: Request timed out
-[System] Actor session_sm<NIL, 0> terminated (ForcefullyStopped(manual)).
+[System][Termination] Actor session_sm<NIL, 0> terminated (ForcefullyStopped(manual)).
 [SessionFSM] FSM stopped.
 ```
 
@@ -1693,7 +1743,8 @@ import 'package:actor_runtime/extensions/isolate_actor.dart';
 import 'package:actor_runtime/extensions/isolate_worker.dart';
 
 Future<void> main() async {
-  final system = ActorSystem(onLog: (log) => print('  $log'));
+  final system = ActorSystem();
+  system.logger.listen((log) => print('  $log'));
 
   await _runActorIsolateExample(system);
   await _runWorkerFacadeExample(system);
@@ -1817,10 +1868,20 @@ Output:
 [Main Thread] Heartbeat #1 (UI responsive)
 [Main Thread] Heartbeat #2 (UI responsive)
 [Main Thread] Heartbeat #3 (UI responsive)
-[Main Thread] Heartbeat #26 (UI responsive)
+[Main Thread] Heartbeat #4 (UI responsive)
+[Main Thread] Heartbeat #5 (UI responsive)
+[Main Thread] Heartbeat #6 (UI responsive)
+[Main Thread] Heartbeat #7 (UI responsive)
+[Main Thread] Heartbeat #8 (UI responsive)
+[Main Thread] Heartbeat #9 (UI responsive)
+[Main Thread] Heartbeat #10 (UI responsive)
+[Main Thread] Heartbeat #11 (UI responsive)
+[Main Thread] Heartbeat #15 (UI responsive)
+[Main Thread] Heartbeat #16 (UI responsive)
+[Main Thread] Heartbeat #27 (UI responsive)
 [Main Thread] Actor result: 216816 primes found.
-  [System] Actor AskTemp_MathIsolateActor<NIL, 1> terminated (StoppedGracefully).
-  [System] Actor MathIsolateActor<NIL, 0> terminated (ForcefullyStopped(manual)).
+  [System][Termination] Actor AskTemp_MathIsolateActor<NIL, 1> terminated (StoppedGracefully).
+  [System][Termination] Actor MathIsolateActor<NIL, 0> terminated (ForcefullyStopped(manual)).
 
 --- IsolateWorker Facade (spawnIsolateWorker + execute) ---
 [Main Thread] Heartbeat #1 (UI responsive)
@@ -1838,8 +1899,8 @@ Output:
 [Main Thread] Heartbeat #13 (UI responsive)
 [Main Thread] Heartbeat #14 (UI responsive)
 [Main Thread] Worker result: 216816 primes found.
-  [System] Actor AskTemp_MathIsolateWorker<NIL, 3> terminated (StoppedGracefully).
-  [System] Actor MathIsolateWorker<NIL, 2> terminated (ForcefullyStopped(manual)).
+  [System][Termination] Actor AskTemp_MathIsolateWorker<NIL, 3> terminated (StoppedGracefully).
+  [System][Termination] Actor MathIsolateWorker<NIL, 2> terminated (ForcefullyStopped(manual)).
 ```
 
 ### Polymorphic Stateful Isolate Actors (`IsolateMessage<Msg>` + `askAsync` / `request`)
@@ -1859,7 +1920,8 @@ import 'package:actor_runtime/actors.dart';
 import 'package:actor_runtime/extensions/isolate_actor.dart';
 
 Future<void> main() async {
-  final system = ActorSystem(onLog: (log) => print('  $log'));
+  final system = ActorSystem();
+  system.logger.listen((log) => print('  $log'));
 
   final mathActor = system.spawnInIsolate<HeavyMathMsg>(
     'MathIsolateActor',
@@ -1928,6 +1990,7 @@ Future<void> main() async {
 
 /// Stateful actor running on a dedicated isolate.
 Behavior<HeavyMathMsg> createHeavyMathActor(ActorContext<HeavyMathMsg> ctx) {
+  final logger = ctx.logger;
   final cache = <int, int>{};
   var requestCount = 0;
 
@@ -1974,7 +2037,10 @@ Behavior<HeavyMathMsg> createHeavyMathActor(ActorContext<HeavyMathMsg> ctx) {
       case ClearCache():
         cache.clear();
         requestCount = 0;
-        ctx.system.log('[MathIsolateActor] Cache cleared.');
+        logger.logInfo(
+          'MathIsolateActor',
+          'Cache cleared.',
+        );
         return Behavior.same();
     }
   });
@@ -2002,32 +2068,19 @@ Output:
 
 ```txt
 [Main] 1. Sending ComputePrimeCount via system.ask...
-[Main UI Thread] Heartbeat #1 (UI responsive)
-[Main UI Thread] Heartbeat #2 (UI responsive)
-[Main UI Thread] Heartbeat #3 (UI responsive)
-[Main UI Thread] Heartbeat #4 (UI responsive)
-[Main UI Thread] Heartbeat #5 (UI responsive)
-[Main UI Thread] Heartbeat #6 (UI responsive)
-[Main UI Thread] Heartbeat #7 (UI responsive)
-[Main UI Thread] Heartbeat #8 (UI responsive)
-[Main UI Thread] Heartbeat #9 (UI responsive)
-[Main UI Thread] Heartbeat #10 (UI responsive)
-[Main UI Thread] Heartbeat #11 (UI responsive)
-[Main UI Thread] Heartbeat #12 (UI responsive)
 [Main UI Thread] Heartbeat #13 (UI responsive)
-[Main UI Thread] Heartbeat #14 (UI responsive)
 [Main]    -> Computed primes: 216816
-  [System] Actor AskTemp_MathIsolateActor<NIL, 1> terminated (StoppedGracefully).
+  [System][Termination] Actor AskTemp_MathIsolateActor<NIL, 1> terminated (StoppedGracefully).
 [Main] 2. Sending same ComputePrimeCount via system.askAsync...
-  [System] Actor AskTemp_MathIsolateActor<NIL, 2> terminated (StoppedGracefully).
+  [System][Termination] Actor AskTemp_MathIsolateActor<NIL, 2> terminated (StoppedGracefully).
 [Main]    -> Cached primes: 216816
 [Main] 3. Querying GetCacheSummary via system.askAsync...
-  [System] Actor AskTemp_MathIsolateActor<NIL, 3> terminated (StoppedGracefully).
+  [System][Termination] Actor AskTemp_MathIsolateActor<NIL, 3> terminated (StoppedGracefully).
 [Main]    -> Actor state summary: totalRequests=2, cachedKeys=[3000000]
 [Main] 4. Sending ClearCache via system.send...
-  [System] Actor AskTemp_MathIsolateActor<NIL, 4> terminated (StoppedGracefully).
+  [System][Termination] Actor AskTemp_MathIsolateActor<NIL, 4> terminated (StoppedGracefully).
 [Main]    -> After reset: totalRequests=0, cachedKeys=[]
-  [System] Actor MathIsolateActor<NIL, 0> terminated (ForcefullyStopped(manual)).
+  [System][Termination] Actor MathIsolateActor<NIL, 0> terminated (ForcefullyStopped(manual)).
 ```
 
 ### Hard Cancellation & Managed Lifecycle (`IsolateWorker` vs `compute()`)
@@ -2048,7 +2101,8 @@ import 'package:actor_runtime/extensions/abort_controller.dart';
 import 'package:actor_runtime/extensions/isolate_worker.dart';
 
 Future<void> main() async {
-  final system = ActorSystem(onLog: (log) => print('  $log'));
+  final system = ActorSystem();
+  system.logger.listen((log) => print('  $log'));
 
   await _runComputeExample();
   print('\n--------------------------------------------------\n');
@@ -2142,8 +2196,8 @@ Output:
 --- 1. Isolate.run() / compute() (Unstoppable) ---
 [Isolate] step 1/5
 [Isolate] step 2/5
-[Main Thread] Triggering abort at 1004ms...
-[Main Thread] Aborted (AbortException) at 1007ms -> cannot stop Isolate.run()
+[Main Thread] Triggering abort at 1005ms...
+[Main Thread] Aborted (AbortException) at 1008ms -> cannot stop Isolate.run()
 [Isolate] step 3/5
 [Isolate] step 4/5
 [Isolate] step 5/5
@@ -2155,11 +2209,11 @@ Output:
 --- 2. IsolateWorker (Hard Stop via AbortSignal) ---
 [Isolate] step 1/5
 [Isolate] step 2/5
-[Main Thread] Triggering abort at 1008ms...
-[Main Thread] Aborted (AbortException) at 1009ms -> stopping worker
-  [System] Actor SteppedIsolateWorker<NIL, 0> terminated (ForcefullyStopped(manual)).
+[Main Thread] Triggering abort at 1003ms...
+[Main Thread] Aborted (AbortException) at 1003ms -> stopping worker
+  [System][Termination] Actor SteppedIsolateWorker<NIL, 0> terminated (ForcefullyStopped(manual)).
 [Main Thread] Worker failed: Bad state: Target actor SteppedIsolateWorker<NIL, 0> terminated before replying (ForcefullyStopped(manual))
-  [System] Actor AskTemp_SteppedIsolateWorker<NIL, 1> terminated (StoppedGracefully).
+  [System][Termination] Actor AskTemp_SteppedIsolateWorker<NIL, 1> terminated (StoppedGracefully).
 [Main Thread] Exit.
 ```
 
@@ -2184,8 +2238,9 @@ Future<void> main() async {
   final tracer = CausalTracer(maxEvents: 100);
   final system = ActorSystem(
     onEvent: tracer.record,
-    onLog: print,
   );
+
+  system.logger.listen(print);
 
   final checkout = system.spawn<CheckoutMsg>(
     'checkout',
@@ -2262,6 +2317,8 @@ Behavior<CheckoutMsg> _checkoutCoordinator(ActorContext<CheckoutMsg> ctx) {
   var reserved = false;
 
   return Behavior((msg) {
+    final system = ctx.system;
+    final logger = system.logger;
     switch (msg) {
       case PlaceOrder(:final orderId, :final amount):
         // Spawn ephemeral child workers during this event (tracked via creationEventId).
@@ -2286,14 +2343,14 @@ Behavior<CheckoutMsg> _checkoutCoordinator(ActorContext<CheckoutMsg> ctx) {
       case PaymentApproved(:final orderId):
         paid = true;
         if (paid && reserved) {
-          ctx.system.log('[Checkout] Order $orderId completed.');
+          logger.logInfo('Checkout', 'Order $orderId completed.');
         }
         return Behavior.same();
 
       case InventoryReserved(:final orderId):
         reserved = true;
         if (paid && reserved) {
-          ctx.system.log('[Checkout] Order $orderId completed.');
+          logger.logInfo('Checkout', 'Order $orderId completed.');
         }
         return Behavior.same();
     }
@@ -2304,8 +2361,8 @@ Behavior<CheckoutMsg> _checkoutCoordinator(ActorContext<CheckoutMsg> ctx) {
 Output:
 
 ```txt
-[System] Actor payment_worker<evt#1, 0> terminated (StoppedGracefully).
-[System] Actor inventory_worker<evt#1, 1> terminated (StoppedGracefully).
+[System][Termination] Actor payment_worker<evt#1, 0> terminated (StoppedGracefully).
+[System][Termination] Actor inventory_worker<evt#1, 1> terminated (StoppedGracefully).
 [Checkout] Order ORD-77 completed.
 
 --- ASCII Causal Tree ---
@@ -2337,7 +2394,7 @@ flowchart TD
   E3 -->|activates| E5
   E4 -.->|precursor| E5
 
-[System] Actor checkout<NIL, 0> terminated (ForcefullyStopped(manual)).
+[System][Termination] Actor checkout<NIL, 0> terminated (ForcefullyStopped(manual)).
 ```
 
 ```txt
@@ -2398,7 +2455,8 @@ final class UserLoggedIn extends DomainEvent {
 }
 
 Future<void> main() async {
-  final system = ActorSystem(onLog: print);
+  final system = ActorSystem();
+  system.logger.listen(print);
   final bus = ActorEventBus.spawn(system);
 
   // 1. Exact type subscription: receives ONLY OrderPaid events
@@ -2453,17 +2511,17 @@ Output:
 
 ```txt
 [AuditLog] Recorded event: UserLoggedIn
+[System][Termination] Actor VipAlerts<NIL, 3> terminated (ForcefullyStopped(manual)).
 [EmailService] Sending receipt for ORD-1 ($25.0)
 [AuditLog] Recorded event: OrderPaid
 [EmailService] Sending receipt for ORD-2 ($999.0)
 [AuditLog] Recorded event: OrderPaid
-[VipAlerts] High-value order ORD-2!
-[System] Actor VipAlerts<NIL, 3> terminated (ForcefullyStopped(manual)).
+[System][DeadLetter] OrderPaid for VipAlerts<NIL, 3> dropped (reason: actor stopped).
 [EmailService] Sending receipt for ORD-3 ($5000.0)
 [AuditLog] Recorded event: OrderPaid
-[System] Actor EventBus<NIL, 0> terminated (ForcefullyStopped(manual)).
-[System] Actor EmailService<NIL, 1> terminated (ForcefullyStopped(manual)).
-[System] Actor AuditLog<NIL, 2> terminated (ForcefullyStopped(manual)).
+[System][Termination] Actor EventBus<NIL, 0> terminated (ForcefullyStopped(manual)).
+[System][Termination] Actor EmailService<NIL, 1> terminated (ForcefullyStopped(manual)).
+[System][Termination] Actor AuditLog<NIL, 2> terminated (ForcefullyStopped(manual)).
 ```
 
 For UI-oriented applications (such as Flutter), screen- or widget-scoped actors can subscribe on mount and simply stop when the view disposes:
@@ -2491,7 +2549,8 @@ final class CartUpdated extends AppEvent {
 }
 
 Future<void> main() async {
-  final system = ActorSystem(onLog: print);
+  final system = ActorSystem();
+  system.logger.listen(print);
   final bus = ActorEventBus.spawn(system);
 
   // 1. Global analytics actor: lives for the entire app session
@@ -2549,12 +2608,12 @@ Output:
 [CartBadge] Badge count -> 3
 
 --- Closing ProfileScreen ---
-[System] Actor ProfileScreen<NIL, 2> terminated (ForcefullyStopped(manual)).
+[System][Termination] Actor ProfileScreen<NIL, 2> terminated (ForcefullyStopped(manual)).
 [Analytics] Tracked UserLoggedIn
 [Analytics] Tracked UserLoggedOut
-[System] Actor EventBus<NIL, 0> terminated (ForcefullyStopped(manual)).
-[System] Actor AppAnalytics<NIL, 1> terminated (ForcefullyStopped(manual)).
-[System] Actor CartBadgeWidget<NIL, 3> terminated (ForcefullyStopped(manual)).
+[System][Termination] Actor EventBus<NIL, 0> terminated (ForcefullyStopped(manual)).
+[System][Termination] Actor AppAnalytics<NIL, 1> terminated (ForcefullyStopped(manual)).
+[System][Termination] Actor CartBadgeWidget<NIL, 3> terminated (ForcefullyStopped(manual)).
 ```
 
 ### Circuit Breaker (`CircuitBreaker`)
@@ -2574,7 +2633,8 @@ import 'package:actor_runtime/actors.dart';
 import 'package:actor_runtime/extensions/circuit_breaker.dart';
 
 Future<void> main() async {
-  final system = ActorSystem(onLog: print);
+  final system = ActorSystem();
+  system.logger.listen(print);
 
   final breaker = CircuitBreaker.spawn(
     system,
@@ -2640,21 +2700,21 @@ Future<void> main() async {
 Output:
 
 ```txt
-[System] Actor AskTemp_PaymentGatewayBreaker<NIL, 1> terminated (StoppedGracefully).
+[System][Termination] Actor AskTemp_PaymentGatewayBreaker<NIL, 1> terminated (StoppedGracefully).
 Call failed: Bad state: Payment gateway 503 (attempt #1)
 [CircuitBreaker] PaymentGatewayBreaker<NIL, 0>: closed -> open
 [StateChange] closed -> open
-[System] Actor AskTemp_PaymentGatewayBreaker<NIL, 2> terminated (StoppedGracefully).
+[System][Termination] Actor AskTemp_PaymentGatewayBreaker<NIL, 2> terminated (StoppedGracefully).
 Call failed: Bad state: Payment gateway 503 (attempt #2)
-[System] Actor AskTemp_PaymentGatewayBreaker<NIL, 3> terminated (StoppedGracefully).
-Fast-failed: CircuitBreakerOpenException(PaymentGatewayBreaker is OPEN; retry after 0:00:00.296625)
+[System][Termination] Actor AskTemp_PaymentGatewayBreaker<NIL, 3> terminated (StoppedGracefully).
+Fast-failed: CircuitBreakerOpenException(PaymentGatewayBreaker is OPEN; retry after 0:00:00.297017)
 [CircuitBreaker] PaymentGatewayBreaker<NIL, 0>: open -> halfOpen
 [StateChange] open -> halfOpen
 [CircuitBreaker] PaymentGatewayBreaker<NIL, 0>: halfOpen -> closed
 [StateChange] halfOpen -> closed
-[System] Actor AskTemp_PaymentGatewayBreaker<NIL, 4> terminated (StoppedGracefully).
+[System][Termination] Actor AskTemp_PaymentGatewayBreaker<NIL, 4> terminated (StoppedGracefully).
 Recovered! Result: RECEIPT-#3
-[System] Actor PaymentGatewayBreaker<NIL, 0> terminated (ForcefullyStopped(manual)).
+[System][Termination] Actor PaymentGatewayBreaker<NIL, 0> terminated (ForcefullyStopped(manual)).
 ```
 
 ### Rate Limiting & Throttling (`spawnThrottler`)
@@ -2674,7 +2734,8 @@ import 'package:actor_runtime/actors.dart';
 import 'package:actor_runtime/extensions/throttler.dart';
 
 Future<void> main() async {
-  final system = ActorSystem(onLog: (log) => print('  $log'));
+  final system = ActorSystem();
+  system.logger.listen((log) => print('  $log'));
 
   // Target worker simulating an SMS/Push gateway with a strict rate limit
   final notificationWorker = system.spawn<String>('NotificationGateway', (ctx) {
@@ -2722,19 +2783,19 @@ Output:
 
 ```txt
 --- Wave 1: Burst of 5 ---
-[+ 22 ms] Dispatched: Wave 1 - Push #1
-[+ 23 ms] Dispatched: Wave 1 - Push #2
-[+133 ms] Dispatched: Wave 1 - Push #3
-[+134 ms] Dispatched: Wave 1 - Push #4
-[+235 ms] Dispatched: Wave 1 - Push #5
+[+ 23 ms] Dispatched: Wave 1 - Push #1
+[+ 24 ms] Dispatched: Wave 1 - Push #2
+[+127 ms] Dispatched: Wave 1 - Push #3
+[+128 ms] Dispatched: Wave 1 - Push #4
+[+228 ms] Dispatched: Wave 1 - Push #5
 
 --- Wave 2: After idle pause ---
-[+370 ms] Dispatched: Wave 2 - Push #1
-[+472 ms] Dispatched: Wave 2 - Push #2
-[+473 ms] Dispatched: Wave 2 - Push #3
-  [System] Actor NotificationGateway<NIL, 0> terminated (ForcefullyStopped(manual)).
-  [System] Actor NotificationRateLimiter<NIL, 1> terminated (ForcefullyStopped(manual)).
-  [DeadLetter] _TargetStopped for NotificationRateLimiter<NIL, 1> dropped (reason: actor stopped).
+[+369 ms] Dispatched: Wave 2 - Push #1
+[+474 ms] Dispatched: Wave 2 - Push #2
+[+474 ms] Dispatched: Wave 2 - Push #3
+  [System][Termination] Actor NotificationGateway<NIL, 0> terminated (ForcefullyStopped(manual)).
+  [System][Termination] Actor NotificationRateLimiter<NIL, 1> terminated (ForcefullyStopped(manual)).
+  [System][DeadLetter] _TargetStopped for NotificationRateLimiter<NIL, 1> dropped (reason: actor stopped).
 ```
 
 ### Supervision & Fault Tolerance (`spawnSupervised`)
@@ -2764,7 +2825,8 @@ final class QueryUser extends DbMsg implements Ask<DbMsg, String> {
 }
 
 Future<void> main() async {
-  final system = ActorSystem(onLog: (log) => print('  $log'));
+  final system = ActorSystem();
+  system.logger.listen((log) => print('  $log'));
 
   var dbConnectionHealthy = false;
   var bootCount = 0;
@@ -2831,15 +2893,13 @@ Output:
 
 ```txt
 [DbWorker #1] Booted (healthy=false)
-  [System] Actor DbConnection-1<NIL, 1> terminated (Crashed(Bad state: DB socket refused on attempt #1)).
-  [Supervisor] DbConnection<NIL, 0> scheduling restart #1 for DbConnection in 0:00:00.050000 (Bad state: DB socket refused on attempt #1)
-  [System] Actor AskTemp_DbConnection<NIL, 2> terminated (ForcefullyStopped(idleTimeout)).
+  [System][Termination] Actor AskTemp_DbConnection<NIL, 2> terminated (ForcefullyStopped(idleTimeout)).
 [Client] Query user_1 timed out while DB crashed
-[DbWorker #2] Booted (healthy=true)
-  [System] Actor AskTemp_DbConnection<NIL, 3> terminated (StoppedGracefully).
-[Client] Received: Profile(user_2) from worker #2
-  [System] Actor DbConnection-2<evt#5, 0> terminated (ForcefullyStopped(parentStopped)).
-  [System] Actor DbConnection<NIL, 0> terminated (ForcefullyStopped(manual)).
+  [System][DeadLetter] AskReplySuccess for AskTemp_DbConnection<NIL, 2> dropped (reason: actor stopped).
+  [System][Termination] Actor AskTemp_DbConnection<NIL, 3> terminated (StoppedGracefully).
+[Client] Received: Profile(user_2) from worker #1
+  [System][Termination] Actor DbConnection-1<NIL, 1> terminated (ForcefullyStopped(parentStopped)).
+  [System][Termination] Actor DbConnection<NIL, 0> terminated (ForcefullyStopped(manual)).
 ```
 
 ### Routers & Worker Pools (`spawnPool` & `spawnGroup`)
@@ -2873,7 +2933,8 @@ final class ProcessOrder extends TaskMsg {
 final class ReloadConfig extends TaskMsg {}
 
 Future<void> main() async {
-  final system = ActorSystem(onLog: (log) => print('  $log'));
+  final system = ActorSystem();
+  system.logger.listen((log) => print('  $log'));
 
   // 1. ConsistentHash Pool: orders from the same customer ALWAYS go to the same worker
   final orderPool = system.spawnPool<TaskMsg>(
@@ -2952,19 +3013,19 @@ Output:
 [Worker-0] Handled Book for alice (history: 1)
 [Worker-1] Handled Laptop for bob (history: 1)
 [Worker-0] Handled Pen for alice (history: 2)
-  [System] Actor worker-1-1<NIL, 2> terminated (Crashed(Bad state: Corrupted item on worker-1!)).
+  [System][Termination] Actor worker-1-1<NIL, 2> terminated (Crashed(Bad state: Corrupted item on worker-1!)).
 [Worker-1] Handled Monitor for charlie (history: 1)
 [AuditA] Config reloaded
 [AuditB] Config reloaded
-  [System] Actor worker-0-1<NIL, 1> terminated (ForcefullyStopped(parentStopped)).
-  [System] Actor worker-2-1<NIL, 3> terminated (ForcefullyStopped(parentStopped)).
-  [System] Actor worker-1-2<evt#9, 0> terminated (ForcefullyStopped(parentStopped)).
-  [System] Actor OrderShardPool<NIL, 0> terminated (ForcefullyStopped(manual)).
-  [System] Actor AuditA<NIL, 4> terminated (ForcefullyStopped(manual)).
-  [System] Actor AuditB<NIL, 5> terminated (ForcefullyStopped(manual)).
-  [System] Actor AuditBroadcastGroup<NIL, 6> terminated (ForcefullyStopped(manual)).
-  [DeadLetter] ActorTerminated<TaskMsg> for AuditBroadcastGroup<NIL, 6> dropped (reason: actor stopped).
-  [DeadLetter] ActorTerminated<TaskMsg> for AuditBroadcastGroup<NIL, 6> dropped (reason: actor stopped).
+  [System][Termination] Actor worker-0-1<NIL, 1> terminated (ForcefullyStopped(parentStopped)).
+  [System][Termination] Actor worker-2-1<NIL, 3> terminated (ForcefullyStopped(parentStopped)).
+  [System][Termination] Actor worker-1-2<evt#9, 0> terminated (ForcefullyStopped(parentStopped)).
+  [System][Termination] Actor OrderShardPool<NIL, 0> terminated (ForcefullyStopped(manual)).
+  [System][Termination] Actor AuditA<NIL, 4> terminated (ForcefullyStopped(manual)).
+  [System][Termination] Actor AuditB<NIL, 5> terminated (ForcefullyStopped(manual)).
+  [System][Termination] Actor AuditBroadcastGroup<NIL, 6> terminated (ForcefullyStopped(manual)).
+  [System][DeadLetter] ActorTerminated<TaskMsg> for AuditBroadcastGroup<NIL, 6> dropped (reason: actor stopped).
+  [System][DeadLetter] ActorTerminated<TaskMsg> for AuditBroadcastGroup<NIL, 6> dropped (reason: actor stopped).
 ```
 
 ### Event Sourcing & Persistence (`spawnEventSourced`)
@@ -3083,7 +3144,8 @@ Behavior<AccountCmd> createBankAccount(
 
 Future<void> main() async {
   final journal = InMemoryEventJournal();
-  final system = ActorSystem(onLog: (log) => print('  $log'));
+  final system = ActorSystem();
+  system.logger.listen((log) => print('  $log'));
 
   // Wrap the Event-Sourced actor in a Supervisor so crashes trigger automatic recovery
   final account = system.spawnSupervised<AccountCmd>(
@@ -3128,20 +3190,20 @@ Output:
 
 ```txt
 [Account:acc-42] Recovered state -> balance = 0
-  [System] Actor AskTemp_acc-42<NIL, 2> terminated (StoppedGracefully).
+  [System][Termination] Actor AskTemp_acc-42<NIL, 2> terminated (StoppedGracefully).
 [Client] Approved: new balance = 650
-  [System] Actor acc-42-1<NIL, 1> terminated (Crashed(Bad state: Hardware memory fault!)).
-  [Supervisor] acc-42<NIL, 0> restarting acc-42 immediately after crash: Bad state: Hardware memory fault!
+  [System][Termination] Actor acc-42-1<NIL, 1> terminated (Crashed(Bad state: Hardware memory fault!)).
+  [Supervisor][Restart] acc-42<NIL, 0> restarting acc-42 immediately after crash.
 [Account:acc-42] Recovered state -> balance = 650
-  [System] Actor AskTemp_acc-42<NIL, 3> terminated (StoppedGracefully).
+  [System][Termination] Actor AskTemp_acc-42<NIL, 3> terminated (StoppedGracefully).
 [Client] Balance after crash & recovery = 650
 
 === AUDIT LOG WITH CAUSAL EVENT IDS ===
   PersistedEnvelope(acc-42#1: Deposited(+500), causal=4)
   PersistedEnvelope(acc-42#2: Deposited(+250), causal=5)
   PersistedEnvelope(acc-42#3: Withdrawn(-100), causal=6)
-  [System] Actor acc-42-2<evt#10, 0> terminated (ForcefullyStopped(parentStopped)).
-  [System] Actor acc-42<NIL, 0> terminated (ForcefullyStopped(manual)).
+  [System][Termination] Actor acc-42-2<evt#10, 0> terminated (ForcefullyStopped(parentStopped)).
+  [System][Termination] Actor acc-42<NIL, 0> terminated (ForcefullyStopped(manual)).
 ```
 
 ### Distributed Workflows & Sagas (`runSaga` & `startSaga`)
@@ -3175,7 +3237,8 @@ final class CheckoutData {
 }
 
 Future<void> main() async {
-  final system = ActorSystem(onLog: (l) => print('  $l'));
+  final system = ActorSystem();
+  system.logger.listen((log) => print('  $log'));
 
   final result = await system.runSaga<CheckoutData>(
     'CheckoutSaga',
@@ -3233,17 +3296,17 @@ Future<void> main() async {
 Output:
 
 ```txt
-  [Saga] CheckoutSaga<NIL, 0> executing step 1/3: "ReserveInventory"
+  [Saga][Step] CheckoutSaga<NIL, 0> executing step 1/3: "ReserveInventory".
 [Step 1] Reserving items for ORD-777
-  [Saga] CheckoutSaga<NIL, 0> executing step 2/3: "ChargePayment"
+  [Saga][Step] CheckoutSaga<NIL, 0> executing step 2/3: "ChargePayment".
 [Step 2] Charging credit card for ORD-777
-  [Saga] CheckoutSaga<NIL, 0> executing step 3/3: "ScheduleDelivery"
-  [Saga] CheckoutSaga<NIL, 0> failed at step "ScheduleDelivery": Bad state: Courier API offline
-  [Saga] CheckoutSaga<NIL, 0> compensating step "ChargePayment"
+  [Saga][Step] CheckoutSaga<NIL, 0> executing step 3/3: "ScheduleDelivery".
+  [Saga][StepFailed] CheckoutSaga<NIL, 0> failed at step "ScheduleDelivery"
+  [Saga][Compensation] CheckoutSaga<NIL, 0> compensating step "ChargePayment".
 [Rollback 2] Refunded credit card for ORD-777
-  [Saga] CheckoutSaga<NIL, 0> compensating step "ReserveInventory"
+  [Saga][Compensation] CheckoutSaga<NIL, 0> compensating step "ReserveInventory".
 [Rollback 1] Released inventory reservation for ORD-777
-  [System] Actor CheckoutSaga<NIL, 0> terminated (StoppedGracefully).
+  [System][Termination] Actor CheckoutSaga<NIL, 0> terminated (StoppedGracefully).
 Order rolled back because "ScheduleDelivery" failed: Bad state: Courier API offline
 ```
 
@@ -3315,8 +3378,10 @@ Future<void> _runScenario({
 }) async {
   print('=== $label ===');
   final registry = _buildRegistry();
-  final serverSystem = ActorSystem(onLog: (msg) => print('[Server] $msg'));
-  final clientSystem = ActorSystem(onLog: (msg) => print('[Client] $msg'));
+  final serverSystem = ActorSystem();
+  final clientSystem = ActorSystem();
+  serverSystem.logger.listen((msg) => print('[Server] $msg'));
+  clientSystem.logger.listen((msg) => print('[Client] $msg'));
 
   final serverNode = ActorNode(
     system: serverSystem,
@@ -3430,38 +3495,38 @@ Output:
 
 ```txt
 === Step 1: InMemoryTransport ===
-[Server] [System] Actor InboundReplyBridge#_reply_1<NIL, 2> terminated (StoppedGracefully).
-[Client] [System] Actor RemoteReplyBridge#_reply_1<NIL, 3> terminated (StoppedGracefully).
-[Client] [System] Actor AskTemp_remote(greeter@inmem://greeter-host:40001)<NIL, 2> terminated (StoppedGracefully).
+[Server] [System][Termination] Actor InboundReplyBridge#_reply_1<NIL, 2> terminated (StoppedGracefully).
+[Client] [System][Termination] Actor RemoteReplyBridge#_reply_1<NIL, 3> terminated (StoppedGracefully).
+[Client] [System][Termination] Actor AskTemp_remote(greeter@inmem://greeter-host:40001)<NIL, 2> terminated (StoppedGracefully).
 Remote reply: Hello, Alice! (from inmem://greeter-host:40001)
-[Client] [System] Actor AskTemp_remote(greeter@inmem://greeter-host:40001)<NIL, 4> terminated (ForcefullyStopped(idleTimeout)).
+[Client] [System][Termination] Actor AskTemp_remote(greeter@inmem://greeter-host:40001)<NIL, 4> terminated (ForcefullyStopped(idleTimeout)).
 Remote request timed out: TimeoutException: Actor remote(greeter@inmem://greeter-host:40001)<NIL, 1> did not respond within 0:00:00.200000
-[Client] [System] Actor RemoteReplyBridge#_reply_2<NIL, 5> terminated (StoppedGracefully).
-[Server] [System] Actor InboundReplyBridge#_reply_3<NIL, 4> terminated (StoppedGracefully).
-[Client] [System] Actor RemoteReplyBridge#_reply_3<NIL, 7> terminated (StoppedGracefully).
-[Client] [System] Actor AskTemp_remote(greeter@inmem://greeter-host:40001)<NIL, 6> terminated (StoppedGracefully).
+[Client] [System][Termination] Actor RemoteReplyBridge#_reply_2<NIL, 5> terminated (StoppedGracefully).
+[Server] [System][Termination] Actor InboundReplyBridge#_reply_3<NIL, 4> terminated (StoppedGracefully).
+[Client] [System][Termination] Actor RemoteReplyBridge#_reply_3<NIL, 7> terminated (StoppedGracefully).
+[Client] [System][Termination] Actor AskTemp_remote(greeter@inmem://greeter-host:40001)<NIL, 6> terminated (StoppedGracefully).
 Remote business error: ActorException: Invalid argument(s): Name must not be empty
-[Client] [System] Actor remote(greeter@inmem://greeter-host:40001)<NIL, 1> terminated (ForcefullyStopped(manual)).
-[Client] [System] Actor ActorNodeCoordinator<NIL, 0> terminated (ForcefullyStopped(manual)).
-[Server] [System] Actor InboundReplyBridge#_reply_2<NIL, 3> terminated (ForcefullyStopped(manual)).
-[Server] [System] Actor ActorNodeCoordinator<NIL, 0> terminated (ForcefullyStopped(manual)).
-[Server] [System] Actor Greeter<NIL, 1> terminated (ForcefullyStopped(manual)).
+[Client] [System][Termination] Actor remote(greeter@inmem://greeter-host:40001)<NIL, 1> terminated (ForcefullyStopped(manual)).
+[Client] [System][Termination] Actor ActorNodeCoordinator<NIL, 0> terminated (ForcefullyStopped(manual)).
+[Server] [System][Termination] Actor InboundReplyBridge#_reply_2<NIL, 3> terminated (ForcefullyStopped(manual)).
+[Server] [System][Termination] Actor ActorNodeCoordinator<NIL, 0> terminated (ForcefullyStopped(manual)).
+[Server] [System][Termination] Actor Greeter<NIL, 1> terminated (ForcefullyStopped(manual)).
 
 === Step 2: WebSocketTransport ===
-[Server] [System] Actor InboundReplyBridge#_reply_1<NIL, 2> terminated (StoppedGracefully).
-[Client] [System] Actor RemoteReplyBridge#_reply_1<NIL, 3> terminated (StoppedGracefully).
-[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:46071)<NIL, 2> terminated (StoppedGracefully).
-Remote reply: Hello, Alice! (from 127.0.0.1:46071)
-[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:46071)<NIL, 4> terminated (ForcefullyStopped(idleTimeout)).
-Remote request timed out: TimeoutException: Actor remote(greeter@ws://127.0.0.1:46071)<NIL, 1> did not respond within 0:00:00.200000
-[Client] [System] Actor RemoteReplyBridge#_reply_2<NIL, 5> terminated (StoppedGracefully).
-[Server] [System] Actor InboundReplyBridge#_reply_3<NIL, 4> terminated (StoppedGracefully).
-[Client] [System] Actor RemoteReplyBridge#_reply_3<NIL, 7> terminated (StoppedGracefully).
-[Client] [System] Actor AskTemp_remote(greeter@ws://127.0.0.1:46071)<NIL, 6> terminated (StoppedGracefully).
+[Server] [System][Termination] Actor InboundReplyBridge#_reply_1<NIL, 2> terminated (StoppedGracefully).
+[Client] [System][Termination] Actor RemoteReplyBridge#_reply_1<NIL, 3> terminated (StoppedGracefully).
+[Client] [System][Termination] Actor AskTemp_remote(greeter@ws://127.0.0.1:36271)<NIL, 2> terminated (StoppedGracefully).
+Remote reply: Hello, Alice! (from 127.0.0.1:36271)
+[Client] [System][Termination] Actor AskTemp_remote(greeter@ws://127.0.0.1:36271)<NIL, 4> terminated (ForcefullyStopped(idleTimeout)).
+Remote request timed out: TimeoutException: Actor remote(greeter@ws://127.0.0.1:36271)<NIL, 1> did not respond within 0:00:00.200000
+[Client] [System][Termination] Actor RemoteReplyBridge#_reply_2<NIL, 5> terminated (StoppedGracefully).
+[Server] [System][Termination] Actor InboundReplyBridge#_reply_3<NIL, 4> terminated (StoppedGracefully).
+[Client] [System][Termination] Actor RemoteReplyBridge#_reply_3<NIL, 7> terminated (StoppedGracefully).
+[Client] [System][Termination] Actor AskTemp_remote(greeter@ws://127.0.0.1:36271)<NIL, 6> terminated (StoppedGracefully).
 Remote business error: ActorException: Invalid argument(s): Name must not be empty
-[Client] [System] Actor remote(greeter@ws://127.0.0.1:46071)<NIL, 1> terminated (ForcefullyStopped(manual)).
-[Client] [System] Actor ActorNodeCoordinator<NIL, 0> terminated (ForcefullyStopped(manual)).
-[Server] [System] Actor InboundReplyBridge#_reply_2<NIL, 3> terminated (ForcefullyStopped(manual)).
-[Server] [System] Actor ActorNodeCoordinator<NIL, 0> terminated (ForcefullyStopped(manual)).
-[Server] [System] Actor Greeter<NIL, 1> terminated (ForcefullyStopped(manual)).
+[Client] [System][Termination] Actor remote(greeter@ws://127.0.0.1:36271)<NIL, 1> terminated (ForcefullyStopped(manual)).
+[Client] [System][Termination] Actor ActorNodeCoordinator<NIL, 0> terminated (ForcefullyStopped(manual)).
+[Server] [System][Termination] Actor InboundReplyBridge#_reply_2<NIL, 3> terminated (ForcefullyStopped(manual)).
+[Server] [System][Termination] Actor ActorNodeCoordinator<NIL, 0> terminated (ForcefullyStopped(manual)).
+[Server] [System][Termination] Actor Greeter<NIL, 1> terminated (ForcefullyStopped(manual)).
 ```

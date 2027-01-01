@@ -5,8 +5,16 @@ import 'actor_ref.dart';
 import 'actor_system_extension.dart';
 import 'ask.dart';
 import 'behavior.dart';
+import 'logger.dart';
 
 extension ActorContextExtension<Msg> on ActorContext<Msg> {
+  /// Synchronous logger emitting system diagnostic and lifecycle events.
+  ///
+  /// Subscribe via [Logger.listen] to observe emitted [LogRecord] entries.
+  Logger get logger {
+    return system.logger;
+  }
+
   /// Sends [request] to [target] and returns a [Future] that completes with the
   /// reply of type [Res].
   ///

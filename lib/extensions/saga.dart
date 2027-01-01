@@ -202,8 +202,12 @@ final class _SagaMachine<TContext> {
     }
 
     final failedName = steps[msg.stepIndex].name;
-    ctx.system.log(
-      '[Saga] ${ctx.self} failed at step "$failedName": ${msg.error}',
+    ctx.logger.logError(
+      'Saga',
+      '${ctx.self} failed at step "$failedName"',
+      tag: 'StepFailed',
+      error: msg.error,
+      stackTrace: msg.stackTrace,
     );
 
     _failedStepName = failedName;
@@ -248,13 +252,21 @@ final class _SagaMachine<TContext> {
     }
 
     final step = _pendingCompensations[_compensationCursor];
-    ctx.system.log('[Saga] ${ctx.self} compensating step "${step.name}"');
+    ctx.logger.logInfo(
+      'Saga',
+      '${ctx.self} compensating step "${step.name}".',
+      tag: 'Compensation',
+    );
     late final Future<void> future;
     try {
       future = step.compensate!(ctx, _currentData);
-    } catch (err) {
-      ctx.system.log(
-        '[SagaCompensationError] Step "${step.name}" rollback threw synchronously: $err',
+    } on Object catch (err, stackTrace) {
+      ctx.logger.logError(
+        'Saga',
+        '${ctx.self} step "${step.name}" rollback threw synchronously.',
+        tag: 'CompensationError',
+        error: err,
+        stackTrace: stackTrace,
       );
 
       ctx.send(ctx.self, _StepCompensated(step.name, error: err));
@@ -266,9 +278,13 @@ final class _SagaMachine<TContext> {
       onDone: (_) {
         return _StepCompensated(step.name);
       },
-      onError: (err, _) {
-        ctx.system.log(
-          '[SagaCompensationError] Step "${step.name}" rollback failed: $err',
+      onError: (err, stackTrace) {
+        ctx.logger.logError(
+          'Saga',
+          '${ctx.self} step "${step.name}" rollback failed.',
+          tag: 'CompensationError',
+          error: err,
+          stackTrace: stackTrace,
         );
 
         return _StepCompensated(step.name, error: err);
@@ -285,14 +301,16 @@ final class _SagaMachine<TContext> {
     }
 
     final step = steps[index];
-    ctx.system.log(
-      '[Saga] ${ctx.self} executing step ${index + 1}/${steps.length}: "${step.name}"',
+    ctx.logger.logInfo(
+      'Saga',
+      '${ctx.self} executing step ${index + 1}/${steps.length}: "${step.name}".',
+      tag: 'Step',
     );
 
     late final Future<TContext> future;
     try {
       future = step.action(ctx, _currentData);
-    } catch (err, st) {
+    } on Object catch (err, st) {
       ctx.send(ctx.self, _StepFailed(index, err, st));
       return Behavior.same();
     }

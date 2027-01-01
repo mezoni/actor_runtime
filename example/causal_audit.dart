@@ -8,8 +8,9 @@ Future<void> main() async {
   final tracer = CausalTracer(maxEvents: 100);
   final system = ActorSystem(
     onEvent: tracer.record,
-    onLog: print,
   );
+
+  system.logger.listen(print);
 
   final checkout = system.spawn<CheckoutMsg>(
     'checkout',
@@ -86,6 +87,8 @@ Behavior<CheckoutMsg> _checkoutCoordinator(ActorContext<CheckoutMsg> ctx) {
   var reserved = false;
 
   return Behavior((msg) {
+    final system = ctx.system;
+    final logger = system.logger;
     switch (msg) {
       case PlaceOrder(:final orderId, :final amount):
         // Spawn ephemeral child workers during this event (tracked via creationEventId).
@@ -110,14 +113,14 @@ Behavior<CheckoutMsg> _checkoutCoordinator(ActorContext<CheckoutMsg> ctx) {
       case PaymentApproved(:final orderId):
         paid = true;
         if (paid && reserved) {
-          ctx.system.log('[Checkout] Order $orderId completed.');
+          logger.logInfo('Checkout', 'Order $orderId completed.');
         }
         return Behavior.same();
 
       case InventoryReserved(:final orderId):
         reserved = true;
         if (paid && reserved) {
-          ctx.system.log('[Checkout] Order $orderId completed.');
+          logger.logInfo('Checkout', 'Order $orderId completed.');
         }
         return Behavior.same();
     }

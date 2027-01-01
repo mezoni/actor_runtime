@@ -8,6 +8,7 @@ import 'actor_context.dart';
 import 'actor_ref.dart';
 import 'behavior.dart';
 import 'envelope.dart';
+import 'logger.dart';
 import 'scheduler.dart';
 import 'termination.dart';
 
@@ -30,9 +31,6 @@ final class ActorCell {
 
   final ActorLifecycleService lifecycleService;
 
-  /// Optional diagnostic sink for unhandled messages and cleanup errors.
-  final void Function(String log)? onLog;
-
   /// Reference to the parent actor that spawned this actor, or `null` if root.
   final AnyActorRef? parent;
 
@@ -51,6 +49,7 @@ final class ActorCell {
   EffectiveSet<Timer>? _timers;
   Timer? _idleTimer;
   bool _isDisposed = false;
+  final Logger logger;
 
   /// Creates an internal [ActorCell] bound to [self] with initial [behavior].
   ActorCell({
@@ -60,7 +59,7 @@ final class ActorCell {
     required this.behavior,
     required this.askService,
     required this.lifecycleService,
-    this.onLog,
+    required this.logger,
     this.parent,
     this.lastEventId,
     this.idleTimeout,
@@ -155,8 +154,10 @@ final class ActorCell {
           break;
 
         case BehaviorKind.unhandled:
-          onLog?.call(
-            '[Unhandled] ${message.runtimeType} was not handled by $self in its current state.',
+          logger.logWarning(
+            'System',
+            '${message.runtimeType} was not handled by $self in its current state.',
+            tag: 'Unhandled',
           );
 
         case BehaviorKind.active:
@@ -238,8 +239,10 @@ final class ActorCell {
     if (errors != null) {
       for (var i = 0; i < errors.length; i++) {
         final (error, stackTrace) = errors[i];
-        onLog?.call(
-          '[CleanupError] Exception in onStop of $self: $error\n$stackTrace',
+        logger.logError(
+          'System',
+          'Exception in onStop of $self: $error\n$stackTrace',
+          tag: 'CleanupError',
         );
       }
     }

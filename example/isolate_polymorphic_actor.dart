@@ -4,7 +4,8 @@ import 'package:actor_runtime/actors.dart';
 import 'package:actor_runtime/extensions/isolate_actor.dart';
 
 Future<void> main() async {
-  final system = ActorSystem(onLog: (log) => print('  $log'));
+  final system = ActorSystem();
+  system.logger.listen((log) => print('  $log'));
 
   final mathActor = system.spawnInIsolate<HeavyMathMsg>(
     'MathIsolateActor',
@@ -73,6 +74,7 @@ Future<void> main() async {
 
 /// Stateful actor running on a dedicated isolate.
 Behavior<HeavyMathMsg> createHeavyMathActor(ActorContext<HeavyMathMsg> ctx) {
+  final logger = ctx.logger;
   final cache = <int, int>{};
   var requestCount = 0;
 
@@ -119,7 +121,10 @@ Behavior<HeavyMathMsg> createHeavyMathActor(ActorContext<HeavyMathMsg> ctx) {
       case ClearCache():
         cache.clear();
         requestCount = 0;
-        ctx.system.log('[MathIsolateActor] Cache cleared.');
+        logger.logInfo(
+          'MathIsolateActor',
+          'Cache cleared.',
+        );
         return Behavior.same();
     }
   });

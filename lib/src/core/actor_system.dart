@@ -11,15 +11,17 @@ import 'actor_ref.dart';
 import 'ask.dart';
 import 'behavior.dart';
 import 'envelope.dart';
+import 'logger.dart';
 import 'scheduler.dart';
 import 'termination.dart';
 
 /// Root runtime container managing actor lifecycles, message scheduling,
 /// DeathWatch subscriptions, and causal event tracing.
 final class ActorSystem {
-  /// Optional diagnostic sink receiving system lifecycle logs, unhandled
-  /// message warnings, dead-letter notices, and cleanup errors.
-  final void Function(String log)? onLog;
+  /// Synchronous logger emitting system diagnostic and lifecycle events.
+  ///
+  /// Subscribe via [Logger.listen] to observe emitted [LogRecord] entries.
+  final Logger logger = Logger();
 
   /// Optional observer invoked for every delivered [ActorEvent], enabling
   /// deterministic causal tracing (`<T, M, A, P>`) and debugging.
@@ -41,13 +43,15 @@ final class ActorSystem {
   /// optional [onLog] / [onEvent] hooks.
   ActorSystem({
     Scheduler? scheduler,
-    this.onLog,
     this.onEvent,
   }) : scheduler = scheduler ?? DefaultScheduler() {
     _deathWatch = DeathWatchService(
       isAlive: (ref) => _lifecycle.isAlive(ref),
       onCallbackError: (error, stackTrace) {
-        onLog?.call('DeathWatch callback error: $error\n$stackTrace');
+        logger.logInfo(
+          'System',
+          'DeathWatch callback error: $error\n$stackTrace',
+        );
       },
     );
 
@@ -56,13 +60,13 @@ final class ActorSystem {
       scheduler: this.scheduler,
       deathWatch: _deathWatch,
       askService: _askService,
-      onLog: onLog,
+      logger: logger,
     );
 
     _dispatcher = EventDispatcherService(
       scheduler: this.scheduler,
       lifecycle: _lifecycle,
-      onLog: onLog,
+      logger: logger,
       onEvent: onEvent,
     );
   }
@@ -124,11 +128,6 @@ final class ActorSystem {
   /// Whether [ref] is currently registered and active in the runtime.
   bool isAlive(AnyActorRef ref) {
     return _lifecycle.isAlive(ref);
-  }
-
-  /// Emits a diagnostic [msg] to the configured [onLog] sink, if any.
-  void log(String msg) {
-    onLog?.call(msg);
   }
 
   /// Registers an external [callback] to be invoked when [target] terminates,

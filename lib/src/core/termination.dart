@@ -38,7 +38,7 @@ final class Crashed extends TerminationReason {
 }
 
 /// Termination reason indicating that the actor was stopped externally rather
-/// than returning [Behavior.stopped] on its own.
+/// than returning `Behavior.stopped` on its own.
 final class ForcefullyStopped extends TerminationReason {
   /// Specific external trigger that initiated termination.
   final StopCause cause;
@@ -64,7 +64,7 @@ enum StopCause {
   idleTimeout,
 }
 
-/// The actor stopped itself cleanly by returning [Behavior.stopped].
+/// The actor stopped itself cleanly by returning `Behavior.stopped`.
 final class StoppedGracefully extends TerminationReason {
   /// Creates a graceful-stop termination reason.
   const StoppedGracefully();

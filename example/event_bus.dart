@@ -17,7 +17,8 @@ final class UserLoggedIn extends DomainEvent {
 }
 
 Future<void> main() async {
-  final system = ActorSystem(onLog: print);
+  final system = ActorSystem();
+  system.logger.listen(print);
   final bus = ActorEventBus.spawn(system);
 
   // 1. Exact type subscription: receives ONLY OrderPaid events

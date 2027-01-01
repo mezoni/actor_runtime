@@ -18,7 +18,8 @@ final class CartUpdated extends AppEvent {
 }
 
 Future<void> main() async {
-  final system = ActorSystem(onLog: print);
+  final system = ActorSystem();
+  system.logger.listen(print);
   final bus = ActorEventBus.spawn(system);
 
   // 1. Global analytics actor: lives for the entire app session

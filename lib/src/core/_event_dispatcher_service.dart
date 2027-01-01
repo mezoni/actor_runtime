@@ -6,6 +6,7 @@ import '_time.dart';
 import 'actor_event.dart';
 import 'actor_ref.dart';
 import 'envelope.dart';
+import 'logger.dart';
 import 'scheduler.dart';
 
 /// Internal service handling asynchronous message scheduling, delivery, and
@@ -14,7 +15,7 @@ import 'scheduler.dart';
 final class EventDispatcherService {
   final Scheduler _scheduler;
   final ActorLifecycleService _lifecycleService;
-  final void Function(String log)? _onLog;
+  final Logger _logger;
   final void Function(ActorEvent event)? _onEvent;
   ActorEvent? _currentEvent;
   int _currentEventSpawnCounter = 0;
@@ -24,11 +25,11 @@ final class EventDispatcherService {
   EventDispatcherService({
     required Scheduler scheduler,
     required ActorLifecycleService lifecycle,
-    void Function(String log)? onLog,
+    required Logger logger,
     void Function(ActorEvent event)? onEvent,
   })  : _scheduler = scheduler,
         _lifecycleService = lifecycle,
-        _onLog = onLog,
+        _logger = logger,
         _onEvent = onEvent;
 
   /// The causal [ActorEvent] currently being processed, or `null` when
@@ -48,11 +49,13 @@ final class EventDispatcherService {
     Envelope envelope, {
     int? activatorEventId,
   }) {
-    final effectiveMessage = EnvelopeAccessor.getMessage(envelope);
+    final message = EnvelopeAccessor.getMessage(envelope);
     final cell = _lifecycleService.cellOf(target);
     if (cell == null) {
-      _onLog?.call(
-        '[DeadLetter] ${effectiveMessage.runtimeType} for $target dropped (reason: actor stopped).',
+      _logger.logInfo(
+        'System',
+        '${message.runtimeType} for $target dropped (reason: actor stopped).',
+        tag: 'DeadLetter',
       );
 
       return;
@@ -62,7 +65,7 @@ final class EventDispatcherService {
     final event = ActorEvent(
       id: ++_eventCounter,
       target: target,
-      message: effectiveMessage,
+      message: message,
       activatorId: activatorEventId,
       precursorId: cell.lastEventId,
     );
@@ -72,9 +75,13 @@ final class EventDispatcherService {
     if (onEvent != null) {
       try {
         onEvent(event);
-      } catch (e, stackTrace) {
-        _onLog?.call(
-          '[TracerError] Exception in onEvent observer for $target: $e\n$stackTrace',
+      } on Object catch (error, stackTrace) {
+        _logger.logError(
+          'System',
+          'Exception in onEvent observer for $target',
+          tag: 'TracerError',
+          error: error,
+          stackTrace: stackTrace,
         );
       }
     }
@@ -116,8 +123,10 @@ final class EventDispatcherService {
     final cell = _lifecycleService.cellOf(target);
     if (cell == null) {
       final message = EnvelopeAccessor.getMessage(envelope);
-      _onLog?.call(
-        '[DeadLetter] Scheduled ${message.runtimeType} for $target dropped (reason: actor stopped).',
+      _logger.logInfo(
+        'System',
+        'Scheduled ${message.runtimeType} for $target dropped (reason: actor stopped).',
+        tag: 'DeadLetter',
       );
 
       return _scheduler.schedule(Duration.zero, voidCallback)..cancel();
@@ -163,8 +172,10 @@ final class EventDispatcherService {
 
     if (!_lifecycleService.isAlive(target)) {
       final message = EnvelopeAccessor.getMessage(envelope);
-      _onLog?.call(
-        '[DeadLetter] ${message.runtimeType} for $target dropped (reason: actor stopped).',
+      _logger.logInfo(
+        'System',
+        '${message.runtimeType} for $target dropped (reason: actor stopped).',
+        tag: 'DeadLetter',
       );
 
       return;

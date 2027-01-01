@@ -58,14 +58,16 @@ Behavior<AirlineMsg> airlineBehavior(
   ActorContext<AirlineMsg> ctx,
   Map<String, int> seatsByFlight,
 ) {
+  final logger = ctx.logger;
   return Behavior((msg) {
     final env = ctx.envelope;
     switch (msg) {
       case CheckSeatsRequest(:final flightNumber):
         final seats = seatsByFlight[flightNumber] ?? 0;
         final available = seats > 0;
-        ctx.system.log(
-          '[Airline] Flight $flightNumber: seats=$seats -> available=$available',
+        logger.logInfo(
+          'Airline',
+          'Flight $flightNumber: seats=$seats -> available=$available',
         );
 
         env.reply(msg, SeatsAvailabilityReply(available: available));
@@ -86,11 +88,14 @@ Behavior<OrderMsg> orderServiceBehavior(
   ActorContext<OrderMsg> ctx, {
   required ActorRef<AirlineMsg> airline,
 }) {
+  final logger = ctx.logger;
   return Behavior((msg) {
     switch (msg) {
       case CreateOrder(:final orderId, :final flightNumber):
-        ctx.system
-            .log('[Orders] Checking flight $flightNumber for $orderId...');
+        logger.logInfo(
+          'Orders',
+          'Checking flight $flightNumber for $orderId...',
+        );
 
         ctx.ask(
           airline,
@@ -117,12 +122,16 @@ Behavior<OrderMsg> orderServiceBehavior(
 
       case _OrderChecked(:final orderId, :final flightNumber, :final available):
         final status = available ? 'CONFIRMED' : 'REJECTED (no seats)';
-        ctx.system.log('[Orders] Order $orderId for $flightNumber -> $status');
+        logger.logInfo(
+          'Orders',
+          'Order $orderId for $flightNumber -> $status',
+        );
         return Behavior.same();
 
       case _OrderCheckFailed(:final orderId, :final flightNumber, :final error):
-        ctx.system.log(
-          '[Orders] Order $orderId for $flightNumber -> FAILED ($error)',
+        logger.logInfo(
+          'Orders',
+          'Order $orderId for $flightNumber -> FAILED ($error)',
         );
         return Behavior.same();
     }
@@ -132,7 +141,8 @@ Behavior<OrderMsg> orderServiceBehavior(
 /// Demonstrates the Request-Reply pattern using [MessageEnvelope] and
 /// [ActorContext.ask] between two functional actors.
 Future<void> main() async {
-  final system = ActorSystem(onLog: print);
+  final system = ActorSystem();
+  system.logger.listen(print);
 
   final airline = system.spawn<AirlineMsg>(
     'airline_service',

@@ -4,7 +4,8 @@ import 'package:actor_runtime/actors.dart';
 import 'package:actor_runtime/extensions/circuit_breaker.dart';
 
 Future<void> main() async {
-  final system = ActorSystem(onLog: print);
+  final system = ActorSystem();
+  system.logger.listen(print);
 
   final breaker = CircuitBreaker.spawn(
     system,

@@ -187,8 +187,9 @@ final class _ThrottlerMachine<Msg> {
   void _handleOverflow(Msg msg) {
     switch (overflowPolicy) {
       case ThrottleOverflowPolicy.dropNew:
-        ctx.system.log(
-          '[Throttler] ${ctx.self} dropped ${msg.runtimeType} (buffer full: $bufferCapacity).',
+        ctx.logger.logInfo(
+          'Throttler',
+          '${ctx.self} dropped ${msg.runtimeType} (buffer full: $bufferCapacity).',
         );
 
         _ensureRefillTimer();
