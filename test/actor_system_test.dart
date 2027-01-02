@@ -403,5 +403,104 @@ void main() {
         isEmpty,
       );
     });
+
+    test('16. pipeStreamTo bridges Stream events & preserves causal activator',
+        () async {
+      final events = <ActorEvent>[];
+      final system = ActorSystem(
+        enableCausalTracing: true,
+        onEvent: events.add,
+      );
+
+      final received = <String>[];
+      final doneCompleter = Completer<void>();
+      final controller = StreamController<int>();
+
+      final target = system.spawn<String>(
+        'StreamConsumer',
+        (ctx) => Behavior((msg) {
+          if (msg == 'start') {
+            ctx.pipeStreamToSelf(
+              controller.stream,
+              onData: (v) => 'data:$v',
+              onError: (err, _) => 'err:$err',
+              onDone: () => 'done',
+            );
+            return Behavior.same();
+          }
+
+          received.add(msg);
+          if (msg == 'done' && !doneCompleter.isCompleted) {
+            doneCompleter.complete();
+          }
+          return Behavior.same();
+        }),
+      );
+
+      system.send(target, 'start');
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+
+      // Capture the ID of the 'start' event that initiated the stream subscription
+      final startEventId = events.firstWhere((e) => e.message == 'start').id;
+
+      controller.add(1);
+      controller.add(2);
+      controller.addError('boom');
+      await controller.close();
+
+      await doneCompleter.future.timeout(const Duration(seconds: 2));
+
+      expect(received, equals(['data:1', 'data:2', 'err:boom', 'done']));
+
+      // Every message emitted by the stream must reference 'start' as its activatorId
+      final streamEvents = events.where((e) => e.message != 'start');
+      for (final ev in streamEvents) {
+        expect(ev.activatorId, equals(startEventId));
+      }
+
+      system.terminateAll();
+    });
+
+    test('17. pipeStreamTo cancels StreamSubscription when target actor stops',
+        () async {
+      final system = ActorSystem();
+      var streamCancelled = false;
+      final received = <int>[];
+
+      final controller = StreamController<int>(
+        onCancel: () {
+          streamCancelled = true;
+        },
+      );
+
+      final target = system.spawn<int>(
+        'ShortLivedStreamConsumer',
+        (ctx) => Behavior((msg) {
+          received.add(msg);
+          if (msg == 2) {
+            return Behavior.stopped();
+          }
+          return Behavior.same();
+        }),
+      );
+
+      system.pipeStreamTo(
+        controller.stream,
+        target: target,
+        onData: (v) => v,
+        onError: (_, __) => -1,
+      );
+
+      controller.add(1);
+      controller.add(2);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      // Target stopped on message 2 — the underlying subscription must be cancelled automatically
+      expect(received, equals([1, 2]));
+      expect(streamCancelled, isTrue);
+
+      await controller.close();
+      system.terminateAll();
+    });
   });
 }

@@ -11,6 +11,7 @@ Actor model library with typed behaviors and causal event tracking, inspired by 
     - [Internal System Services](#internal-system-services)
     - [Built for Extensibility](#built-for-extensibility)
   - [Examples](#examples)
+    - [Fan-Out / Fan-In Scale \& Memory Benchmark (`send` vs `ActorContext.ask`)](#fan-out--fan-in-scale--memory-benchmark-send-vs-actorcontextask)
     - [Request-Reply with `MessageEnvelope` and \`ActorContext.ask\`\`](#request-reply-with-messageenvelope-and-actorcontextask)
     - [Request-Reply Performance Benchmark (`Ping-Pong` vs `ActorContext.ask` vs `system.ask`)](#request-reply-performance-benchmark-ping-pong-vs-actorcontextask-vs-systemask)
     - [Concurrent Task Coordination (`TaskCoordinator`)](#concurrent-task-coordination-taskcoordinator)
@@ -137,6 +138,16 @@ The core library stays minimal by design, exposing clean hooks and context primi
 | `observable` | Lightweight reactive value holder (`Observable`) with synchronous change notifications. |
 
 ## Examples
+
+### Fan-Out / Fan-In Scale & Memory Benchmark (`send` vs `ActorContext.ask`)
+
+This benchmark evaluates actor lifecycle throughput, per-actor memory footprint, and high-concurrency scatter-gather latency across scaling cohorts (`1,000` to `50,000` concurrent actors) using a monotonic `Stopwatch` and `ProcessInfo.currentRss`:
+
+- **Actor Lifecycle & RSS Footprint (`spawn` / `stop`):** Measures bulk actor instantiation and teardown rates alongside net resident memory delta (`Bytes / actor`) to verify `O(1)` registry and `DeathWatch` scaling under tens of thousands of live cells.
+- **Concurrent Scatter-Gather (`Fan-Out/In` via `send`):** Dispatches parallel fire-and-forget work waves from a coordinator to `N` worker actors with checksum verification, stressing `DefaultScheduler` FIFO batch draining under burst contention.
+- **High-Concurrency Correlated Ask (`Fan-Out/In` via `ActorContext.ask`):** Contrasts raw message fan-out against `N` simultaneous in-flight `ask` requests within a single `_OwnerBucket`, measuring the combined cost of concurrent timeout scheduling and per-target `DeathWatch` subscriptions.
+
+{{example:example/fanout_benchmark.dart}}
 
 ### Request-Reply with `MessageEnvelope` and `ActorContext.ask``
 

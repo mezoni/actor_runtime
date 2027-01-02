@@ -48,6 +48,9 @@ extension ActorSystemExtension on ActorSystem {
   /// Subscribes to an external [Stream] and forwards its events into [target]'s
   /// mailbox, preserving the causal activator event ID across async boundaries.
   ///
+  /// Automatically cancels the underlying [StreamSubscription] if [target]
+  /// terminates before the stream completes.
+  ///
   /// **Mapper contract:** [onData], [onError], and [onDone] execute outside the
   /// actor's message-processing context. They must be pure, non-throwing
   /// functions that only wrap stream events into a [Msg].
@@ -57,9 +60,21 @@ extension ActorSystemExtension on ActorSystem {
     required Msg Function(Res value) onData,
     required Msg Function(Object error, StackTrace stackTrace) onError,
     Msg Function()? onDone,
+    bool cancelOnError = false,
   }) {
+    // TODO(streams): Add a separate `pipeStreamWithBackpressure` (or ActorSink)
+    // using subscription pause/resume driven by `ask` acknowledgements for
+    // high-throughput producers.
     final capturedActivatorId = currentEvent?.id;
-    return stream.listen(
+    late final StreamSubscription<Res> subscription;
+    void Function()? unwatch;
+
+    void cleanup() {
+      unwatch?.call();
+      unwatch = null;
+    }
+
+    subscription = stream.listen(
       (value) {
         try {
           send(target, onData(value), activatorEventId: capturedActivatorId);
@@ -74,6 +89,9 @@ extension ActorSystemExtension on ActorSystem {
         }
       },
       onError: (Object err, StackTrace st) {
+        if (cancelOnError) {
+          cleanup();
+        }
         try {
           send(target, onError(err, st), activatorEventId: capturedActivatorId);
         } catch (e, s) {
@@ -86,22 +104,32 @@ extension ActorSystemExtension on ActorSystem {
           );
         }
       },
-      onDone: onDone == null
-          ? null
-          : () {
-              try {
-                send(target, onDone(), activatorEventId: capturedActivatorId);
-              } catch (e, s) {
-                logger.logError(
-                  'System',
-                  'Exception in onDone mapper for $target: $e',
-                  tag: 'PipeStreamError',
-                  error: e,
-                  stackTrace: s,
-                );
-              }
-            },
+      onDone: () {
+        cleanup();
+        if (onDone == null) {
+          return;
+        }
+        try {
+          send(target, onDone(), activatorEventId: capturedActivatorId);
+        } catch (e, s) {
+          logger.logError(
+            'System',
+            'Exception in onDone mapper for $target: $e',
+            tag: 'PipeStreamError',
+            error: e,
+            stackTrace: s,
+          );
+        }
+      },
+      cancelOnError: cancelOnError,
     );
+
+    unwatch = onTerminated(target, (_, __) {
+      unwatch = null;
+      unawaited(subscription.cancel());
+    });
+
+    return subscription;
   }
 
   /// Bridges an external [Future] into this actor's mailbox without blocking

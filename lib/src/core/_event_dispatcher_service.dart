@@ -20,6 +20,7 @@ final class EventDispatcherService {
   ActorEvent? _currentEvent;
   int _currentEventSpawnCounter = 0;
   int _eventCounter = 0;
+  final bool _enableCausalTracing;
 
   /// Creates an [EventDispatcherService] backed by [scheduler] and [lifecycle].
   EventDispatcherService({
@@ -27,20 +28,22 @@ final class EventDispatcherService {
     required ActorLifecycleService lifecycle,
     required Logger logger,
     void Function(ActorEvent event)? onEvent,
+    bool enableCausalTracing = false,
   })  : _scheduler = scheduler,
         _lifecycleService = lifecycle,
         _logger = logger,
-        _onEvent = onEvent;
+        _onEvent = onEvent,
+        _enableCausalTracing = enableCausalTracing || onEvent != null;
 
   /// The causal [ActorEvent] currently being processed, or `null` when
-  /// executing outside an actor's message-handling turn.
+  /// causal tracing is disabled or executing outside an actor's turn.
   ActorEvent? get currentEvent {
     return _currentEvent;
   }
 
   /// Synchronously delivers [envelope] to [target] within the current scheduler
-  /// turn, recording causal `<T, M, A, P>` metadata and resetting [target]'s
-  /// idle watchdog.
+  /// turn, resetting [target]'s idle watchdog and—when causal tracing is
+  /// enabled—recording causal `<T, M, A, P>` metadata.
   ///
   /// If [target] has already stopped, logs a dead-letter notice and drops the
   /// letter without throwing.
@@ -49,9 +52,9 @@ final class EventDispatcherService {
     Envelope envelope, {
     int? activatorEventId,
   }) {
-    final message = EnvelopeAccessor.getMessage(envelope);
     final cell = _lifecycleService.cellOf(target);
     if (cell == null) {
+      final message = EnvelopeAccessor.getMessage(envelope);
       _logger.logInfo(
         'System',
         '${message.runtimeType} for $target dropped (reason: actor stopped).',
@@ -62,6 +65,18 @@ final class EventDispatcherService {
     }
 
     _lifecycleService.armIdleWatchdog(target, cell);
+    if (!_enableCausalTracing) {
+      cell.processMessage(
+        envelope,
+        onTerminate: (reason) {
+          _lifecycleService.terminate(target, reason);
+        },
+      );
+
+      return;
+    }
+
+    final message = EnvelopeAccessor.getMessage(envelope);
     final event = ActorEvent(
       id: ++_eventCounter,
       target: target,

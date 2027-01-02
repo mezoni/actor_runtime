@@ -6,10 +6,14 @@
 
 - **Pluggable Frame Codecs (`ActorNode`, `RemoteTransport`, & `RemoteSession`):** Added support for pluggable `Codec<Object?, Object?>` encoders and decoders in `ActorNode`, enabling binary (`List<int>`) frame delivery alongside text (`String`) frames across `RemoteTransport` implementations.
 - **`TypeRegistry` & `TypedSerializer` (`lib/extensions/type_registry.dart`):** Added `TypeRegistry` and `TypedSerializer` for polymorphic conversion between typed Dart objects and JSON-compatible maps (`Map<String, Object?>`).
+- **Fan-Out / Fan-In Scale & Memory Benchmark:** Added `example/fanout_benchmark.dart` measuring concurrent actor spawn/stop throughput, per-actor RSS memory footprint, and high-concurrency scatter-gather latency (`send` vs `ActorContext.ask`) across up to 50,000 live actors.
+- **Stream Bridging (`pipeStreamTo` & `pipeStreamToSelf`):** Added `ActorSystem.pipeStreamTo` and `ActorContextExtension.pipeStreamToSelf` to forward external `Stream` events into an actor's mailbox while preserving causal `activatorId` metadata and automatically cancelling the underlying `StreamSubscription` if the target actor terminates early.
 
 ### Changed
 
 - **Decoupled Remoting & Persistence from `String`-Only JSON:** Replaced `JsonCodecRegistry` and `TypeSerializer` with `TypeRegistry` and `TypedSerializer` across `ActorNode` and event journals, removing hardcoded `jsonEncode`/`jsonDecode` calls from transport framing in favor of the configured `Codec<Object?, Object?>`.
+- **Batched Zero-Delay Scheduling in `DefaultScheduler`:** Replaced per-message `Timer(Duration.zero, ...)` allocations in `DefaultScheduler` with a bounded FIFO drain queue (`_maxBatchPerTurn = 128`), eliminating Dart VM timer-port transition overhead while preserving strict `Timer` semantics, fairness for I/O and delayed timers, and isolate idle sleep.
+- **Zero-Allocation Fast Path When Causal Tracing Is Idle:** Gated `<T, M, A, P>` `ActorEvent` allocation and causal metadata tracking in `EventDispatcherService` behind the presence of an `onEvent` observer, removing per-message tracing overhead on the hot delivery path when observability hooks are not attached.
 
 ## 0.1.9
 

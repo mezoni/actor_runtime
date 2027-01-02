@@ -23,10 +23,6 @@ final class ActorSystem {
   /// Subscribe via [Logger.listen] to observe emitted [LogRecord] entries.
   final Logger logger = Logger();
 
-  /// Optional observer invoked for every delivered [ActorEvent], enabling
-  /// deterministic causal tracing (`<T, M, A, P>`) and debugging.
-  final void Function(ActorEvent event)? onEvent;
-
   /// Underlying timer and task execution engine used for all asynchronous
   /// message deliveries and idle watchdogs (defaults to [DefaultScheduler]).
   final Scheduler scheduler;
@@ -40,10 +36,23 @@ final class ActorSystem {
   late final EventDispatcherService _dispatcher;
 
   /// Creates a new isolated [ActorSystem] with the given [scheduler] and
-  /// optional [onEvent] hooks.
+  /// optional [onEvent] causal tracing hook.
+  ///
+  /// Defaults to [DefaultScheduler] when [scheduler] is omitted.
+  ///
+  /// When [onEvent] is `null` (the default), causal `<T, M, A, P>` event
+  /// tracking (based on Clinger's Actor Event Diagram) and per-message
+  /// [ActorEvent] allocations are bypassed on the hot delivery path for maximum
+  /// throughput, and `currentEvent` always returns `null`.
+  ///
+  /// Provide an [onEvent] observer during debugging, testing, or telemetry
+  /// collection to receive synchronous arrival events and reconstruct the exact
+  /// causal ordering (`activatorId` and `precursorId`) across asynchronous
+  /// actor boundaries.
   ActorSystem({
     Scheduler? scheduler,
-    this.onEvent,
+    void Function(ActorEvent event)? onEvent,
+    bool enableCausalTracing = false,
   }) : scheduler = scheduler ?? DefaultScheduler() {
     _deathWatch = DeathWatchService(
       isAlive: (ref) => _lifecycle.isAlive(ref),
@@ -68,6 +77,7 @@ final class ActorSystem {
       lifecycle: _lifecycle,
       logger: logger,
       onEvent: onEvent,
+      enableCausalTracing: enableCausalTracing,
     );
   }
 

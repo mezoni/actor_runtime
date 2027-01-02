@@ -75,6 +75,35 @@ extension ActorContextExtension<Msg> on ActorContext<Msg> {
     );
   }
 
+  /// Subscribes to an external [Stream] and forwards its events into this
+  /// actor's mailbox without blocking it, preserving the causal activator event
+  /// ID across async boundaries.
+  ///
+  /// Automatically cancels the underlying [StreamSubscription] if this actor
+  /// terminates before the stream completes.
+  ///
+  /// **Mapper contract:** [onData], [onError], and [onDone] execute outside the
+  /// actor's message-processing context. They must be pure, non-throwing
+  /// functions that only wrap stream events into a [Msg]. Handle all business
+  /// logic, state mutations, or error escalations inside the actor's
+  /// [Behavior] when the resulting messages arrive.
+  StreamSubscription<T> pipeStreamToSelf<T>(
+    Stream<T> stream, {
+    required Msg Function(T value) onData,
+    required Msg Function(Object error, StackTrace stackTrace) onError,
+    Msg Function()? onDone,
+    bool cancelOnError = false,
+  }) {
+    return system.pipeStreamTo(
+      stream,
+      target: self,
+      onData: onData,
+      onError: onError,
+      onDone: onDone,
+      cancelOnError: cancelOnError,
+    );
+  }
+
   /// Bridges an external [Future] into this actor's mailbox without blocking
   /// it, preserving the causal activator event ID across the async boundary.
   ///

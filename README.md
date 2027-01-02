@@ -11,6 +11,7 @@ Actor model library with typed behaviors and causal event tracking, inspired by 
     - [Internal System Services](#internal-system-services)
     - [Built for Extensibility](#built-for-extensibility)
   - [Examples](#examples)
+    - [Fan-Out / Fan-In Scale \& Memory Benchmark (`send` vs `ActorContext.ask`)](#fan-out--fan-in-scale--memory-benchmark-send-vs-actorcontextask)
     - [Request-Reply with `MessageEnvelope` and \`ActorContext.ask\`\`](#request-reply-with-messageenvelope-and-actorcontextask)
     - [Request-Reply Performance Benchmark (`Ping-Pong` vs `ActorContext.ask` vs `system.ask`)](#request-reply-performance-benchmark-ping-pong-vs-actorcontextask-vs-systemask)
     - [Concurrent Task Coordination (`TaskCoordinator`)](#concurrent-task-coordination-taskcoordinator)
@@ -137,6 +138,306 @@ The core library stays minimal by design, exposing clean hooks and context primi
 | `observable` | Lightweight reactive value holder (`Observable`) with synchronous change notifications. |
 
 ## Examples
+
+### Fan-Out / Fan-In Scale & Memory Benchmark (`send` vs `ActorContext.ask`)
+
+This benchmark evaluates actor lifecycle throughput, per-actor memory footprint, and high-concurrency scatter-gather latency across scaling cohorts (`1,000` to `50,000` concurrent actors) using a monotonic `Stopwatch` and `ProcessInfo.currentRss`:
+
+- **Actor Lifecycle & RSS Footprint (`spawn` / `stop`):** Measures bulk actor instantiation and teardown rates alongside net resident memory delta (`Bytes / actor`) to verify `O(1)` registry and `DeathWatch` scaling under tens of thousands of live cells.
+- **Concurrent Scatter-Gather (`Fan-Out/In` via `send`):** Dispatches parallel fire-and-forget work waves from a coordinator to `N` worker actors with checksum verification, stressing `DefaultScheduler` FIFO batch draining under burst contention.
+- **High-Concurrency Correlated Ask (`Fan-Out/In` via `ActorContext.ask`):** Contrasts raw message fan-out against `N` simultaneous in-flight `ask` requests within a single `_OwnerBucket`, measuring the combined cost of concurrent timeout scheduling and per-target `DeathWatch` subscriptions.
+
+[example/fanout_benchmark.dart](https://github.com/mezoni/actor_runtime/blob/main/example/fanout_benchmark.dart)
+
+```dart
+import 'dart:async';
+import 'dart:io';
+
+import 'package:actor_runtime/actors.dart';
+
+final List<int> _actorCounts = List<int>.of([1000, 10000, 50000]);
+const int _cycles = 3;
+
+Future<void> main() async {
+  print('=== Benchmark: Fan-Out / Fan-In (Scale & Memory) ===');
+  print('Mode: ${Platform.executable.contains('dart') ? 'JIT' : 'AOT'}');
+  print('Cycles per scale: $_cycles\n');
+
+  final system = ActorSystem(enableCausalTracing: false);
+
+  // Warmup
+  await _runScaleBenchmark(system, 1000, isWarmup: true);
+
+  for (final count in _actorCounts) {
+    print('================================================================');
+    print('Scale: $count concurrent actors');
+    print('================================================================');
+    await _runScaleBenchmark(system, count, isWarmup: false);
+    print('');
+  }
+
+  await Future<void>.delayed(const Duration(milliseconds: 200));
+  system.terminateAll();
+}
+
+// ============================================================================
+// Messages
+// ============================================================================
+
+sealed class _WorkerMsg {
+  const _WorkerMsg();
+}
+
+final class _WorkSend extends _WorkerMsg {
+  final int value;
+  final ActorRef<_CoordinatorMsg> replyTo;
+
+  const _WorkSend(this.value, this.replyTo);
+}
+
+final class _WorkAsk extends _WorkerMsg implements Ask<_WorkerMsg, int> {
+  final int value;
+
+  const _WorkAsk(this.value);
+}
+
+sealed class _CoordinatorMsg {
+  const _CoordinatorMsg();
+}
+
+final class _StartSendFanOut extends _CoordinatorMsg {
+  final List<ActorRef<_WorkerMsg>> workers;
+  final Completer<int> done;
+
+  const _StartSendFanOut(this.workers, this.done);
+}
+
+final class _WorkerSendReply extends _CoordinatorMsg {
+  final int result;
+
+  const _WorkerSendReply(this.result);
+}
+
+final class _StartAskFanOut extends _CoordinatorMsg {
+  final List<ActorRef<_WorkerMsg>> workers;
+  final Completer<int> done;
+
+  const _StartAskFanOut(this.workers, this.done);
+}
+
+// ============================================================================
+// Benchmark runner for a specific actor count
+// ============================================================================
+
+Future<void> _runScaleBenchmark(
+  ActorSystem system,
+  int actorCount, {
+  required bool isWarmup,
+}) async {
+  final rssBefore = ProcessInfo.currentRss;
+
+  // 1. Measure Spawn
+  final spawnSw = Stopwatch()..start();
+  final workers = List<ActorRef<_WorkerMsg>>.generate(
+    actorCount,
+    (index) => system.spawn<_WorkerMsg>(
+      'Worker_$index',
+      (ctx) => Behavior((msg) {
+        switch (msg) {
+          case _WorkSend(:final value, :final replyTo):
+            ctx.send(replyTo, _WorkerSendReply(value + 1));
+          case _WorkAsk(:final value):
+            ctx.envelope.reply(msg, value + 1);
+        }
+        return Behavior.same();
+      }),
+    ),
+    growable: false,
+  );
+  spawnSw.stop();
+
+  final rssAfterSpawn = ProcessInfo.currentRss;
+  final rssDeltaBytes = rssAfterSpawn - rssBefore;
+  final bytesPerActor = rssDeltaBytes > 0
+      ? (rssDeltaBytes / actorCount).toStringAsFixed(0)
+      : 'N/A';
+
+  var pendingReplies = 0;
+  var accumulatedSum = 0;
+  Completer<int>? activeDone;
+
+  final coordinator = system.spawn<_CoordinatorMsg>(
+    'Coordinator_$actorCount',
+    (ctx) => Behavior((msg) {
+      switch (msg) {
+        case _StartSendFanOut(:final workers, :final done):
+          pendingReplies = workers.length;
+          accumulatedSum = 0;
+          activeDone = done;
+          for (var i = 0; i < workers.length; i++) {
+            ctx.send(workers[i], _WorkSend(i, ctx.self));
+          }
+
+        case _WorkerSendReply(:final result):
+          accumulatedSum += result;
+          pendingReplies--;
+          if (pendingReplies == 0) {
+            final done = activeDone;
+            activeDone = null;
+            if (done != null && !done.isCompleted) {
+              done.complete(accumulatedSum);
+            }
+          }
+
+        case _StartAskFanOut(:final workers, :final done):
+          var remaining = workers.length;
+          var sum = 0;
+          for (var i = 0; i < workers.length; i++) {
+            ctx.ask<_WorkerMsg, int>(
+              workers[i],
+              _WorkAsk(i),
+              timeout: const Duration(seconds: 10),
+              onDone: (res) {
+                sum += res;
+                remaining--;
+                if (remaining == 0 && !done.isCompleted) {
+                  done.complete(sum);
+                }
+              },
+              onError: (err, st) {
+                if (!done.isCompleted) {
+                  done.completeError(err, st);
+                }
+              },
+            );
+          }
+      }
+      return Behavior.same();
+    }),
+  );
+
+  // 2. Measure Concurrent Fan-Out / Fan-In (send)
+  final sendTimes = List<int>.empty(growable: true);
+  final cyclesToRun = isWarmup ? 1 : _cycles;
+
+  for (var c = 0; c < cyclesToRun; c++) {
+    final done = Completer<int>();
+    final sw = Stopwatch()..start();
+    system.send(coordinator, _StartSendFanOut(workers, done));
+    final sum = await done.future;
+    sw.stop();
+
+    _verifyChecksum(sum, actorCount);
+    sendTimes.add(sw.elapsedMicroseconds);
+  }
+
+  // 3. Measure Concurrent Fan-Out / Fan-In (ActorContext.ask)
+  final askTimes = List<int>.empty(growable: true);
+  for (var c = 0; c < cyclesToRun; c++) {
+    final done = Completer<int>();
+    final sw = Stopwatch()..start();
+    system.send(coordinator, _StartAskFanOut(workers, done));
+    final sum = await done.future;
+    sw.stop();
+
+    _verifyChecksum(sum, actorCount);
+    askTimes.add(sw.elapsedMicroseconds);
+  }
+
+  // 4. Measure Stop
+  final stopSw = Stopwatch()..start();
+  system.stop(coordinator);
+  for (var i = 0; i < workers.length; i++) {
+    system.stop(workers[i]);
+  }
+  stopSw.stop();
+
+  if (isWarmup) {
+    return;
+  }
+
+  final avgSendUs = _avg(sendTimes);
+  final avgAskUs = _avg(askTimes);
+
+  print(
+    'Spawn $actorCount actors:     ${_fmtDuration(spawnSw.elapsedMicroseconds, actorCount)}',
+  );
+  print(
+    'Stop  $actorCount actors:     ${_fmtDuration(stopSw.elapsedMicroseconds, actorCount)}',
+  );
+  print(
+    'RSS memory delta:        ${_fmtBytes(rssDeltaBytes)} (~$bytesPerActor B / actor)',
+  );
+  print(
+    'Fan-Out/In (send):       ${_fmtDuration(avgSendUs, actorCount)}',
+  );
+  print(
+    'Fan-Out/In (ctx.ask):    ${_fmtDuration(avgAskUs, actorCount)} '
+    '(${(avgAskUs / avgSendUs).toStringAsFixed(2)}x vs send)',
+  );
+}
+
+// ============================================================================
+// Helpers
+// ============================================================================
+
+void _verifyChecksum(int actualSum, int n) {
+  final expected = (n * (n + 1)) ~/ 2;
+  if (actualSum != expected) {
+    throw StateError('Checksum mismatch: expected $expected, got $actualSum');
+  }
+}
+
+int _avg(List<int> values) => values.reduce((a, b) => a + b) ~/ values.length;
+
+String _fmtDuration(int microseconds, int operations) {
+  final ms = (microseconds / 1000).toStringAsFixed(2);
+  final perOpNs = ((microseconds * 1000) / operations).toStringAsFixed(0);
+  final kOpsPerSec = ((operations * 1000.0) / microseconds).toStringAsFixed(2);
+  return '${ms.padLeft(7)} ms (${perOpNs.padLeft(5)} ns/op, ${kOpsPerSec.padLeft(7)} K op/sec)';
+}
+
+String _fmtBytes(int bytes) {
+  if (bytes <= 0) return '0.00 MB';
+  final mb = bytes / (1024 * 1024);
+  return '${mb.toStringAsFixed(2)} MB';
+}
+```
+
+Output:
+
+```txt
+=== Benchmark: Fan-Out / Fan-In (Scale & Memory) ===
+Mode: JIT
+Cycles per scale: 3
+
+================================================================
+Scale: 1000 concurrent actors
+================================================================
+Spawn 1000 actors:        7.54 ms ( 7538 ns/op,  132.66 K op/sec)
+Stop  1000 actors:        1.02 ms ( 1020 ns/op,  980.39 K op/sec)
+RSS memory delta:        0.00 MB (~N/A B / actor)
+Fan-Out/In (send):          9.77 ms ( 9774 ns/op,  102.31 K op/sec)
+Fan-Out/In (ctx.ask):      14.56 ms (14564 ns/op,   68.66 K op/sec) (1.49x vs send)
+
+================================================================
+Scale: 10000 concurrent actors
+================================================================
+Spawn 10000 actors:       22.33 ms ( 2233 ns/op,  447.75 K op/sec)
+Stop  10000 actors:       29.62 ms ( 2962 ns/op,  337.62 K op/sec)
+RSS memory delta:        0.30 MB (~31 B / actor)
+Fan-Out/In (send):         28.62 ms ( 2862 ns/op,  349.39 K op/sec)
+Fan-Out/In (ctx.ask):      35.76 ms ( 3576 ns/op,  279.63 K op/sec) (1.25x vs send)
+
+================================================================
+Scale: 50000 concurrent actors
+================================================================
+Spawn 50000 actors:       67.49 ms ( 1350 ns/op,  740.88 K op/sec)
+Stop  50000 actors:       45.19 ms (  904 ns/op, 1106.44 K op/sec)
+RSS memory delta:        17.22 MB (~361 B / actor)
+Fan-Out/In (send):         86.08 ms ( 1722 ns/op,  580.85 K op/sec)
+Fan-Out/In (ctx.ask):     270.96 ms ( 5419 ns/op,  184.53 K op/sec) (3.15x vs send)
+```
 
 ### Request-Reply with `MessageEnvelope` and `ActorContext.ask``
 
@@ -606,30 +907,30 @@ Output:
 Cycles: 5 x 10000 requests
 
 Cycle 1:
-  Ping-Pong:              182.63 ms (18263 ns/op,  54.76 K op/sec)
-  ActorContext.ask:        59.14 ms ( 5914 ns/op, 169.10 K op/sec)
-  system.ask (tempActor): 110.90 ms (11090 ns/op,  90.17 K op/sec)
+  Ping-Pong:               22.12 ms ( 2212 ns/op, 452.14 K op/sec)
+  ActorContext.ask:        44.28 ms ( 4429 ns/op, 225.81 K op/sec)
+  system.ask (tempActor):  83.11 ms ( 8311 ns/op, 120.33 K op/sec)
 Cycle 2:
-  Ping-Pong:              159.69 ms (15969 ns/op,  62.62 K op/sec)
-  ActorContext.ask:        40.78 ms ( 4078 ns/op, 245.23 K op/sec)
-  system.ask (tempActor):  57.55 ms ( 5755 ns/op, 173.76 K op/sec)
+  Ping-Pong:               10.68 ms ( 1068 ns/op, 936.59 K op/sec)
+  ActorContext.ask:        18.33 ms ( 1833 ns/op, 545.43 K op/sec)
+  system.ask (tempActor):  35.56 ms ( 3556 ns/op, 281.21 K op/sec)
 Cycle 3:
-  Ping-Pong:              162.20 ms (16220 ns/op,  61.65 K op/sec)
-  ActorContext.ask:        42.87 ms ( 4287 ns/op, 233.24 K op/sec)
-  system.ask (tempActor):  59.99 ms ( 5999 ns/op, 166.69 K op/sec)
+  Ping-Pong:               10.42 ms ( 1042 ns/op, 959.69 K op/sec)
+  ActorContext.ask:        18.33 ms ( 1833 ns/op, 545.64 K op/sec)
+  system.ask (tempActor):  35.18 ms ( 3518 ns/op, 284.24 K op/sec)
 Cycle 4:
-  Ping-Pong:              159.31 ms (15931 ns/op,  62.77 K op/sec)
-  ActorContext.ask:        38.52 ms ( 3852 ns/op, 259.61 K op/sec)
-  system.ask (tempActor):  55.93 ms ( 5593 ns/op, 178.79 K op/sec)
+  Ping-Pong:                9.28 ms (  928 ns/op, 1077.24 K op/sec)
+  ActorContext.ask:        17.96 ms ( 1796 ns/op, 556.67 K op/sec)
+  system.ask (tempActor):  32.43 ms ( 3243 ns/op, 308.34 K op/sec)
 Cycle 5:
-  Ping-Pong:              162.09 ms (16209 ns/op,  61.69 K op/sec)
-  ActorContext.ask:        38.96 ms ( 3896 ns/op, 256.67 K op/sec)
-  system.ask (tempActor):  56.23 ms ( 5623 ns/op, 177.83 K op/sec)
+  Ping-Pong:               10.05 ms ( 1005 ns/op, 994.63 K op/sec)
+  ActorContext.ask:        16.77 ms ( 1677 ns/op, 596.48 K op/sec)
+  system.ask (tempActor):  32.27 ms ( 3227 ns/op, 309.85 K op/sec)
 
 --- Summary (Average over 5 cycles) ---
-Ping-Pong (send):            165.18 ms (16518 ns/op,  60.54 K op/sec) (1.00x baseline)
-ActorContext.ask (in-cell):   44.05 ms ( 4405 ns/op, 226.99 K op/sec) (0.27x vs ping-pong)
-system.ask (tempActor):       68.12 ms ( 6812 ns/op, 146.80 K op/sec) (1.55x slower than ActorContext.ask)
+Ping-Pong (send):             12.51 ms ( 1251 ns/op, 799.36 K op/sec) (1.00x baseline)
+ActorContext.ask (in-cell):   23.14 ms ( 2314 ns/op, 432.25 K op/sec) (1.85x vs ping-pong)
+system.ask (tempActor):       43.71 ms ( 4371 ns/op, 228.78 K op/sec) (1.89x slower than ActorContext.ask)
 ```
 
 ### Concurrent Task Coordination (`TaskCoordinator`)
@@ -1351,12 +1652,12 @@ Output:
 [System][Unhandled] SendCommand was not handled by session<NIL, 0> in its current state.
 [Session] Connecting with token "wrong_token"...
 [Session] Leaving disconnected state.
-[System][Termination] Actor auth_worker<evt#2, 0> terminated (StoppedGracefully).
+[System][Termination] Actor auth_worker<NIL, 2> terminated (StoppedGracefully).
 [Session] Auth failed (invalid token). Returning to disconnected.
 [Session] Leaving connecting state.
 [Session] Connecting with token "secret_token"...
 [Session] Leaving disconnected state.
-[System][Termination] Actor auth_worker<evt#5, 0> terminated (StoppedGracefully).
+[System][Termination] Actor auth_worker<NIL, 3> terminated (StoppedGracefully).
 [Session] Authenticated as user_42.
 [Session] Leaving connecting state.
 Client received -> ACK[user_42 #1]: fetch_profile
@@ -1719,10 +2020,10 @@ Output:
 
 ```txt
 [Header UI] Rebuilt with name: Alice
+[Header UI] Rebuilt with name: Bob
 [Badge UI] Rebuilt with count: 0
 [Badge UI] Rebuilt with count: 1
 [Badge UI] Rebuilt with count: 2
-[Header UI] Rebuilt with name: Bob
 ```
 
 ### Offloading CPU-Bound Work to Isolates (`spawnInIsolate` vs `IsolateWorker`)
@@ -1871,10 +2172,21 @@ Output:
   [System][Termination] Actor MathIsolateActor<NIL, 0> terminated (ForcefullyStopped(manual)).
 
 --- IsolateWorker Facade (spawnIsolateWorker + execute) ---
+[Main Thread] Heartbeat #5 (UI responsive)
+[Main Thread] Heartbeat #6 (UI responsive)
+[Main Thread] Heartbeat #7 (UI responsive)
+[Main Thread] Heartbeat #8 (UI responsive)
+[Main Thread] Heartbeat #9 (UI responsive)
+[Main Thread] Heartbeat #10 (UI responsive)
+[Main Thread] Heartbeat #11 (UI responsive)
 [Main Thread] Heartbeat #12 (UI responsive)
+[Main Thread] Heartbeat #14 (UI responsive)
+[Main Thread] Heartbeat #15 (UI responsive)
+[Main Thread] Heartbeat #16 (UI responsive)
+  [System][Termination] Actor MathIsolateWorker<NIL, 2> terminated (ForcefullyStopped(manual)).
 [Main Thread] Worker result: 216816 primes found.
   [System][Termination] Actor AskTemp_MathIsolateWorker<NIL, 3> terminated (StoppedGracefully).
-  [System][Termination] Actor MathIsolateWorker<NIL, 2> terminated (ForcefullyStopped(manual)).
+  [System][DeadLetter] _ExternalTargetTerminated for AskTemp_MathIsolateWorker<NIL, 3> dropped (reason: actor stopped).
 ```
 
 ### Polymorphic Stateful Isolate Actors (`IsolateMessage<Msg>` + `askAsync` / `request`)
@@ -2042,8 +2354,6 @@ Output:
 
 ```txt
 [Main] 1. Sending ComputePrimeCount via system.ask...
-[Main UI Thread] Heartbeat #1 (UI responsive)
-[Main UI Thread] Heartbeat #2 (UI responsive)
 [Main UI Thread] Heartbeat #13 (UI responsive)
 [Main]    -> Computed primes: 216816
   [System][Termination] Actor AskTemp_MathIsolateActor<NIL, 1> terminated (StoppedGracefully).
@@ -2173,7 +2483,7 @@ Output:
 [Isolate] step 1/5
 [Isolate] step 2/5
 [Main Thread] Triggering abort at 1007ms...
-[Main Thread] Aborted (AbortException) at 1010ms -> cannot stop Isolate.run()
+[Main Thread] Aborted (AbortException) at 1015ms -> cannot stop Isolate.run()
 [Isolate] step 3/5
 [Isolate] step 4/5
 [Isolate] step 5/5
@@ -2185,8 +2495,8 @@ Output:
 --- 2. IsolateWorker (Hard Stop via AbortSignal) ---
 [Isolate] step 1/5
 [Isolate] step 2/5
-[Main Thread] Triggering abort at 1010ms...
-[Main Thread] Aborted (AbortException) at 1010ms -> stopping worker
+[Main Thread] Triggering abort at 1003ms...
+[Main Thread] Aborted (AbortException) at 1003ms -> stopping worker
   [System][Termination] Actor SteppedIsolateWorker<NIL, 0> terminated (ForcefullyStopped(manual)).
 [Main Thread] Worker failed: Bad state: Target actor SteppedIsolateWorker<NIL, 0> terminated before replying (ForcefullyStopped(manual))
   [System][Termination] Actor AskTemp_SteppedIsolateWorker<NIL, 1> terminated (StoppedGracefully).
@@ -2486,13 +2796,13 @@ Future<void> main() async {
 Output:
 
 ```txt
-[System][Termination] Actor VipAlerts<NIL, 3> terminated (ForcefullyStopped(manual)).
 [AuditLog] Recorded event: UserLoggedIn
 [EmailService] Sending receipt for ORD-1 ($25.0)
 [AuditLog] Recorded event: OrderPaid
 [EmailService] Sending receipt for ORD-2 ($999.0)
 [AuditLog] Recorded event: OrderPaid
-[System][DeadLetter] OrderPaid for VipAlerts<NIL, 3> dropped (reason: actor stopped).
+[VipAlerts] High-value order ORD-2!
+[System][Termination] Actor VipAlerts<NIL, 3> terminated (ForcefullyStopped(manual)).
 [EmailService] Sending receipt for ORD-3 ($5000.0)
 [AuditLog] Recorded event: OrderPaid
 [System][Termination] Actor EventBus<NIL, 0> terminated (ForcefullyStopped(manual)).
@@ -2578,13 +2888,13 @@ Future<void> main() async {
 Output:
 
 ```txt
+[Analytics] Tracked UserLoggedIn
+[ProfileScreen] Rendering profile for @alice
+[Analytics] Tracked CartUpdated
+[CartBadge] Badge count -> 3
 
 --- Closing ProfileScreen ---
 [System][Termination] Actor ProfileScreen<NIL, 2> terminated (ForcefullyStopped(manual)).
-[Analytics] Tracked UserLoggedIn
-[System][DeadLetter] UserLoggedIn for ProfileScreen<NIL, 2> dropped (reason: actor stopped).
-[Analytics] Tracked CartUpdated
-[CartBadge] Badge count -> 3
 [Analytics] Tracked UserLoggedIn
 [Analytics] Tracked UserLoggedOut
 [System][Termination] Actor EventBus<NIL, 0> terminated (ForcefullyStopped(manual)).
@@ -2683,7 +2993,7 @@ Call failed: Bad state: Payment gateway 503 (attempt #1)
 [System][Termination] Actor AskTemp_PaymentGatewayBreaker<NIL, 2> terminated (StoppedGracefully).
 Call failed: Bad state: Payment gateway 503 (attempt #2)
 [System][Termination] Actor AskTemp_PaymentGatewayBreaker<NIL, 3> terminated (StoppedGracefully).
-Fast-failed: CircuitBreakerOpenException(PaymentGatewayBreaker is OPEN; retry after 0:00:00.296675)
+Fast-failed: CircuitBreakerOpenException(PaymentGatewayBreaker is OPEN; retry after 0:00:00.297762)
 [CircuitBreaker] PaymentGatewayBreaker<NIL, 0>: open -> halfOpen
 [StateChange] open -> halfOpen
 [CircuitBreaker] PaymentGatewayBreaker<NIL, 0>: halfOpen -> closed
@@ -2759,16 +3069,16 @@ Output:
 
 ```txt
 --- Wave 1: Burst of 5 ---
-[+ 45 ms] Dispatched: Wave 1 - Push #1
-[+ 46 ms] Dispatched: Wave 1 - Push #2
-[+245 ms] Dispatched: Wave 1 - Push #3
-[+251 ms] Dispatched: Wave 1 - Push #4
-[+341 ms] Dispatched: Wave 1 - Push #5
+[+ 23 ms] Dispatched: Wave 1 - Push #1
+[+ 24 ms] Dispatched: Wave 1 - Push #2
+[+129 ms] Dispatched: Wave 1 - Push #3
+[+129 ms] Dispatched: Wave 1 - Push #4
+[+230 ms] Dispatched: Wave 1 - Push #5
 
 --- Wave 2: After idle pause ---
-[+375 ms] Dispatched: Wave 2 - Push #1
-[+478 ms] Dispatched: Wave 2 - Push #2
-[+478 ms] Dispatched: Wave 2 - Push #3
+[+371 ms] Dispatched: Wave 2 - Push #1
+[+472 ms] Dispatched: Wave 2 - Push #2
+[+472 ms] Dispatched: Wave 2 - Push #3
   [System][Termination] Actor NotificationGateway<NIL, 0> terminated (ForcefullyStopped(manual)).
   [System][Termination] Actor NotificationRateLimiter<NIL, 1> terminated (ForcefullyStopped(manual)).
   [System][DeadLetter] _TargetStopped for NotificationRateLimiter<NIL, 1> dropped (reason: actor stopped).
@@ -2876,7 +3186,7 @@ Output:
 [DbWorker #2] Booted (healthy=true)
   [System][Termination] Actor AskTemp_DbConnection<NIL, 3> terminated (StoppedGracefully).
 [Client] Received: Profile(user_2) from worker #2
-  [System][Termination] Actor DbConnection-2<evt#5, 0> terminated (ForcefullyStopped(parentStopped)).
+  [System][Termination] Actor DbConnection-2<NIL, 4> terminated (ForcefullyStopped(parentStopped)).
   [System][Termination] Actor DbConnection<NIL, 0> terminated (ForcefullyStopped(manual)).
 ```
 
@@ -2997,13 +3307,13 @@ Output:
 [AuditB] Config reloaded
   [System][Termination] Actor worker-0-1<NIL, 1> terminated (ForcefullyStopped(parentStopped)).
   [System][Termination] Actor worker-2-1<NIL, 3> terminated (ForcefullyStopped(parentStopped)).
-  [System][Termination] Actor worker-1-2<evt#9, 0> terminated (ForcefullyStopped(parentStopped)).
+  [System][Termination] Actor worker-1-2<NIL, 4> terminated (ForcefullyStopped(parentStopped)).
   [System][Termination] Actor OrderShardPool<NIL, 0> terminated (ForcefullyStopped(manual)).
-  [System][Termination] Actor AuditA<NIL, 4> terminated (ForcefullyStopped(manual)).
-  [System][Termination] Actor AuditB<NIL, 5> terminated (ForcefullyStopped(manual)).
-  [System][Termination] Actor AuditBroadcastGroup<NIL, 6> terminated (ForcefullyStopped(manual)).
-  [System][DeadLetter] ActorTerminated<TaskMsg> for AuditBroadcastGroup<NIL, 6> dropped (reason: actor stopped).
-  [System][DeadLetter] ActorTerminated<TaskMsg> for AuditBroadcastGroup<NIL, 6> dropped (reason: actor stopped).
+  [System][Termination] Actor AuditA<NIL, 5> terminated (ForcefullyStopped(manual)).
+  [System][Termination] Actor AuditB<NIL, 6> terminated (ForcefullyStopped(manual)).
+  [System][Termination] Actor AuditBroadcastGroup<NIL, 7> terminated (ForcefullyStopped(manual)).
+  [System][DeadLetter] ActorTerminated<TaskMsg> for AuditBroadcastGroup<NIL, 7> dropped (reason: actor stopped).
+  [System][DeadLetter] ActorTerminated<TaskMsg> for AuditBroadcastGroup<NIL, 7> dropped (reason: actor stopped).
 ```
 
 ### Event Sourcing & Persistence (`spawnEventSourced`)
@@ -3173,14 +3483,14 @@ Output:
   [System][Termination] Actor acc-42-1<NIL, 1> terminated (Crashed(Bad state: Hardware memory fault!)).
   [Supervisor][Restart] acc-42<NIL, 0> restarting acc-42 immediately after crash.
 [Account:acc-42] Recovered state -> balance = 650
-  [System][Termination] Actor AskTemp_acc-42<NIL, 3> terminated (StoppedGracefully).
+  [System][Termination] Actor AskTemp_acc-42<NIL, 4> terminated (StoppedGracefully).
 [Client] Balance after crash & recovery = 650
 
 === AUDIT LOG WITH CAUSAL EVENT IDS ===
-  PersistedEnvelope(acc-42#1: Deposited(+500), causal=4)
-  PersistedEnvelope(acc-42#2: Deposited(+250), causal=5)
-  PersistedEnvelope(acc-42#3: Withdrawn(-100), causal=6)
-  [System][Termination] Actor acc-42-2<evt#10, 0> terminated (ForcefullyStopped(parentStopped)).
+  PersistedEnvelope(acc-42#1: Deposited(+500), causal=NIL)
+  PersistedEnvelope(acc-42#2: Deposited(+250), causal=NIL)
+  PersistedEnvelope(acc-42#3: Withdrawn(-100), causal=NIL)
+  [System][Termination] Actor acc-42-2<NIL, 3> terminated (ForcefullyStopped(parentStopped)).
   [System][Termination] Actor acc-42<NIL, 0> terminated (ForcefullyStopped(manual)).
 ```
 
@@ -3499,16 +3809,16 @@ Remote business error: ActorException: Invalid argument(s): Name must not be emp
 === Step 2: WebSocketTransport (Binary UTF-8 JSON) ===
 [Server] [System][Termination] Actor InboundReplyBridge#_reply_1<NIL, 2> terminated (StoppedGracefully).
 [Client] [System][Termination] Actor RemoteReplyBridge#_reply_1<NIL, 3> terminated (StoppedGracefully).
-[Client] [System][Termination] Actor AskTemp_remote(greeter@ws://127.0.0.1:42567)<NIL, 2> terminated (StoppedGracefully).
-Remote reply: Hello, Alice! (from 127.0.0.1:42567)
-[Client] [System][Termination] Actor AskTemp_remote(greeter@ws://127.0.0.1:42567)<NIL, 4> terminated (ForcefullyStopped(idleTimeout)).
-Remote request timed out: TimeoutException: Actor remote(greeter@ws://127.0.0.1:42567)<NIL, 1> did not respond within 0:00:00.200000
+[Client] [System][Termination] Actor AskTemp_remote(greeter@ws://127.0.0.1:46525)<NIL, 2> terminated (StoppedGracefully).
+Remote reply: Hello, Alice! (from 127.0.0.1:46525)
+[Client] [System][Termination] Actor AskTemp_remote(greeter@ws://127.0.0.1:46525)<NIL, 4> terminated (ForcefullyStopped(idleTimeout)).
+Remote request timed out: TimeoutException: Actor remote(greeter@ws://127.0.0.1:46525)<NIL, 1> did not respond within 0:00:00.200000
 [Client] [System][Termination] Actor RemoteReplyBridge#_reply_2<NIL, 5> terminated (StoppedGracefully).
 [Server] [System][Termination] Actor InboundReplyBridge#_reply_3<NIL, 4> terminated (StoppedGracefully).
 [Client] [System][Termination] Actor RemoteReplyBridge#_reply_3<NIL, 7> terminated (StoppedGracefully).
-[Client] [System][Termination] Actor AskTemp_remote(greeter@ws://127.0.0.1:42567)<NIL, 6> terminated (StoppedGracefully).
+[Client] [System][Termination] Actor AskTemp_remote(greeter@ws://127.0.0.1:46525)<NIL, 6> terminated (StoppedGracefully).
 Remote business error: ActorException: Invalid argument(s): Name must not be empty
-[Client] [System][Termination] Actor remote(greeter@ws://127.0.0.1:42567)<NIL, 1> terminated (ForcefullyStopped(manual)).
+[Client] [System][Termination] Actor remote(greeter@ws://127.0.0.1:46525)<NIL, 1> terminated (ForcefullyStopped(manual)).
 [Client] [System][Termination] Actor ActorNodeCoordinator<NIL, 0> terminated (ForcefullyStopped(manual)).
 [Server] [System][Termination] Actor InboundReplyBridge#_reply_2<NIL, 3> terminated (ForcefullyStopped(manual)).
 [Server] [System][Termination] Actor ActorNodeCoordinator<NIL, 0> terminated (ForcefullyStopped(manual)).
