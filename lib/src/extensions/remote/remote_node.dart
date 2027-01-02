@@ -3,7 +3,7 @@ import 'dart:collection';
 import 'dart:convert';
 
 import '../../../actors.dart';
-import '../../../extensions/json_codec_registry.dart';
+import '../../../extensions/type_registry.dart';
 import 'remote_transport.dart';
 
 /// Network boundary bridging a local [ActorSystem] with remote nodes over a
@@ -17,13 +17,16 @@ class ActorNode {
   /// temporary reply bridges managed by this node.
   final ActorSystem system;
 
-  /// Codec registry used to serialize outbound messages and deserialize
-  /// incoming transport frames.
-  final JsonCodecRegistry registry;
+  /// Type registry used to convert outbound messages into JSON-compatible
+  /// maps and restore typed messages from incoming payloads.
+  final TypeRegistry registry;
 
   /// Pluggable transport driver used to accept inbound connections and open
   /// outbound sessions to remote endpoints.
   final RemoteTransport transport;
+
+  /// Codec used to encode outbound frames and decode incoming frames.
+  final Codec<Object?, Object?> codec;
 
   final Map<String, AnyActorRef> _exposedActors = {};
 
@@ -43,6 +46,7 @@ class ActorNode {
     required this.system,
     required this.registry,
     required this.transport,
+    required this.codec,
   }) {
     _nodeActor = _spawnNodeCoordinator();
   }
@@ -178,13 +182,18 @@ class ActorNode {
     }
   }
 
-  void _handleIncomingFrame(RemoteSession session, String raw) {
+  void _handleIncomingFrame(RemoteSession session, Object? raw) {
     if (_closed) {
       return;
     }
 
     try {
-      final frame = (jsonDecode(raw) as Map).cast<String, Object?>();
+      final decoded = codec.decode(raw);
+      if (decoded is! Map) {
+        throw FormatException('Expected Map frame, got ${decoded.runtimeType}');
+      }
+
+      final frame = decoded.cast<String, Object?>();
       final targetPath = frame['target'] as String;
       final messageMap = (frame['message'] as Map).cast<String, Object?>();
       final replyPath = frame['replyPath'] as String?;
@@ -307,7 +316,7 @@ class ActorNode {
     };
 
     peer.send(
-      jsonEncode(envelope),
+      codec.encode(envelope),
       onError: (err, st) {
         _forwardProxyError(rawProxy, err, st);
       },
@@ -410,11 +419,14 @@ class ActorNode {
       return;
     }
 
+    final message = registry.encode(replyPayload);
     final replyFrame = <String, Object?>{
       'target': replyPath,
-      'message': registry.encode(replyPayload),
+      'message': message,
     };
-    session.send(jsonEncode(replyFrame));
+
+    final frame = codec.encode(replyFrame);
+    session.send(frame);
   }
 
   ActorRef<Object?> _spawnInboundReplyBridge(
@@ -537,7 +549,7 @@ class _OutboundPeer {
   final RemoteFrameHandler onMessage;
   final void Function(String endpoint) onDisconnected;
 
-  final ListQueue<String> _pendingFrames = ListQueue<String>();
+  final ListQueue<Object?> _pendingFrames = ListQueue();
   RemoteSession? _session;
   bool _connecting = false;
   bool _closed = false;
@@ -558,7 +570,7 @@ class _OutboundPeer {
   }
 
   void send(
-    String encodedFrame, {
+    Object? encodedFrame, {
     required void Function(Object error, StackTrace stackTrace) onError,
   }) {
     if (_closed) {

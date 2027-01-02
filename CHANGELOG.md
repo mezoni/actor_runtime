@@ -1,5 +1,16 @@
 ### Changed
 
+## 0.1.10
+
+### Added
+
+- **Pluggable Frame Codecs (`ActorNode`, `RemoteTransport`, & `RemoteSession`):** Added support for pluggable `Codec<Object?, Object?>` encoders and decoders in `ActorNode`, enabling binary (`List<int>`) frame delivery alongside text (`String`) frames across `RemoteTransport` implementations.
+- **`TypeRegistry` & `TypedSerializer` (`lib/extensions/type_registry.dart`):** Added `TypeRegistry` and `TypedSerializer` for polymorphic conversion between typed Dart objects and JSON-compatible maps (`Map<String, Object?>`).
+
+### Changed
+
+- **Decoupled Remoting & Persistence from `String`-Only JSON:** Replaced `JsonCodecRegistry` and `TypeSerializer` with `TypeRegistry` and `TypedSerializer` across `ActorNode` and event journals, removing hardcoded `jsonEncode`/`jsonDecode` calls from transport framing in favor of the configured `Codec<Object?, Object?>`.
+
 ## 0.1.9
 
 ### Added

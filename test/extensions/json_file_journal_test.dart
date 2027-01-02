@@ -2,19 +2,20 @@ import 'dart:io';
 
 import 'package:actor_runtime/extensions/actor_test_kit.dart';
 import 'package:actor_runtime/extensions/event_upcasting.dart';
-import 'package:actor_runtime/extensions/json_codec_registry.dart';
+
 import 'package:actor_runtime/extensions/json_file_journal.dart';
 import 'package:actor_runtime/extensions/persistence.dart';
+import 'package:actor_runtime/extensions/type_registry.dart';
 import 'package:test/test.dart';
 
 void main() {
   group('JsonFileEventJournal & Codec', () {
     late Directory tempDir;
-    late JsonCodecRegistry registry;
+    late TypeRegistry registry;
 
     setUp(() {
       tempDir = Directory.systemTemp.createTempSync('actor_journal_test_');
-      registry = JsonCodecRegistry();
+      registry = TypeRegistry();
     });
 
     tearDown(() {
@@ -103,7 +104,7 @@ void main() {
         () {
       expect(
         () => registry.register<String>(
-          TypeSerializer(
+          TypedSerializer(
             typeKey: 'OtherKey',
             toJson: (v) => {'v': v},
             fromJson: (j) => j['v'] as String,
@@ -114,7 +115,7 @@ void main() {
 
       expect(
         () => registry.register<double>(
-          TypeSerializer(
+          TypedSerializer(
             typeKey: 'StringEvent',
             toJson: (v) => {'v': v},
             fromJson: (j) => j['v'] as double,
@@ -125,7 +126,7 @@ void main() {
 
       expect(
         () => registry.register<String?>(
-          TypeSerializer(
+          TypedSerializer(
             typeKey: 'NullableString',
             toJson: (v) => {'v': v},
             fromJson: (j) => j['v'] as String?,

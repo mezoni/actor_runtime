@@ -13,12 +13,12 @@ Future<void> main() async {
   final template = await templateFile.readAsString();
   final pattern = RegExp(r'\{\{example:([^\}]+)\}\}');
   final matches = pattern.allMatches(template).toList();
-
   final rendered = <String, String>{};
-
   for (final match in matches) {
     final rawPath = match.group(1)!.trim();
-    if (rendered.containsKey(rawPath)) continue;
+    if (rendered.containsKey(rawPath)) {
+      continue;
+    }
 
     final file = File(rawPath);
     if (!file.existsSync()) {
@@ -30,9 +30,7 @@ Future<void> main() async {
     stdout.writeln('Running $rawPath...');
     final source = (await file.readAsString()).trimRight();
     final output = await _runDartFile(file.path);
-
     final url = 'https://github.com/mezoni/actor_runtime/blob/main/$rawPath';
-
     rendered[rawPath] = [
       '[$rawPath]($url)',
       '',
@@ -79,10 +77,8 @@ Future<String> _runDartFile(String filePath) async {
 
   process.stdout.listen(onData, onDone: onDone);
   process.stderr.listen(onData, onDone: onDone);
-
   final code = await process.exitCode;
   await done.future;
-
   if (code != 0) {
     stderr.writeln('Warning: $filePath exited with code $code');
   }

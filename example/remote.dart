@@ -1,9 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:actor_runtime/actors.dart';
-import 'package:actor_runtime/extensions/json_codec_registry.dart';
 import 'package:actor_runtime/extensions/remote.dart';
+import 'package:actor_runtime/extensions/type_registry.dart';
 import 'package:actor_runtime/extensions/websocket_transport.dart';
 
 sealed class GreeterMsg {}
@@ -25,10 +26,10 @@ final class _SendDelayedReply extends GreeterMsg {
   _SendDelayedReply(this.text, this.request);
 }
 
-JsonCodecRegistry _buildRegistry() {
-  return JsonCodecRegistry()
+TypeRegistry _buildRegistry() {
+  return TypeRegistry()
     ..register<Greet>(
-      TypeSerializer<Greet>(
+      TypedSerializer<Greet>(
         typeKey: 'Greet',
         toJson: (msg) => {
           'name': msg.name,
@@ -46,6 +47,7 @@ Future<void> _runScenario({
   required String label,
   required RemoteTransport serverTransport,
   required RemoteTransport clientTransport,
+  required Codec<Object?, Object?> codec,
   required String bindEndpoint,
   required String Function(String bound) toClientUrl,
 }) async {
@@ -60,6 +62,7 @@ Future<void> _runScenario({
     system: serverSystem,
     registry: registry,
     transport: serverTransport,
+    codec: codec,
   );
   final bound = await serverNode.listen(bindEndpoint);
   final targetUrl = toClientUrl(bound);
@@ -93,6 +96,7 @@ Future<void> _runScenario({
     system: clientSystem,
     registry: registry,
     transport: clientTransport,
+    codec: codec,
   );
   final remoteGreeter = clientNode.remoteRef<GreeterMsg>(
     targetUrl,
@@ -129,35 +133,37 @@ Future<void> _runScenario({
     print('Remote business error: $err');
   }
 
-  await Future<void>.delayed(Duration(milliseconds: 200));
+  await Future<void>.delayed(const Duration(milliseconds: 200));
 
   await clientNode.close();
   await serverNode.close();
 
-  await Future<void>.delayed(Duration(milliseconds: 200));
+  await Future<void>.delayed(const Duration(milliseconds: 200));
   clientSystem.terminateAll();
   serverSystem.terminateAll();
 }
 
 Future<void> main() async {
-  // Step 1: Run over pure-Dart InMemoryTransport (no OS ports required)
+  // Step 1: Run over pure-Dart InMemoryTransport with JSON text codec
   final virtualNet = InMemoryNetwork();
 
   await _runScenario(
-    label: 'Step 1: InMemoryTransport',
+    label: 'Step 1: InMemoryTransport (JSON String)',
     serverTransport: InMemoryTransport(network: virtualNet),
     clientTransport: InMemoryTransport(network: virtualNet),
+    codec: json,
     bindEndpoint: 'inmem://greeter-host:0',
     toClientUrl: (bound) => bound,
   );
 
   print('');
 
-  // Step 2: Run the exact same actor code over real WebSocketTransport
+  // Step 2: Run over real WebSocketTransport with binary codec (List<int>)
   await _runScenario(
-    label: 'Step 2: WebSocketTransport',
+    label: 'Step 2: WebSocketTransport (Binary UTF-8 JSON)',
     serverTransport: WebSocketTransport(),
     clientTransport: WebSocketTransport(),
+    codec: json.fuse(utf8),
     bindEndpoint: '${InternetAddress.loopbackIPv4.address}:0',
     toClientUrl: (bound) => 'ws://$bound',
   );

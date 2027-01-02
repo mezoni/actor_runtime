@@ -1,12 +1,11 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:actor_runtime/actors.dart';
-import 'package:actor_runtime/extensions/json_codec_registry.dart';
-
 import 'package:actor_runtime/extensions/remote.dart';
+import 'package:actor_runtime/extensions/type_registry.dart';
 import 'package:actor_runtime/extensions/websocket_transport.dart';
-
 import 'package:test/test.dart';
 
 void main() {
@@ -68,9 +67,9 @@ void main() {
     test(
       '2. During: end-to-end ActorNode request-reply over real loopback WebSocket',
       () async {
-        final registry = JsonCodecRegistry()
+        final registry = TypeRegistry()
           ..register<_WsPing>(
-            TypeSerializer(
+            TypedSerializer(
               typeKey: 'WsPing',
               toJson: (m) => {'payload': m.payload},
               fromJson: (json) => _WsPing(
@@ -85,11 +84,13 @@ void main() {
           system: serverSystem,
           registry: registry,
           transport: serverTransport,
+          codec: JsonCodec(),
         );
         final clientNode = ActorNode(
           system: clientSystem,
           registry: registry,
           transport: clientTransport,
+          codec: JsonCodec(),
         );
 
         try {

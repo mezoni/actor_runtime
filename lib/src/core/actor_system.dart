@@ -40,7 +40,7 @@ final class ActorSystem {
   late final EventDispatcherService _dispatcher;
 
   /// Creates a new isolated [ActorSystem] with the given [scheduler] and
-  /// optional [onLog] / [onEvent] hooks.
+  /// optional [onEvent] hooks.
   ActorSystem({
     Scheduler? scheduler,
     this.onEvent,

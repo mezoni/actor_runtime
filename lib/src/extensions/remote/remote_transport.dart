@@ -6,11 +6,12 @@ import 'dart:async';
 /// The [session] parameter identifies the inbound channel that received [frame],
 /// allowing the node to route request-reply responses back over the exact same
 /// connection.
-typedef RemoteFrameHandler = void Function(RemoteSession session, String frame);
+typedef RemoteFrameHandler = void Function(
+    RemoteSession session, Object? frame);
 
 /// Represents an active bidirectional communication channel with a remote peer.
 ///
-/// Decouples [ActorNode] from concrete networking primitives (`dart:io`
+/// Decouples `ActorNode` from concrete networking primitives (`dart:io`
 /// `WebSocket`, raw `Socket`, `package:web_socket_channel`, gRPC streams, or
 /// in-memory test channels), enabling cross-platform compilation and
 /// deterministic unit testing without real OS sockets.
@@ -23,7 +24,7 @@ abstract interface class RemoteSession {
   ///
   /// Throws a [StateError] if this session is already closed or not yet ready
   /// to transmit.
-  void send(String frame);
+  void send(Object? frame);
 
   /// Attaches lifecycle and message handlers for incoming frames, peer
   /// closure, and transport-level errors.

@@ -114,7 +114,6 @@ The core library stays minimal by design, exposing clean hooks and context primi
 | `in_memory_transport` | Zero-socket in-memory `RemoteTransport` (`InMemoryTransport`) with configurable simulated network latency. |
 | `isolate_actor` | Spawns stateful actors backed by dedicated physical Dart `Isolate`s (`spawnInIsolate`). |
 | `isolate_worker` | Dedicated single-task background `Isolate` execution (`spawnIsolateWorker`, `IsolateWorker`) with explicit `stop()` cancellation. |
-| `json_codec_registry` | Polymorphic JSON serialization registry (`JsonCodecRegistry`, `TypeSerializer`) for wire and journal payloads. |
 | `json_file_journal` | File-backed JSON event and snapshot persistence journal (`JsonFileEventJournal`). |
 | `persistence` | Event-sourced actor behavior (`PersistentBehavior`) with replay and snapshotting. |
 | `remote_node` | Location-transparent remote actor networking (`ActorNode`, `remoteRef`, `expose`). |
@@ -125,6 +124,7 @@ The core library stays minimal by design, exposing clean hooks and context primi
 | `supervision` | Child fault-recovery supervision (`spawnSupervised`, `RestartStrategy`, `BackoffRestartStrategy`) behind a stable `ActorRef`. |
 | `task_coordinator` | Bounded-concurrency worker pool coordinator for parallel batch task execution. |
 | `throttler` | Token-bucket and rate-limiting message throttler for backpressure control. |
+| `type_registry` | Type serialization registry (`TypeRegistry`, `TypedSerializer`) for converting payloads to and from JSON-compatible maps. |
 | `websocket_transport` | Real TCP/WebSocket `RemoteTransport` implementation (`WebSocketTransport`) over `dart:io` `HttpServer` and `WebSocket`. |
 
 **Primitives & utilities:**
@@ -360,11 +360,11 @@ When a business workflow spans multiple actors or external services (such as res
 `ActorNode` extends location transparency across processes and network hosts over a pluggable **`RemoteTransport`** abstraction (`lib/extensions/remote.dart`). Callers interact with remote actors through a standard typed `ActorRef<Msg>`—using `send`, `ask`, or `askAsync`—without knowing whether the target lives locally or on another machine, and without coupling actor logic to a specific wire protocol:
 
 - **Pluggable Transport Architecture (`RemoteTransport` & `RemoteSession`):** `ActorNode` (`lib/extensions/remote.dart`) is completely decoupled from `dart:io` sockets. Swap transports with a single parameter:
-  - **`WebSocketTransport` (`lib/extensions/websocket_transport.dart`):** Production-ready `dart:io` HTTP/WebSocket transport (`node.listen('127.0.0.1:0')` / `node.remoteRef('ws://...', 'greeter')`) for cross-process and cross-host communication.
+  - **`WebSocketTransport` (`lib/extensions/websocket_transport.dart`):** Production-ready `dart:io` HTTP/WebSocket transport (`node.listen('127.0.0.1:0')` / `node.remoteRef('ws://...', 'greeter')`) supporting both text (`String`) and binary (`List<int>`) frames for cross-process and cross-host communication.
   - **`InMemoryTransport` (`lib/extensions/in_memory_transport.dart`):** Pure-Dart virtual transport backed by `InMemoryNetwork` for fast, deterministic multi-node tests (`ActorTestKit`) and Web/Wasm environments without OS port contention.
   - **Custom Transports:** Implement `RemoteTransport` and `RemoteSession` to plug in raw TCP, gRPC streams, or browser WebSockets without changing any actor or routing code.
 - **Expose & Connect (`listen`, `expose`, & `remoteRef`):** Bind an `ActorNode` to any transport endpoint, publish local actors under named string paths (`node.expose('greeter', ref)`), and obtain typed proxy references from any peer (`node.remoteRef(endpoint, 'greeter')`).
 - **Automatic Request-Reply & Error Bridging:** Messages mixing in `MessageEnvelope` automatically wire ephemeral `DeathWatch`-bound reply bridges (`RemoteReplyBridge` / `InboundReplyBridge`) that serialize `AskSuccess` and `AskFailure` results across the wire—propagating both `null`/`void` responses and `msg.replyError(...)` failures (surfaced on the caller as `ActorException`), as well as caller-side `timeout` cancellation.
-- **Type-Safe JSON Serialization (`lib/extensions/json_codec_registry.dart`):** Register `TypeSerializer` adapters in `JsonCodecRegistry` once to encode and decode domain messages across nodes (with built-in support for `null`, Dart primitives, `Duration`, `DateTime`, and `AskReply`, shared with `JsonFileEventJournal` for persistent event logs).
+- **Type-Safe Serialization & Pluggable Wire Codecs (`lib/extensions/type_registry.dart`):** Register `TypedSerializer` adapters in `TypeRegistry` once to convert domain messages into JSON-compatible maps (with built-in support for `null`, Dart primitives, `Duration`, `DateTime`, and `AskReply`, shared with persistence journals). Pair the registry with any `Codec<Object?, Object?>` (such as `dart:convert`'s `json` for text frames or `json.fuse(utf8)` / MessagePack for binary frames) to encode and decode frames across nodes without coupling domain models to a specific wire format.
 
 {{example:example/remote.dart}}

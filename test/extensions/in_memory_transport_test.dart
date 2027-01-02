@@ -58,8 +58,8 @@ void main() {
     test(
         '2. During: delivers bidirectional frames and buffers early messages before attach',
         () async {
-      final serverFrames = <String>[];
-      final clientFrames = <String>[];
+      final serverFrames = <Object?>[];
+      final clientFrames = <Object?>[];
 
       final bound = await serverTransport.listen(
         'inmem://node:0',
@@ -105,7 +105,7 @@ void main() {
       );
       addTearDown(delayedClient.close);
 
-      final received = <String>[];
+      final received = <Object?>[];
       final bound = await serverTransport.listen(
         'inmem://delayed:0',
         onSession: (session) {
@@ -136,7 +136,7 @@ void main() {
         '3. After: closing session notifies peer via virtual clock, delivers in-flight frames first, and is idempotent',
         () async {
       var peerClosedCount = 0;
-      final serverFrames = <String>[];
+      final serverFrames = <Object?>[];
       late RemoteSession serverSideSession;
 
       final bound = await serverTransport.listen(

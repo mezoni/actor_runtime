@@ -114,7 +114,9 @@ final class AskService {
 
 abstract base class _AskEntry<Res> {
   final AnyActorRef target;
+
   final void Function(Res response) onDone;
+
   final void Function(Object error, StackTrace stackTrace) onError;
 
   _AskEntry({
@@ -208,7 +210,7 @@ final class _ExternalCoordinator {
     ActorContext<Object?> tempCtx,
     _ExternalEntry<Msg, Res> entry,
   ) {
-    tempCtx.watch<Msg>(
+    tempCtx.watch(
       target: entry.typedTarget,
       onTerminated: (signal) {
         return _ExternalTargetTerminated(signal);
@@ -304,11 +306,13 @@ final class _ExternalTargetTerminated {
 
 final class _OwnerBucket {
   final Map<int, _ParentAskEntry<Object?>> entries = {};
+
   void Function()? unwatchOwner;
 }
 
 final class _ParentAskEntry<Res> extends _AskEntry<Res> {
   Timer? timer;
+
   void Function()? unwatchTarget;
 
   _ParentAskEntry({
@@ -367,18 +371,20 @@ final class _ParentCoordinator {
   }
 
   _ParentAskEntry<Object?>? _consumeEntry(
-      AnyActorRef owner, int correlationId) {
+    AnyActorRef owner,
+    int correlationId,
+  ) {
     final bucket = _buckets[owner];
     if (bucket == null) {
       return null;
     }
 
-    final entry = bucket.entries.remove(correlationId);
+    final entries = bucket.entries;
+    final entry = entries.remove(correlationId);
     if (entry == null) {
       return null;
     }
 
-    final entries = bucket.entries;
     if (entries.isEmpty) {
       _buckets.remove(owner);
       bucket.unwatchOwner?.call();

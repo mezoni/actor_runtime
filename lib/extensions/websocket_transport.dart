@@ -29,7 +29,6 @@ class WebSocketTransport implements RemoteTransport {
   @override
   Future<RemoteSession> connect(String endpoint) async {
     _ensureOpen('WebSocketTransport is already closed.');
-
     final socket = await WebSocket.connect(endpoint);
     if (_closed) {
       await socket.close();
@@ -57,8 +56,10 @@ class WebSocketTransport implements RemoteTransport {
     }
 
     _server = server;
-    server
-        .listen((request) => unawaited(_handleHttpRequest(request, onSession)));
+    server.listen((request) {
+      unawaited(_handleHttpRequest(request, onSession));
+    });
+
     return '${server.address.address}:${server.port}';
   }
 
@@ -73,6 +74,7 @@ class WebSocketTransport implements RemoteTransport {
       socket,
       onDisposed: _unregisterSession,
     );
+
     _sessions.add(session);
     return session;
   }
@@ -169,7 +171,6 @@ final class _WebSocketSession implements RemoteSession {
     _onFrame = onFrame;
     _onClosed = onClosed;
     _onError = onError;
-
     _socket.listen(
       _handleRawFrame,
       onDone: _handleDone,
@@ -188,7 +189,7 @@ final class _WebSocketSession implements RemoteSession {
   }
 
   @override
-  void send(String frame) {
+  void send(Object? frame) {
     if (!isOpen) {
       throw StateError('WebSocketSession is not open.');
     }
@@ -216,7 +217,7 @@ final class _WebSocketSession implements RemoteSession {
 
   void _handleRawFrame(Object? raw) {
     final handler = _onFrame;
-    if (!_closed && handler != null && raw is String) {
+    if (!_closed && handler != null) {
       handler(this, raw);
     }
   }

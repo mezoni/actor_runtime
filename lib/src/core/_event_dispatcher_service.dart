@@ -181,12 +181,12 @@ final class EventDispatcherService {
       return;
     }
 
-    final effectiveActivator = activatorEventId ?? _currentEvent?.id;
+    final activator = activatorEventId ?? _currentEvent?.id;
     _scheduler.schedule(Duration.zero, () {
       deliverNow(
         target,
         envelope,
-        activatorEventId: effectiveActivator,
+        activatorEventId: activator,
       );
     });
   }

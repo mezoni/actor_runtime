@@ -1,14 +1,15 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:actor_runtime/actors.dart';
 import 'package:actor_runtime/extensions/actor_test_kit.dart';
-import 'package:actor_runtime/extensions/json_codec_registry.dart';
 import 'package:actor_runtime/extensions/remote.dart';
+import 'package:actor_runtime/extensions/type_registry.dart';
 import 'package:test/test.dart';
 
 void main() {
   group('ActorNode (Before / During / After via ActorTestKit)', () {
-    late JsonCodecRegistry registry;
+    late TypeRegistry registry;
     late InMemoryNetwork network;
     late ActorTestKit serverKit;
     late ActorTestKit clientKit;
@@ -27,9 +28,9 @@ void main() {
     }
 
     setUp(() {
-      registry = JsonCodecRegistry();
+      registry = TypeRegistry();
       registry.register<_EchoReq>(
-        TypeSerializer(
+        TypedSerializer(
           typeKey: 'EchoReq',
           toJson: (m) => {'text': m.text},
           fromJson: (json) => _EchoReq(
@@ -38,14 +39,14 @@ void main() {
         ),
       );
       registry.register<_VoidPing>(
-        TypeSerializer(
+        TypedSerializer(
           typeKey: 'VoidPing',
           toJson: (_) => const <String, Object?>{},
           fromJson: (_) => _VoidPing(),
         ),
       );
       registry.register<_MixedEchoReq>(
-        TypeSerializer(
+        TypedSerializer(
           typeKey: 'MixedEchoReq',
           toJson: (m) => {'text': m.text},
           fromJson: (json) => _MixedEchoReq(
@@ -59,21 +60,21 @@ void main() {
       clientKit = ActorTestKit();
 
       serverNode = ActorNode(
-        system: serverKit.system,
-        registry: registry,
-        transport: InMemoryTransport(
-          network: network,
-          scheduler: serverKit.scheduler,
-        ),
-      );
+          system: serverKit.system,
+          registry: registry,
+          transport: InMemoryTransport(
+            network: network,
+            scheduler: serverKit.scheduler,
+          ),
+          codec: JsonCodec());
       clientNode = ActorNode(
-        system: clientKit.system,
-        registry: registry,
-        transport: InMemoryTransport(
-          network: network,
-          scheduler: serverKit.scheduler,
-        ),
-      );
+          system: clientKit.system,
+          registry: registry,
+          transport: InMemoryTransport(
+            network: network,
+            scheduler: serverKit.scheduler,
+          ),
+          codec: JsonCodec());
     });
 
     tearDown(() async {
@@ -363,6 +364,7 @@ void main() {
             scheduler: slowServerSystem.scheduler,
             latency: const Duration(milliseconds: 40),
           ),
+          codec: JsonCodec(),
         );
         final slowClientNode = ActorNode(
           system: slowClientSystem,
@@ -372,6 +374,7 @@ void main() {
             scheduler: slowClientSystem.scheduler,
             latency: const Duration(milliseconds: 40),
           ),
+          codec: JsonCodec(),
         );
 
         addTearDown(() async {

@@ -183,7 +183,7 @@ class InMemoryTransport implements RemoteTransport {
 final class _InMemorySession implements RemoteSession {
   final Duration _latency;
   final void Function(_InMemorySession session) _onDisposed;
-  final ListQueue<String> _bufferedFrames = ListQueue<String>();
+  final ListQueue<Object?> _bufferedFrames = ListQueue();
   late final _TimerBag _timers;
 
   _InMemorySession? _peer;
@@ -233,7 +233,7 @@ final class _InMemorySession implements RemoteSession {
   }
 
   @override
-  void send(String frame) {
+  void send(Object? frame) {
     if (!isOpen) {
       throw StateError('InMemorySession is not open.');
     }
@@ -250,7 +250,7 @@ final class _InMemorySession implements RemoteSession {
     _peer = peer;
   }
 
-  void _deliverFrame(String frame) {
+  void _deliverFrame(Object? frame) {
     final handler = _onFrame;
     if (!_closed && handler != null) {
       handler(this, frame);
@@ -263,7 +263,7 @@ final class _InMemorySession implements RemoteSession {
     return peer;
   }
 
-  void _enqueueIncomingFrame(String frame) {
+  void _enqueueIncomingFrame(Object? frame) {
     if (_closed) {
       return;
     }
@@ -293,7 +293,7 @@ final class _InMemorySession implements RemoteSession {
     _timers.schedule(_latency, _handlePeerClosed);
   }
 
-  void _receiveFrame(String frame) {
+  void _receiveFrame(Object? frame) {
     if (_closed) {
       return;
     }

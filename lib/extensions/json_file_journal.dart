@@ -2,8 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import '../actors.dart';
-import 'json_codec_registry.dart';
 import 'persistence.dart';
+import 'type_registry.dart';
 
 /// Synchronous, append-only JSON Lines (`.jsonl`) file-backed [EventJournal]
 /// implementation for event-sourced actors.
@@ -17,9 +17,9 @@ class JsonFileEventJournal implements EventJournal {
   /// files are stored.
   final Directory directory;
 
-  /// Codec registry used to serialize outgoing domain events and snapshots,
-  /// and deserialize persisted records during recovery replay.
-  final JsonCodecRegistry registry;
+  /// Type registry used to convert outgoing domain events and snapshots into
+  /// JSON-compatible maps, and restore persisted records during recovery replay.
+  final TypeRegistry registry;
 
   /// Creates a [JsonFileEventJournal] storing files inside [directory] and
   /// encoding payloads with [registry].
